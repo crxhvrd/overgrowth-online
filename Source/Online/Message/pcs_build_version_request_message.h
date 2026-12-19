@@ -23,12 +23,14 @@
 #pragma once
 
 #include "online_message_base.h"
+#include <string>
 
 namespace OnlineMessages {
 class PCSBuildVersionRequestMessage : public OnlineMessageBase {
    private:
    public:
-    PCSBuildVersionRequestMessage();
+    std::string nonce;
+    explicit PCSBuildVersionRequestMessage(const std::string& nonce = "");
 
     static binn* Serialize(void* object);
     static void Deserialize(void* object, binn* l);

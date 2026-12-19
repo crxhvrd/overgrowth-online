@@ -26,8 +26,8 @@
 #include <Utility/binn_util.h>
 
 namespace OnlineMessages {
-PCSBuildVersionMessage::PCSBuildVersionMessage(const int32_t build_id, const std::string& oo_version)
-    : OnlineMessageBase(OnlineMessageCategory::TRANSIENT), build_id(build_id), oo_version(oo_version) {
+PCSBuildVersionMessage::PCSBuildVersionMessage(const int32_t build_id, const std::string& oo_version, const std::string& proof, const std::string& ticket)
+    : OnlineMessageBase(OnlineMessageCategory::TRANSIENT), password_hash(proof), ticket(ticket), build_id(build_id), oo_version(oo_version) {
 }
 
 binn* PCSBuildVersionMessage::Serialize(void* object) {
@@ -37,12 +37,16 @@ binn* PCSBuildVersionMessage::Serialize(void* object) {
     binn_object_set_int32(l, "build_id", t->build_id);
     binn_object_set_std_string(l, "oo_version", t->oo_version);
 
+    binn_object_set_std_string(l, "password_hash", t->password_hash);
+    binn_object_set_std_string(l, "ticket", t->ticket);
     return l;
 }
 
 void PCSBuildVersionMessage::Deserialize(void* object, binn* l) {
     PCSBuildVersionMessage* t = static_cast<PCSBuildVersionMessage*>(object);
 
+    binn_object_get_std_string(l, "password_hash", &t->password_hash);
+    binn_object_get_std_string(l, "ticket", &t->ticket);
     binn_object_get_int32(l, "build_id", &t->build_id);
     binn_object_get_std_string(l, "oo_version", &t->oo_version);  // (absent from older clients: stays "")
 }

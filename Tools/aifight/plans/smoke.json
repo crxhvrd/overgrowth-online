@@ -1,0 +1,1 @@
+{"smoke": {"plan": "rabbit:sword|rabbit@vanilla:sword;rabbit|rabbit@vanilla:sword;rabbit:sword|rabbit;rabbit|rabbit@vanilla", "repeats": 1, "round": 25, "keys": {"aio_test_loose": "sword,knife"}}}

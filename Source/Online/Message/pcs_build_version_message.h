@@ -27,11 +27,12 @@
 namespace OnlineMessages {
 class PCSBuildVersionMessage : public OnlineMessageBase {
    public:
+    std::string password_hash, ticket;
     int32_t build_id;
     std::string oo_version;  // Overgrowth Online: the package's version ("": an older client)
 
    public:
-    PCSBuildVersionMessage(int32_t build_id, const std::string& oo_version = "");
+    PCSBuildVersionMessage(int32_t build_id, const std::string& oo_version = "", const std::string& proof = "", const std::string& ticket = "");
 
     static binn* Serialize(void* object);
     static void Deserialize(void* object, binn* l);

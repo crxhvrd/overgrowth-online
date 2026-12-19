@@ -1,3 +1,4 @@
+#include "camp/chapter.as"
 #include "save/therium.as"
 #include "levelinfo.as"
 
@@ -119,19 +120,19 @@ void ReceiveMessage(string msg) {
             if(next_level_id != "") {
                 Log(info, "unlocking " + next_level_id);
                 campaign_save.AppendArrayValueIfUnique("unlocked_levels",next_level_id); 
-                LoadLevelID(next_level_id);
+                if(!CampChapterEnd(next_level_id)) LoadLevelID(next_level_id);
             } else {
                 Log(error,"Current level " + GetCurrLevelID() + " doesn't have any next-level directive for the path "  + chosen_path + " , this is likely unintended.");
-                SendLevelMessage("go_to_main_menu");		
+                if(!CampChapterEnd("")) SendLevelMessage("go_to_main_menu");
             }
             save_file.WriteInPlace();
         } else {
             Log(warning, "Ignoring levelwin command, level has been in editor mode and block_cheating_progress is true");
             string next_level_id = level_proot["levelnext"][chosen_path].asString();
             if(next_level_id != "") {
-                LoadLevelID(next_level_id);
+                if(!CampChapterEnd(next_level_id)) LoadLevelID(next_level_id);
             } else {
-                SendLevelMessage("go_to_main_menu");		
+                if(!CampChapterEnd("")) SendLevelMessage("go_to_main_menu");
             }
         }
     }

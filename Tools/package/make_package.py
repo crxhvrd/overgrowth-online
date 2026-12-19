@@ -4,9 +4,9 @@
 
 Contents:
   OvergrowthOnline/ the exe and its DLLs (+ the VC++ runtime), steam_appid.txt,
-                    our Data overlay (Scripts, GLSL, VulkanShaders, root files), licences
+                    our Data overlay (Scripts, GLSL, VulkanShaders, the camp, what Cheats and
+                    Weather make, root files), licences
   launcher/         Overgrowth.exe (the stand-in Steam starts)
-  mod/overhaul/     the Overhaul mod (D:/OvergrowthAI)
   install.bat, uninstall.bat (+ .ps1), README.txt
 Never any game assets: those come from the player's own Overgrowth.
 """
@@ -17,13 +17,14 @@ import shutil
 import sys
 
 ROOT = "D:/OvergrowthMP"
-MOD = "D:/OvergrowthAI/mod/overhaul"
 HERE = ROOT + "/Tools/package"
 
 args = sys.argv[1:]
 build = ROOT + "/" + (args[args.index("--build") + 1] if "--build" in args else "Build_steam/Release")
 suffix = args[args.index("--name") + 1] if "--name" in args else ""
-version = re.search(r"<Version>([^<]+)</Version>", open(MOD + "/mod.xml", encoding="utf-8").read()).group(1)
+version = open(ROOT + "/Data/version.txt", encoding="utf-8").read().strip()  # (the game reads it too: online play)
+if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    sys.exit(f"Data/version.txt: not a version: {version!r}")
 name = f"OvergrowthOnline_{version}{suffix}"
 out = f"{ROOT}/dist/{name}"
 
@@ -45,7 +46,7 @@ for f in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
     shutil.copy2(f"{crt}/{f}", online)
 
 # Our Data overlay: scripts, shaders and the small files at the top
-for d in ["Scripts", "GLSL"]:
+for d in ["Scripts", "GLSL", "Levels/OvergrowthOnline", "Objects/spawn", "Particles/weather"]:  # (Levels/OvergrowthOnline: the lobby's camp level)
     shutil.copytree(f"{ROOT}/Data/{d}", f"{online}/Data/{d}", ignore=shutil.ignore_patterns("*.bytecode"))
 for f in os.listdir(ROOT + "/Data"):
     if os.path.isfile(f"{ROOT}/Data/{f}"):
@@ -105,10 +106,9 @@ for dll, lic, notice in [("nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt", "NVIDIA-DL
             sys.exit(f"{dll} without its licence ({lic}) in {build}: build again with the SDK")
         shutil.copy2(f"{build}/{lic}", f"{online}/licenses/{notice}.txt")
 
-# The launcher, the mod, the installer
+# The launcher, the installer
 os.makedirs(out + "/launcher")
 shutil.copy2(ROOT + "/Build/launcher/Overgrowth.exe", out + "/launcher/Overgrowth.exe")
-shutil.copytree(MOD, out + "/mod/overhaul")
 for f in ["install.bat", "install.ps1", "uninstall.bat", "uninstall.ps1", "find_game.ps1"]:
     shutil.copy2(f"{HERE}/{f}", out)
 readme = open(f"{HERE}/README.txt", encoding="utf-8", newline="").read().replace("{VERSION}", version)

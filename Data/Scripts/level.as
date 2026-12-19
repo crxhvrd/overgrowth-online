@@ -27,6 +27,8 @@
 #include "settings.as"
 #include "coop_revive.as"
 #include "coop_story.as"
+#include "pause_menu.as"
+#include "cheats_menu.as"
 int controller_id = 0;
 bool has_gui = false;
 bool toggle_gui = false;
@@ -307,6 +309,8 @@ void ReceiveMessage(string msg) {
         }else{
             if(draw_settings){
                 ProcessSettingsMessage(IMMessage("back"));
+            }else if(pause_page != ""){
+                PausePage("");  // (Esc on a question: no)
             }else{
                 toggle_gui = true;
             }
@@ -482,7 +486,31 @@ void CoopDialogueFreeze() {
     }
 }
 
+// Network vitals include the last attacker in local object IDs. Count transitions
+// once on the host, including NPCs, without accepting point claims over chat.
+dictionary expedition_health;
+void TallyExpedition() {
+    if(!Online_LobbyIsHost() || Online_LobbyState() != "playing") return;
+    for(int i = 0; i < GetNumCharacters(); ++i) {
+        MovementObject@ mo = ReadCharacter(i);
+        if(!mo.HasVar("knocked_out") || !mo.HasVar("attacked_by_id")) continue;
+        int id = mo.GetID();
+        int health = mo.GetIntVar("knocked_out");
+        int last;
+        bool seen = expedition_health.get("" + id, last);
+        if(seen && last == health) continue;
+        expedition_health.set("" + id, health);
+        if(!seen || health == _awake) continue;
+        int victim = Online_GetCharacterPlayer(id);
+        int attacker = Online_GetCharacterPlayer(mo.GetIntVar("attacked_by_id"));
+        if(last == _awake && victim >= 0) Online_LobbyStat(victim, "downs", 1);
+        if(health == _dead && victim >= 0) Online_LobbyStat(victim, "deaths", 1);
+        if(attacker >= 0 && attacker != victim) Online_LobbyStat(attacker, health == _dead ? "kills" : "kos", 1);
+    }
+}
+
 void Update(int paused) {
+    TallyExpedition();
     CoopDialogueFreeze();
     CoopReviveUpdate();
     CoopStoryUpdate();
@@ -498,6 +526,7 @@ void Update(int paused) {
        DebugText("dialogue_queue", "Dialogue queue("+dialogue_queue.size()+"): " + str, 0.5f);
        DebugText("dialogue_obj_id", "id: " + dialogue.dialogue_obj_id, 0.5f);
     }
+    UpdateCheatMenu();
     if(!has_gui && toggle_gui){
         AddPauseMenu();
         toggle_gui = false;
@@ -507,6 +536,7 @@ void Update(int paused) {
         imGUI.clear();
         toggle_gui = false;
         has_gui = false;
+        PauseClosed();
     }
 
     if(level.HasFocus()){
@@ -526,7 +556,9 @@ void Update(int paused) {
         if( message.name == "" ){return;}
         //Log( info, "Got processMessage " + message.name );
         if(draw_settings){
-            if( message.name == "Back" ){
+            if( message.name == "Back" && cheat_menu != "" ){
+                CheatMenuBack();
+            }else if( message.name == "Back" ){
                 draw_settings = false;
                 category_elements.resize(0);
                 AddPauseMenu();
@@ -539,23 +571,8 @@ void Update(int paused) {
                 ProcessSettingsMessage(message);
             }
         }
-        if( message.name == "Continue" )
+        if( PauseMessage(message.name) )
         {
-            toggle_gui = true;
-        }
-        else if( message.name == "Settings" )
-        {
-            draw_settings = true;
-            ResetController();
-            BuildUI("Screen");
-        }
-        else if (message.name == "Disconnect")
-        {            
-            Online_Close();
-        }
-        else if (message.name == "Invite friends")
-        {
-            Online_ActivateInviteDialog();
         }
         else if( message.name == "Settings_refresh" )
         {
@@ -566,26 +583,6 @@ void Update(int paused) {
                 //BuildUI(current_screen);
                 SwitchSettingsScreen(current_screen);
             }
-        }
-        else if( message.name == "Retry")
-        {
-            toggle_gui = true;
-            if(Online_IsHosting()) {
-                OnlineRetry();
-            } else {
-                level.SendMessage("reset");
-            }
-        }
-        else if( message.name == "Main Menu")
-        {
-            toggle_gui = true;
-            level.SendMessage("go_to_main_menu");
-        }
-        else if( message.name == "Media Mode")
-        {
-            toggle_gui = true;
-            SetMediaMode(true);
-            SetGrabMouse(true);
         }
         else if ( message.name == "capture_input" ){
             capture_input = true;
@@ -612,13 +609,14 @@ void Update(int paused) {
             }
         }
         EnterTelemetryZone("Update dialogue");
-        dialogue.Update();
+        if(!cheat_running) dialogue.Update();  // (a click in the menu isn't for it)
         LeaveTelemetryZone();
         EnterTelemetryZone("SetAnimUpdateFreqs");
         SetAnimUpdateFreqs();
         LeaveTelemetryZone();
     }
     if(has_gui){
+        if(!draw_settings && !toggle_gui) UpdatePauseMenu();
         UpdateSettings(false);
         imGUI.update();
         if(!capture_input)
@@ -758,196 +756,6 @@ void SetWindowDimensions(int w, int h)
     imGUI.doScreenResize();
 
     imGUI.receiveMessage( IMMessage("Settings_refresh") );
-}
-
-void AddPlayerListEntry(IMDivider@ parent, PlayerState player) {
-    int width = 600;
-    int height = 40;
-
-    IMContainer player_container(width, height);
-    player_container.setSizePolicy(width, height);
-    
-    // Setup grid structure
-    // IMDivider column0_div("column0_div", DOVertical);
-    // column0_div.setAlignment(CARight, CACenter);
-    // column0_div.setSizeX(600);
-
-    // IMDivider column1_div("column1_div", DOVertical);
-    // column1_div.setAlignment(CALeft, CACenter);
-    // column1_div.setSizeX(600);
-
-    IMDivider grid_div("grid_div", DOHorizontal);
-    grid_div.setSizeX(width);
-    //grid_div.append(column0_div);
-    //grid_div.append(IMSpacer(DOHorizontal, 25.0f));
-    //grid_div.append(column1_div);
-
-    // Fill grid with data
-    IMText playername_text(player.playername, button_font_extra_small);
-    // column0_div.append(playername_text);
-    grid_div.append(playername_text);
-
-    // IMText ping_text(player.ping + "", button_font_extra_small);
-    // column1_div.append(ping_text);
-
-    player_container.setElement(grid_div);
-    parent.append(player_container);
-}
-
-void AddPauseMenu(){
-    float background_height = 1200;
-    float background_width = 800;
-    float header_width = 550;
-    float header_height = 128;
-
-    imGUI.clear();
-    imGUI.setup();
-    ResetController();
-    category_elements.resize(0);
-    @current_item = null;
-
-    string ingame_menu_background = "Textures/ui/menus/main/inGameMenu-bg.png";
-
-    IMContainer background_container(background_width, background_height);
-    float middle_x = background_container.getSizeX() / 2.0f;
-    float middle_y = background_container.getSizeY() / 2.0f;
-    background_container.setAlignment(CACenter, CACenter);
-    IMImage menu_background(ingame_menu_background);
-
-    if(kAnimateMenu){
-        menu_background.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-
-    menu_background.scaleToSizeX(450);
-    menu_background.setZOrdering(0);
-    menu_background.setColor(vec4(0,0,0,0.85f));
-    background_container.addFloatingElement(menu_background, "menu_background", vec2(middle_x - menu_background.getSizeX() / 2.0f, middle_y - menu_background.getSizeY() / 2.0f), 0);
-
-    IMDivider mainDiv( "mainDiv", DOHorizontal );
-    background_container.setElement(mainDiv);
-    mainDiv.setAlignment(CACenter, CACenter);
-
-    {
-        IMDivider buttons_holder(DOVertical);
-        buttons_holder.setSizeX(800);
-        buttons_holder.setBorderColor(vec4(1,0,0,1));
-
-        IMImage header_background( brushstroke_background );
-        if(kAnimateMenu){
-            header_background.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-        }
-        header_background.scaleToSizeX(header_width);
-        header_background.setColor(button_background_color);
-        IMDivider header_holder("header_holder", DOHorizontal);
-        IMText header_text("Game Menu", button_font);
-        if(kAnimateMenu){
-            header_text.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-        }
-        IMContainer header_container(header_background.getSizeX(), header_background.getSizeY());
-        header_container.setElement(header_text);
-        header_container.setAlignment(CACenter, CACenter);
-        header_text.setZOrdering(3);
-        header_container.setBorderColor(vec4(1,0,0,1));
-        header_container.addFloatingElement(header_background, "background", vec2(0.0f, (0.0f)), 1);
-        header_holder.append(header_container);
-        buttons_holder.append(header_holder);
-
-        buttons_holder.append(IMSpacer(DOVertical, 25.0f));
-
-        buttons_holder.setAlignment(CACenter, CACenter);
-        mainDiv.append(buttons_holder);
-        AddButton("Continue", buttons_holder, 30, forward_chevron);
-        if (!Online_IsClient()) {
-            AddButton("Retry", buttons_holder, 30, retry_icon);
-        }
-        AddButton("Settings", buttons_holder, 30, settings_icon);
-
-        if (Online_IsActive()) {
-            if (Online_IsClient()) {
-                AddButton("Disconnect", buttons_holder, 30, settings_icon);
-            } else if (Online_HasFriendInviteOverlay()) {
-                AddButton("Invite friends", buttons_holder, 30, settings_icon);
-            }
-        }
-
-        if(EditorEnabled()){
-            AddButton("Media Mode", buttons_holder, 30, media_icon);
-        }
-        AddButton("Main Menu", buttons_holder, 30, exit_icon);
-
-        buttons_holder.append(IMSpacer(DOVertical, 100.0f));
-    }
-
-    // Add playerlist
-    if(Online_IsActive()) {
-        int PLAYER_ENTRY_HEIGHT = 40;
-
-        array<PlayerState> players = GetPlayerStates();
-        //array<PlayerState> players();
-        //array<string> names = {"", "Some Guy", "My Nightmares", "Test", "A name that is WAY too long", "And Another One", "Again", "And Again", "Test", "Lol", "What?!?", "Haxor"};
-        //for(uint i = 0; i < names.length(); i++) {
-        //    PlayerState state();
-        //    state.playername = names[i];
-        //    state.avatar_id = -1;
-        //    state.ping = rand() % 400;
-        //    players.insertLast(state);
-        //}
-
-        IMContainer playerlist_window_container(800, 340 + PLAYER_ENTRY_HEIGHT * players.length());
-
-        IMDivider window_holder(DOVertical);
-        window_holder.setSizeX(800);
-        window_holder.setBorderColor(vec4(1,0,0,1));
-        window_holder.setAlignment(CACenter, CACenter);
-
-        // Header
-        IMImage header_background( brushstroke_background );
-        header_background.scaleToSizeX(header_width);
-        header_background.setColor(button_background_color);
-
-        IMText header_text("Players", button_font);
-        IMContainer header_container(header_background.getSizeX(), header_background.getSizeY());
-        header_container.setAlignment(CACenter, CACenter);
-        header_text.setZOrdering(3);
-        header_container.setBorderColor(vec4(1,0,0,1));
-        header_container.addFloatingElement(header_background, "background", vec2(0.0f, (0.0f)), 1);
-        
-        // Add Header to window holder
-        header_container.setElement(header_text);
-        window_holder.append(header_container);
-        window_holder.append(IMSpacer(DOVertical, 25.0f));
-
-        // Actual Player List
-        IMContainer playerlist_container (600, PLAYER_ENTRY_HEIGHT * players.length());
-        IMDivider playerlist_holder (DOVertical);
-
-        for(uint i = 0; i < players.length(); i++) {
-            AddPlayerListEntry(@playerlist_holder, players[i]);
-        }
-
-        // Add floating background
-        IMImage players_background("Textures/ui/menus/main/inGameMenu-bg.png");
-
-        float bg_width = playerlist_window_container.getSizeX() / 2;
-        float bg_height = playerlist_window_container.getSizeY();
-
-        //IMImage players_background("Textures/ui/menus/main/button_square.png");
-        players_background.setSize(vec2(bg_width, bg_height));
-        players_background.setZOrdering(0);
-        players_background.setColor(vec4(0,0,0,0.85f));
-        playerlist_window_container.addFloatingElement(players_background, "players_background", vec2(bg_width / 2.0f, 0), 0);
-
-        // Add playerlist container to window holder
-        playerlist_container.setElement(playerlist_holder);
-        window_holder.append(playerlist_container);
-
-        // Add window container to mainDiv
-        playerlist_window_container.setElement(window_holder);
-        mainDiv.append(playerlist_window_container);
-    }
-
-    imGUI.getMain().setElement(@background_container);
-    controller_wraparound = true;
 }
 
 bool DialogueCameraControl() {

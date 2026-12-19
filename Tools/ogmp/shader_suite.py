@@ -22,7 +22,7 @@ from .instance import ROOT
 from .scenarios import wait_loaded
 
 MANIFEST = ROOT + "/Tools/ogmp/shader_manifest.txt"
-OVERHAUL = "D:/OvergrowthAI/mod/overhaul"
+OVERHAUL = ""  # (part of the game)
 COLLECT_LEVELS = [
     "Data/Levels/og_story/01_Slaver_Camp_Landing.xml",
     "Data/Levels/og_story/02_Slaver_Camp.xml",
@@ -51,15 +51,12 @@ def read_manifest(path=MANIFEST):
 def shader_collect(ctx, parallel=2):
     from . import render_suite
     lock = threading.Lock()
-    jobs = [("menu", "")] + [(os.path.basename(l)[:-4], l) for l in COLLECT_LEVELS] + [("battle", "Data/Levels/" + render_suite.BATTLE_MAP)]
+    jobs = [("menu", "")] + [(os.path.basename(l)[:-4], l) for l in COLLECT_LEVELS]
 
     def run(job):
         name, level = job
         keys = {"shader_manifest": "1", "no_dialogues": "1", "limit_fps_in_game": "false"}
         mods = []
-        if name == "battle":
-            keys.update(render_suite._battle_keys(teams=4, per_team=4))
-            mods = [OVERHAUL]
         with lock:
             inst = ctx.instance("shaders_" + name, keys=keys, mods=mods, level=level)
         try:
@@ -313,6 +310,152 @@ def vk_shader_cache(ctx):
         r["passed"] = False
         r["notes"].append("nothing compiled")
     return r
+
+
+def vk_shader_folder(ctx):
+    """The compiled shaders' folder moves out of the write directory (config vk_shader_dir for
+    the test): the pipeline records and cache go along, the old place's programs are deleted,
+    and nothing that isn't one. In the new place an outdated program (its name in use under
+    another key, days old) goes; a recent one, and one nobody uses now, stay."""
+    import shutil
+    from .instance import TEST_DIR, Instance
+    inst = Instance("shader_folder", index=0, width=800, height=450)
+    ctx.instances.append(inst)
+    new = inst.dir + "/local/VulkanShaders"
+    inst.keys.update({"renderer": "vulkan", "multisample": "8", "vk_shader_dir": new})
+    inst.prepare()
+    inst.prepare = lambda: None
+    old = inst.writedir + "Data/VulkanShaders"
+
+    def program(folder, key, name, days):
+        os.makedirs(f"{folder}/{key}")
+        for f in ("vert.spv", "frag.spv", "program.txt"):
+            open(f"{folder}/{key}/{f}", "w").write(name + "\n")
+            at = time.time() - days * 86400
+            os.utime(f"{folder}/{key}/{f}", (at, at))
+
+    for i in range(1500):
+        program(old, f"{i:016x}", "leftover", 1)
+    open(f"{old}/{5:016x}/note.txt", "w").write("the player's")
+    os.makedirs(old + "/my folder")
+    open(old + "/my folder/vert.spv", "w").write("the player's")
+    shutil.copy(TEST_DIR + "/vk_pipeline_seed.txt", old + "/pipelines.txt")
+    name = next(l.split("|")[3] for l in open(old + "/pipelines.txt", encoding="utf-8") if l.startswith("2|M"))
+    program(new, "a" * 16, name, 10)
+    program(new, "b" * 16, name, 1)
+    program(new, "c" * 16, "a program nobody uses now", 10)
+    inst.start()
+    end = time.time() + 60
+    left = lambda: len(os.listdir(old)) if os.path.isdir(old) else 0
+    while time.time() < end and (left() > 2 or os.path.exists(f"{new}/{'a' * 16}")):
+        time.sleep(0.5)
+    ctx.shot(inst, "menu")
+    inst.stop()
+    fails = []
+    if sorted(os.listdir(old)) != [f"{5:016x}", "my folder"] or os.listdir(f"{old}/{5:016x}") != ["note.txt"] or \
+            os.listdir(old + "/my folder") != ["vert.spv"]:
+        fails.append(f"the old folder has {sorted(os.listdir(old))[:6]}")
+    kept = {k: os.path.exists(f"{new}/{k * 16}/program.txt") for k in "abc"}
+    if kept != {"a": False, "b": True, "c": True}:
+        fails.append(f"the new folder kept {kept}")
+    for f in ("pipelines.txt", "pipelines.cache"):
+        if not os.path.exists(f"{new}/{f}"):
+            fails.append(f"no {f} in the new folder")
+    bad = [l.strip()[:200] for l in inst.log().splitlines() if "crashed" in l or "doesn't compile" in l]
+    return {"passed": not fails and not bad, "metrics": {"new_folder": len(os.listdir(new))}, "notes": fails + bad[:2]}
+
+
+def vk_relaunch(ctx, records=None):
+    """The menus' warm-up, launch after launch on one write directory. The first makes the
+    programs of the pipeline list (OGMP_PIPELINES: another one, such as a player's
+    pipelines.txt); the second has them all: nothing compiled, no notice, the pipeline cache
+    not written again. The third changes the active mods while they are being prepared, with
+    the validation layer on; the fourth loads a level at once, over the warm-up."""
+    import re, shutil
+    from .instance import TEST_DIR, Instance
+    from .scenarios import wait_loaded
+    records = os.environ.get("OGMP_PIPELINES") or TEST_DIR + "/vk_pipeline_seed.txt"
+    keys = {"renderer": "vulkan", "multisample": os.environ.get("OGMP_MSAA", "8"), "vsync": "0"}
+    m, fails = {}, []
+    inst = Instance("relaunch", index=0, keys=keys, width=1280, height=720)
+    ctx.instances.append(inst)
+    inst.prepare()
+    inst.prepare = lambda: None  # (the next launches keep the directory)
+    folder = inst.writedir + "Data/VulkanShaders"
+    os.makedirs(folder)
+    shutil.copy(records, folder + "/pipelines.txt")
+    config = inst.writedir + "Data/config.txt"
+
+    def launch(tag, during=None, ready="pipeline warm-up done", extra=""):
+        text = re.sub(r"(?m)^vk_validation:.*\n", "", open(config, encoding="utf-8").read())
+        open(config, "w", encoding="utf-8", newline="\n").write(text + extra)
+        inst.start()
+        if during:
+            during()
+        end = time.time() + 180
+        while time.time() < end and inst.alive() and ready not in inst.log():
+            # (a warning writes out the info lines waiting before it)
+            target = "menu" if inst.bridge.status().get("menu") else "level"
+            inst.bridge.call("exec", target=target, code='Log(warning, "[relaunch] waiting");')
+            time.sleep(0.5)
+        ctx.shot(inst, tag)
+        inst.stop()
+        log = inst.log()
+        open(f"{ctx.out_dir}/{tag}_log.txt", "w", encoding="utf-8").write(log)
+        found = re.search(r"Vulkan: (\d+) programs ready (\d+) ms", log)
+        m[tag] = {"programs": int(found[1]) if found else None, "programs_ms": int(found[2]) if found else None,
+                  "compiled": log.count("Vulkan: compiled "), "cache_saved": len(re.findall(r"KB saved", log)),
+                  "pipelines": (re.findall(r"warm-up done \((\d+)", log) or [None])[-1]}
+        bad = [l.strip()[:260] for l in log.splitlines() if "[f]" in l and 'Failed assert "false"' not in l
+               or "doesn't compile" in l or "Vulkan error" in l or "crashed" in l or "no SPIR-V" in l]
+        if ready not in log:
+            fails.append(f"{tag}: never ready")
+        if bad:
+            fails.append(f"{tag}: {len(bad)} errors, first: {bad[0]}")
+        return m[tag]
+
+    first = launch("first")
+    second = launch("second")
+    if second["compiled"] or second["cache_saved"]:
+        fails.append("the second launch made something again")
+    # (the first launch records the menu's own programs: the list can grow by them)
+    if second["programs"] < first["programs"] or second["pipelines"] != first["pipelines"]:
+        fails.append("the second launch has other programs or pipelines")
+    if second["programs_ms"] > 4000:
+        fails.append("the second launch took long enough to show the notice")
+    toggles = ('array<ModID>@ mods = GetModSids(); for(uint i = 0; i < mods.length(); ++i) '
+               'if(!ModIsCore(mods[i]) && ModIsActive(mods[i]) == ON) { ModActivation(mods[i], ON == false); break; }')
+
+    def change_mods():
+        for on in ("true", "false", "true", "false"):
+            inst.bridge.call("exec", target="menu", code=toggles.replace("== ON", f"== {on}").replace("ON == false", "false" if on == "true" else "true"))
+
+        inst.bridge.call("exec", target="menu", code='Log(warning, "[relaunch] mods changed");')
+        if "programs ready" in inst.log():
+            fails.append("the mods changed too late: the programs were ready already")
+
+    def forget_programs():  # (all compiled again: long enough to do something in the middle)
+        for d in os.listdir(folder):
+            if os.path.isdir(f"{folder}/{d}"):
+                shutil.rmtree(f"{folder}/{d}")
+
+    forget_programs()
+    third = launch("mods_changed", change_mods, extra="vk_validation: 2\n")
+    if third["pipelines"] != first["pipelines"]:
+        fails.append("after the mods changed, other pipelines")
+
+    def load():
+        inst.bridge.call("exec", target="menu", code='Log(warning, "[relaunch] loading");')
+        if "programs ready" in inst.log():
+            fails.append("the level came too late: the programs were ready already")
+        inst.bridge.call("load_level", path="Data/Levels/LugaruStory/Village.xml")
+        wait_loaded(inst, timeout=90)
+        time.sleep(3.0)
+        inst.bridge.call("exec", target="level", code='Log(warning, "[relaunch] level up");')
+
+    forget_programs()
+    launch("level", load, ready="[relaunch] level up")
+    return {"passed": not fails, "metrics": m, "notes": fails}
 
 
 def vk_shader_check(ctx):

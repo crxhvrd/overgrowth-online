@@ -121,6 +121,7 @@ class Level : public ASNetworkCallback {
     bool HasFunction(const std::string& function_definition);
     int QueryIntFunction(const std::string& func);
     void Execute(std::string code);
+    void ExecuteIn(const std::string& context_name, const std::string& code);  // (tests: e.g. "level_specific")
     void Draw();
     void SetFromLevelInfo(const LevelInfo& li);
     void SetLevelSpecificScript(std::string& script_name);

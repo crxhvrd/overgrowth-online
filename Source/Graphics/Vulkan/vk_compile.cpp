@@ -14,6 +14,9 @@
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+#include <Internal/config.h>
+#include <Graphics/Vulkan/vk_backend.h>
+#include <Compat/compat.h>
 #include <SDL.h>
 
 #ifdef _WIN32
@@ -26,9 +29,14 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace VkCompile {
@@ -555,6 +563,234 @@ bool Write(const std::string& path, const void* data, size_t bytes) {
 
 }  // namespace
 
+// ---- where they are kept, and the leftovers
+
+namespace {
+
+std::string old_cache_dir;  // the place before CacheDir (its leftovers are deleted); "": none
+std::mutex used_lock;
+std::set<std::string> used_dirs;   // the keys ProgramDir returned
+std::set<std::string> used_names;  // their programs
+
+#ifdef _WIN32
+std::thread& clean_thread = *new std::thread();  // (never destroyed: see vk_gl.cpp)
+std::atomic<bool> clean_stop(false);
+
+std::wstring Wide(const std::string& path) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, NULL, 0);
+    std::wstring out(n > 0 ? n : 1, L'\0');
+    if (n > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &out[0], n);
+    }
+    out.resize(wcslen(out.c_str()));
+    return out;
+}
+
+bool IsFolder(const std::string& path) {
+    const DWORD attributes = GetFileAttributesW(Wide(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// (however the two are written)
+bool SameFolder(const std::string& a, const std::string& b) {
+    BY_HANDLE_FILE_INFORMATION info[2] = {};
+    const std::string* paths[2] = {&a, &b};
+    for (int i = 0; i < 2; ++i) {
+        HANDLE h = CreateFileW(Wide(*paths[i]).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        const bool ok = GetFileInformationByHandle(h, &info[i]) != 0;
+        CloseHandle(h);
+        if (!ok) {
+            return false;
+        }
+    }
+    return info[0].dwVolumeSerialNumber == info[1].dwVolumeSerialNumber && info[0].nFileIndexHigh == info[1].nFileIndexHigh &&
+           info[0].nFileIndexLow == info[1].nFileIndexLow;
+}
+
+// The folders in `dir` named as ProgramDir names them (16 hex digits)
+std::vector<std::string> ProgramFolders(const std::string& dir) {
+    std::vector<std::string> out;
+    WIN32_FIND_DATAW found;
+    HANDLE h = FindFirstFileW((Wide(dir) + L"*").c_str(), &found);
+    if (h == INVALID_HANDLE_VALUE) {
+        return out;
+    }
+    do {
+        const std::wstring name = found.cFileName;
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && name.size() == 16 &&
+            name.find_first_not_of(L"0123456789abcdef") == std::wstring::npos) {
+            out.push_back(std::string(name.begin(), name.end()));
+        }
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    return out;
+}
+
+// Only what ProgramDir writes (the folder stays when there is anything else in it). Its
+// program.txt first: without it the rest isn't a program
+bool DeleteProgram(const std::string& folder) {
+    DeleteFileW(Wide(folder + "/program.txt").c_str());
+    for (const char* file : kFiles) {
+        DeleteFileW(Wide(folder + "/" + file).c_str());
+    }
+    return RemoveDirectoryW(Wide(folder).c_str()) != 0;
+}
+
+bool Untouched(const std::string& file, int days) {
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!GetFileAttributesExW(Wide(file).c_str(), GetFileExInfoStandard, &data)) {
+        return false;
+    }
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER a, b;
+    a.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    a.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime;
+    b.HighPart = now.dwHighDateTime;
+    return b.QuadPart > a.QuadPart + (ULONGLONG)days * 24 * 3600 * 10000000ull;
+}
+
+void CleanWorker() {
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // (its disk work too)
+    size_t old_ones = 0, outdated = 0;
+    if (!old_cache_dir.empty() && IsFolder(old_cache_dir)) {
+        for (const std::string& key : ProgramFolders(old_cache_dir)) {
+            if (clean_stop) {
+                return;  // (the rest the next time)
+            }
+            old_ones += DeleteProgram(old_cache_dir + key) ? 1 : 0;
+        }
+        DeleteFileW(Wide(old_cache_dir + "pipelines.txt").c_str());
+        DeleteFileW(Wide(old_cache_dir + "pipelines.cache").c_str());
+        RemoveDirectoryW(Wide(old_cache_dir.substr(0, old_cache_dir.size() - 1)).c_str());  // (empty ones only)
+    }
+    // A program in use now, under another key: from an older version of its shaders. Days old
+    // only: another copy of the game running now, or mods switched back, may want it
+    const std::string dir = CacheDir();
+    for (const std::string& key : ProgramFolders(dir)) {
+        if (clean_stop) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> hold(used_lock);
+            if (used_dirs.count(key) != 0) {
+                continue;
+            }
+        }
+        const std::string note = dir + key + "/program.txt";
+        if (!Untouched(note, 3)) {
+            continue;
+        }
+        char name[4096] = {0};
+        if (FILE* f = my_fopen(note.c_str(), "rb")) {
+            const size_t n = fread(name, 1, sizeof(name) - 1, f);
+            name[n] = 0;
+            fclose(f);
+        }
+        std::string program = name;
+        program = program.substr(0, program.find_first_of("\r\n"));
+        bool in_use;
+        {
+            std::lock_guard<std::mutex> hold(used_lock);
+            in_use = used_names.count(program) != 0;
+        }
+        if (in_use) {
+            outdated += DeleteProgram(dir + key) ? 1 : 0;
+        }
+    }
+    if (old_ones + outdated > 0) {
+        LOGI << "Vulkan: deleted leftover shaders: " << old_ones << " from the old folder, " << outdated << " outdated" << std::endl;
+    }
+}
+
+void StopCleanUp() {
+    clean_stop = true;
+    if (clean_thread.joinable()) {
+        clean_thread.join();
+    }
+}
+#endif
+
+std::string FindCacheDir() {
+    const std::string in_write_dir = GetWritePath(CoreGameModID) + "Data/VulkanShaders/";
+#ifdef _WIN32
+    // (config vk_shader_dir: another folder, for tests)
+    std::string dir = config["vk_shader_dir"].str();
+    if (dir.empty()) {
+        // The folder in Documents: Wolfire/OvergrowthOnline (the launcher passes it), or the
+        // stock game's. Another one was chosen: everything stays in it
+        char standard[kPathSize] = {0};
+        initWriteDir(standard, kPathSize);
+        std::string usual = standard;
+        while (!usual.empty() && usual.back() == '/') {
+            usual.pop_back();
+        }
+        const std::string chosen = GetWritePath(CoreGameModID);
+        const bool in_documents = SameFolder(chosen, usual + "Online") || SameFolder(chosen, usual);
+        wchar_t local[MAX_PATH] = {0};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+        if (!in_documents || n == 0 || n >= MAX_PATH) {
+            LOGI << "Vulkan: compiled shaders in " << in_write_dir << std::endl;
+            return in_write_dir;
+        }
+        dir = std::string(UTF8fromUTF16(std::wstring(local, n)).c_str()) + "/OvergrowthOnline/VulkanShaders";
+    }
+    std::replace(dir.begin(), dir.end(), '\\', '/');
+    if (dir.back() != '/') {
+        dir += "/";
+    }
+    CreateParentDirs(dir + "pipelines.txt");
+    if (!IsFolder(dir)) {
+        LOGW << "Vulkan: can't make " << dir << ", compiled shaders stay in " << in_write_dir << std::endl;
+        return in_write_dir;
+    }
+    if (dir != in_write_dir && IsFolder(in_write_dir)) {
+        // The records and the cache move; the programs are compiled again (seconds)
+        for (const char* file : {"pipelines.txt", "pipelines.cache"}) {
+            if (Exists(in_write_dir + file) && !Exists(dir + file)) {
+                MoveFileExW(Wide(in_write_dir + file).c_str(), Wide(dir + file).c_str(), MOVEFILE_COPY_ALLOWED);
+            }
+        }
+        old_cache_dir = in_write_dir;
+    }
+    LOGI << "Vulkan: compiled shaders in " << dir << std::endl;
+    return dir;
+#else
+    return in_write_dir;
+#endif
+}
+
+void Used(const std::string& key, const std::string& name) {
+    std::lock_guard<std::mutex> hold(used_lock);
+    used_dirs.insert(key);
+    used_names.insert(name);
+}
+
+}  // namespace
+
+std::string CacheDir() {
+    static const std::string dir = FindCacheDir();
+    return dir;
+}
+
+void CleanUp() {
+#ifdef _WIN32
+    static bool started = false;
+    if (started) {
+        return;
+    }
+    started = true;
+    CacheDir();
+    VkBackend::OnShutdown(&StopCleanUp);
+    clean_thread = std::thread(&CleanWorker);
+#endif
+}
+
 std::string ShippedDir() {
     static bool found = false;
     static std::string dir;
@@ -581,6 +817,12 @@ std::string ShippedDir() {
     return dir;
 }
 
+bool Prepare() {
+    CacheDir();
+    ShippedDir();
+    return Load();
+}
+
 std::string ProgramDir(const std::string& name, const char* const sources[kStages]) {
     if (!sources[kVert] || !sources[kFrag] || !Load()) {
         return std::string();
@@ -598,11 +840,18 @@ std::string ProgramDir(const std::string& name, const char* const sources[kStage
     // Built already: shipped beside the game (packages carry the known programs, stage 5.8),
     // or compiled on an earlier run
     const std::string shipped = ShippedDir();
+    Used(key, name);
     if (!shipped.empty() && Exists(shipped + key + "/program.txt")) {
         return shipped + key;
     }
-    const std::string dir = GetWritePath(CoreGameModID) + "Data/VulkanShaders/" + key;
+    const std::string dir = CacheDir() + key;
     const std::string done = dir + "/program.txt";  // (written last: the directory is complete)
+    if (Exists(done)) {
+        return dir;
+    }
+    // (two threads with the same stages: the second waits, and finds it made)
+    static std::mutex compiling[16];
+    std::lock_guard<std::mutex> lock(compiling[h % 16]);
     if (Exists(done)) {
         return dir;
     }

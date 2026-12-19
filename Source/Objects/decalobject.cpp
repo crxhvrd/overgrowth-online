@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/detailobjectsurface.h>
 #include "decalobject.h"
 
 #include <Objects/envobject.h>
@@ -62,10 +63,12 @@ DecalObject::DecalObject() {
 }
 
 bool DecalObject::Initialize() {
+    ++g_grass_occluders_version;  // (Overgrowth Online: rugs keep grass off)
     return true;
 }
 
 void DecalObject::Dispose() {
+    ++g_grass_occluders_version;
     texture.Set(NULL);
     const std::map<std::string, RC_DecalTexture>::iterator& texit = textureCache.find(obj_file);
     if (texit != textureCache.end()) {

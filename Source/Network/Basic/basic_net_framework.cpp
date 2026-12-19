@@ -314,7 +314,7 @@ bool BasicNetFramework::AcceptConnection(NetConnectionID conn_id, int* result) {
     return true;
 }
 
-void BasicNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush) {
+void BasicNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int /*lane: one stream here*/) {
     auto conn = connection_id_map.find(conn_id);
     uint16_t header[MESSAGE_HEADER_SIZE / 2];
     header[0] = SDL_SwapBE16(bytes);

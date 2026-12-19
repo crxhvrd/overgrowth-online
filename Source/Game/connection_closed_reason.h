@@ -32,6 +32,7 @@
 /// Failure to keep this range will always result in error code 1999 to be returned instead of the error code specified
 /// TODO: in the future, wrap these somehow so we can still use them even if we're using a different underlying networking system.
 enum class ConnectionClosedReason {
+    ADMITTED = 0,  // internal admission outcome, never sent as a disconnect
     UNSPECIFIED = 1000,
     DISCONNECTED,  // Connection closed as part of natural disconnections
 
@@ -45,12 +46,18 @@ enum class ConnectionClosedReason {
     CLIENT_OUTDATED,       // The client is on a lower version than the host
     SERVER_OUTDATED,       // The host runs a lower version than the client
     MOD_MISMATCH,          // Host and Client have different mods enabled
+    WRONG_PASSWORD, DECLINED, ASK_TIMEOUT, KICKED, LATE_CLOSED,
 };
 
 class ConnectionClosedReasonUtil {
    public:
     static std::string GetErrorMessage(ConnectionClosedReason reason) {
         switch (reason) {
+            case ConnectionClosedReason::WRONG_PASSWORD: return "Wrong camp password.";
+            case ConnectionClosedReason::DECLINED: return "The host declined your request.";
+            case ConnectionClosedReason::ASK_TIMEOUT: return "The host did not respond within 60 seconds.";
+            case ConnectionClosedReason::KICKED: return "The host removed you.";
+            case ConnectionClosedReason::LATE_CLOSED: return "This expedition is closed to late joiners.";
             case ConnectionClosedReason::UNSPECIFIED:
                 return "No error specified!";
             case ConnectionClosedReason::BAD_REQUEST:

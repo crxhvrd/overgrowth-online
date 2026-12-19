@@ -1,0 +1,1 @@
+{"smoke5": {"plan": "rabbit|rabbit@vanilla,rabbit@vanilla;rabbit:sword|rabbit@vanilla:sword;rabbit,rabbit|rabbit,rabbit", "repeats": 1, "round": 25}}

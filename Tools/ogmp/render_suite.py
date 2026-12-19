@@ -30,7 +30,7 @@ from .scenarios import join, wait_loaded
 
 # (stage0: before the hue-keeping bloom; stage4a: before the integer noise hash)
 REFS = TEST_DIR + "/references/" + os.environ.get("OGMP_REFS", "stage5")
-OVERHAUL = os.environ.get("OGMP_OVERHAUL", "D:/OvergrowthAI/mod/overhaul")
+OVERHAUL = ""  # (part of the game)
 
 # The levels the renderer is judged on: water and grass, a story camp, desert
 # terrain, a village. Views: offsets from the player's start (camera, target)
@@ -154,11 +154,11 @@ def _judge(shots, out_dir, m, fails):
             fails.append(f"{name}: differs (mean {r['mean_diff']} > {round(mean_max, 3)} or changed {r['changed']} > {round(changed_max, 5)}, psnr {r['psnr']})")
 
 
-def render_check(ctx, scenes=None, battle=True, parallel=2):
+def render_check(ctx, scenes=None, parallel=2):
     """render_compare and gl_errors in one pass: each level loaded once, with the
     GL debug context, shot from the fixed views and asked for GL problems; levels
     two at a time (the shots are of a paused game, so sharing the GPU changes
-    nothing in them). The battle is checked for GL problems only.
+    nothing in them).
     render_quick: one level."""
     import concurrent.futures
     import threading
@@ -166,20 +166,13 @@ def render_check(ctx, scenes=None, battle=True, parallel=2):
     lock = threading.Lock()
     if scenes is None and os.environ.get("OGMP_RENDER_SCENES"):  # (e.g. "slaver_landing,raider_camp")
         scenes = os.environ["OGMP_RENDER_SCENES"].split(",")
-        battle = False
     jobs = [(scene, level) for scene, level in RENDER_SCENES if scenes is None or scene in scenes]
-    if battle:
-        jobs.append(("large_battle", "Data/Levels/" + BATTLE_MAP))
 
     def run(job):
         scene, level = job
         keys = {"gl_debug": "1"}
         mods = []
-        if scene == "large_battle":
-            keys.update(_battle_keys(teams=4, per_team=4))
-            mods = [OVERHAUL]
-        else:
-            keys["test_start_paused"] = "1"
+        keys["test_start_paused"] = "1"
         all_keys = {"limit_fps_in_game": "false", "vsync": "0"}
         all_keys.update(keys)
         with lock:  # (instance numbers and ports are handed out in order)
@@ -229,11 +222,9 @@ def render_check(ctx, scenes=None, battle=True, parallel=2):
 
 def gl_errors(ctx):
     m, fails = {}, []
-    scenes = [(s, lvl, []) for s, lvl in RENDER_SCENES] + [("large_battle", "Data/Levels/" + BATTLE_MAP, [OVERHAUL])]
+    scenes = [(s, lvl, []) for s, lvl in RENDER_SCENES]
     for scene, level, mods in scenes:
         keys = {"gl_debug": "1"}
-        if scene == "large_battle":
-            keys.update(_battle_keys(teams=4, per_team=4))
         inst = _scene_instance(ctx, scene, level, keys, mods=mods)
         time.sleep(8.0)  # (the level runs: AI, physics, items, particles)
         res = inst.bridge.call("gl_problems")
@@ -255,16 +246,6 @@ def gl_errors(ctx):
 
 # ---- performance -----------------------------------------------------------------------
 
-BATTLE_MAP = "overhaul_battles/forgotten_plains.xml"
-
-
-def _battle_keys(teams=8, per_team=12):
-    keys = {"aiob_pending": "true", "aiob_level": BATTLE_MAP, "aiob_teams": str(teams), "aiob_player_mode": "1",
-            "aiob_player_team": "0", "aiob_waves": "1", "aiob_time_limit": "10", "aiob_cleanup": "0",
-            "aiob_manual_place": "false", "aiob_slowmo_finish": "false"}
-    for t in range(teams):
-        keys[f"aiob_t{t}_count"] = str(per_team)
-    return keys
 
 
 def _sample(inst, windows=4):
@@ -291,9 +272,6 @@ def _perf_scenes(ctx):
     w, h = 1920, 1080
     yield "slaver_path", _scene_instance(ctx, "perf_slaver_path", "Data/Levels/og_story/02_Slaver_Camp.xml", keys, width=w, height=h)
     yield "raider_camp", _scene_instance(ctx, "perf_raider_camp", "Data/Levels/LugaruStory/Raider_camp.xml", keys, width=w, height=h)
-    battle_keys = dict(keys)
-    battle_keys.update(_battle_keys())
-    yield "large_battle", _scene_instance(ctx, "perf_battle", "Data/Levels/" + BATTLE_MAP, battle_keys, mods=[OVERHAUL], width=w, height=h)
     # Co-op: the host's frame with a guest in (both on this PC: GPU shared)
     host = ctx.instance("perf_coop_host", width=w, height=h, keys={"frame_timers": "1", "limit_fps_in_game": "false", "vsync": "0"})
     host.bridge.call("host", level="load_campaign_level river_village_intro", campaign="com-wolfire-overgrowth-campaign")

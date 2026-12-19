@@ -237,6 +237,7 @@ class Engine : public ModLoadingCallback {
 
     ScriptableCampaign* GetCurrentCampaign();
     std::string GetCurrentLevelID();
+    std::string GetMenuBehindLevel();
     char load_screen_tip[kPathSize];
     bool waiting_for_input_;
 
@@ -283,6 +284,7 @@ class Engine : public ModLoadingCallback {
     float finished_loading_time;
 
     ScriptableUI* scriptable_menu_;
+    friend void TestBridgeExecMenu(const std::string& code);  // (the test bridge: exec in a menu)
 
     Path queued_level_;
     bool level_loaded_;

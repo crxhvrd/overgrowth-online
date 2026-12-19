@@ -41,6 +41,13 @@ float waited = 0.0f;
 float leave_at = -1.0f;       // showing why it failed until then
 FontSetup reason_font("edosz", 55, HexColor("#E0B060"), true);
 IMText@ reason_text;
+TextBox camp_password;
+bool password_prompt = false;
+string transfer_try;  // "host" while opening our camp, a try number while moving
+string transfer_title;
+string CampPrompt() {
+    return Online_CampAction("prompt", 0, "");
+}
 
 bool HasFocus() {
     return false;
@@ -56,8 +63,13 @@ void Initialize() {
     imGUI.setFooterPanels(200.0f, 1400.0f);
     imGUI.setup();
 
+    transfer_try = Online_CampAction("transfer_try", 0, "");
+    if(transfer_try != "") {
+        string host = Online_CampAction("transfer", 0, "");
+        transfer_title = transfer_try == "host" ? "Opening your camp" : "Moving to " + host + "'s camp";
+    }
     BuildUI();
-    setBackGround();
+    setBackGround(transfer_try == "" ? 1.0f : 0.45f);
 }
 
 void BuildUI() {
@@ -69,13 +81,21 @@ void BuildUI() {
     IMDivider column("column", DOVertical);
     column.setAlignment(CALeft, CACenter);
 
-    @connecting_text = IMText("Waiting for the host...", button_font);
+    FontSetup title_font = button_font;
+    if(transfer_try != "") {
+        // Leave room for a full player name, including wide letters.
+        title_font = FontSetup("edosz", 55, button_font.color, true);
+        for(uint i = 0; i < transfer_title.length(); ++i) {
+            if(transfer_title[i] >= 128) title_font = FontSetup("Lato-Regular", 55, button_font.color, true);
+        }
+    }
+    @connecting_text = IMText(transfer_try == "" ? "Waiting for the host..." : transfer_title + "...", title_font);
     IMDivider text_row(DOHorizontal);
     text_row.append(IMSpacer(DOHorizontal, 40));
     text_row.append(connecting_text);
     column.append(text_row);
 
-    @reason_text = IMText("", reason_font);
+    @reason_text = IMText(transfer_try == "" || transfer_try == "host" ? "" : "Try " + transfer_try, reason_font);
     IMDivider reason_row(DOHorizontal);
     reason_row.append(IMSpacer(DOHorizontal, 40));
     reason_row.append(reason_text);
@@ -83,6 +103,18 @@ void BuildUI() {
     column.append(IMSpacer(DOVertical, 40));
 
     // (Overgrowth Online: closing a connection still being made works now)
+    if(password_prompt) {
+        IMDivider row(DOHorizontal);
+        camp_password.default_text = "Password";
+        camp_password.masked = true;
+        camp_password.max_length = 18;
+        camp_password.text_font = FontSetup("Cella", 30, HexColor("#EEEEEE"), true);
+        camp_password.on_enter_message = "Join";
+        AddTextInput(row, camp_password, "focus_password");
+        AddButton("Join", row, "null");
+        column.append(row);
+        camp_password.Activate();
+    }
     AddButton("Cancel", column, exit_icon);
 
     IMDivider mainDiv( "mainDiv", DOHorizontal );
@@ -99,7 +131,43 @@ bool CanGoBack() {
 }
 
 void Update() {
-    UpdateController();
+    if(transfer_try != "") {
+        // The engine owns this wait across reconnects, including its deadline.
+        // Never run the ordinary join timeout or password prompt during it.
+        if(back_event_queued) return;
+        UpdateController();
+        UpdateKeyboardMouse();
+        string attempt = Online_CampAction("transfer_try", 0, "");
+        if(attempt == "") {
+            // A failed transfer queues a reason. Let the player dismiss it.
+            if(!HasPopup()) {
+                back_event_queued = true;
+                this_ui.SendCallback("back");
+            }
+        } else {
+            UpdateConnectingText();
+            if(attempt != transfer_try) {
+                transfer_try = attempt;
+                reason_text.setText("Try " + attempt);
+            }
+        }
+        while(imGUI.getMessageQueueSize() > 0) {
+            if(imGUI.getNextMessage().name == "Cancel" && Online_CampAction("cancel_transfer", 0, "") == "ok") {
+                back_event_queued = true;
+                return;
+            }
+        }
+        imGUI.update();
+        return;
+    }
+    string prompt = CampPrompt();
+    if(password_prompt != (prompt == "password")) {
+        password_prompt = !password_prompt;
+        imGUI.clear();
+        Initialize();
+    }
+    if(password_prompt) camp_password.Update();
+    else UpdateController();
     UpdateKeyboardMouse();
 
     // Animate connecting text
@@ -109,7 +177,7 @@ void Update() {
 
     // No answer in time: stop trying, say so, then back
     waited += time_step;
-    if(leave_at < 0.0f && waited > kGiveUpSeconds && !back_event_queued) {
+    if(leave_at < 0.0f && waited > kGiveUpSeconds && prompt == "" && !back_event_queued) {
         Online_Close();
         connecting_text.setText("No answer");
         reason_text.setText("The host didn't answer. Check the address, or that their game is open.");
@@ -132,6 +200,11 @@ void Update() {
     while(imGUI.getMessageQueueSize() > 0) {
         IMMessage@ message = imGUI.getNextMessage();
 
+        if(message.name == "focus_password") camp_password.Activate();
+        if(message.name == "Join" && camp_password.GetText() != "") {
+            Online_CampAction("answer", 0, camp_password.GetText());
+            camp_password.ClearText();
+        }
         if(message.name == "Cancel") {
             Online_Close();  // (the connection still being made closes too: Online::StopMultiplayer)
             back_event_queued = true;
@@ -150,12 +223,13 @@ void UpdateConnectingText() {
     for(uint i = 0; i < count; i++) {
         dots += ".";
     }
-    connecting_text.setText("Waiting for the host" + dots);
+    if(transfer_try != "") connecting_text.setText(transfer_title + dots);
+    else connecting_text.setText(password_prompt ? "Camp password" : "Waiting for the host" + dots);
 }
 
 void Resize() {
     imGUI.doScreenResize(); // This must be called first
-    setBackGround();
+    setBackGround(transfer_try == "" ? 1.0f : 0.45f);
 }
 
 void ScriptReloaded() {

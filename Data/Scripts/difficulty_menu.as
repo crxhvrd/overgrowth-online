@@ -33,30 +33,35 @@ array<LevelInfo@> play_menu = {};
 array<array<string> > difficulty_description = {
 {"Experience the story of Overgrowth", " ", "Reduced enemy difficulty, 80% speed, countering attacks is easier"},
 {"Fight like a ninja rabbit", " ", "Normal enemy difficulty, 100% speed"},
-{"Prove your mastery of combat", " ", "Maximum enemy difficulty, 100% speed, countering attacks is harder"}
+{"Prove your mastery of combat", " ", "Maximum enemy difficulty, 100% speed, countering attacks is harder"},
+{"Fight enemies that fight like players", " ", "Expert with a far smarter enemy AI, tuned in Settings > Insane AI"}
 };
 
 array<string> difficulty_logos = {
     "Textures/Thumbnails/difficulty/casual.png",
     "Textures/Thumbnails/difficulty/hardcore.png",
-    "Textures/Thumbnails/difficulty/expert.png"
+    "Textures/Thumbnails/difficulty/expert.png",
+    play_icon  // (Insane: the rabbit in its own colour; the others' pictures come with the game)
 };
 
 array<vec4> difficulty_colors = {
     HexColor("#49EA86"),
     HexColor("#FFD53D"),
-    HexColor("#C00000")
+    HexColor("#C00000"),
+    kInsaneColor
 };
 
 array<bool> tutorials_preset_values = {
     true,
     true,
+    false,
     false
 };
 
 array<bool> ledge_grab_preset_values = {
     true,
     true,
+    false,
     false
 };
 
@@ -265,6 +270,14 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
 
     IMImage level_preview( level.image );
     level_preview.setSize(vec2(level_item_width - preview_size_offset, level_item_height - preview_size_offset));
+    if(number == 3) {  // (a square icon, on black as the others are)
+        IMImage black( white_background );
+        black.setSize(level_preview.getSize());
+        black.setColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        level_container.addFloatingElement(black, "black", vec2(middle_x - (black.getSizeX() / 2.0f), middle_y - (black.getSizeY() / 2.0f)), 2);
+        level_preview.setSize(vec2(170.0f, 170.0f));
+        level_preview.setColor(kInsaneColor);
+    }
     level_container.addFloatingElement(level_preview, "preview", vec2(middle_x - (level_preview.getSizeX() / 2.0f), middle_y - (level_preview.getSizeY() / 2.0f)), 3);
     
     on_click.addString(level.file);
@@ -279,7 +292,9 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     if(kAnimateMenu){
         level_preview.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
-    level_preview.addMouseOverBehavior(mouseover_scale, "");
+    // (its own: a shared one gave a picture the size of the last one under the mouse, and
+    // Insane's icon isn't the others' size)
+    level_preview.addMouseOverBehavior(IMMouseOverScale(move_time, 50.0f, inQuartTween), "");
 
     //This is the background for the level name.
     IMImage title_background( button_background_diamond );        

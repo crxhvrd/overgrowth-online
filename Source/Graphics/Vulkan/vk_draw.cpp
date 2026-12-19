@@ -418,8 +418,8 @@ struct KeyEqual {
 };
 std::unordered_map<Key, VkPipeline, KeyHash, KeyEqual>& pipelines = *new std::unordered_map<Key, VkPipeline, KeyHash, KeyEqual>();  // (never destroyed: see vk_gl.cpp)
 
-// ---- pipelines made ahead (stage 5.8). Every pipeline made is recorded in the write
-// directory (Data/VulkanShaders/pipelines.txt: its program by name and optional
+// ---- pipelines made ahead (stage 5.8). Every pipeline made is recorded on this PC
+// (VkCompile::CacheDir, pipelines.txt: its program by name and optional
 // stages, its state, the vertex input; with MSAA on, the scene's sample count as "S",
 // so a record serves 2x, 4x and 8x). Packages ship a list recorded in test runs
 // (scenario vk_pipeline_seed) beside the exe. A level's load makes the recorded ones
@@ -429,12 +429,13 @@ std::unordered_map<Key, VkPipeline, KeyHash, KeyEqual>& pipelines = *new std::un
 
 VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
 bool pipeline_cache_tried = false;
+size_t pipeline_cache_saved = 0;  // its size on disk: it only grows, so the same size is the same cache
 std::set<std::string>& records = *new std::set<std::string>();  // (never destroyed: see vk_gl.cpp)
 bool records_loaded = false;
 const size_t kMaxRecords = 20000;
 
 std::string ShaderCacheDir() {
-    return GetWritePath(CoreGameModID) + "Data/VulkanShaders/";
+    return VkCompile::CacheDir();
 }
 
 bool ReadAll(const std::string& path, std::vector<char>& out) {
@@ -480,6 +481,10 @@ void EnsurePipelineCache() {
             pipeline_cache = VK_NULL_HANDLE;
         }
     }
+    size_t loaded = 0;
+    if (!data.empty() && pipeline_cache != VK_NULL_HANDLE && vkGetPipelineCacheData(VkBackend::Device(), pipeline_cache, &loaded, NULL) == VK_SUCCESS) {
+        pipeline_cache_saved = loaded;
+    }
     LOGI << "Vulkan pipeline cache: " << (data.empty() ? std::string("new") : std::to_string(data.size() >> 10) + " KB from earlier runs") << std::endl;
 }
 
@@ -488,7 +493,7 @@ void SavePipelineCache() {
         return;
     }
     size_t n = 0;
-    if (vkGetPipelineCacheData(VkBackend::Device(), pipeline_cache, &n, NULL) != VK_SUCCESS || n == 0) {
+    if (vkGetPipelineCacheData(VkBackend::Device(), pipeline_cache, &n, NULL) != VK_SUCCESS || n == 0 || n == pipeline_cache_saved) {
         return;
     }
     std::vector<char> data(n);
@@ -499,8 +504,11 @@ void SavePipelineCache() {
     CreateParentDirs(path);
     FILE* f = my_fopen(path.c_str(), "wb");
     if (f) {
-        fwrite(data.data(), 1, n, f);
-        fclose(f);
+        const bool ok = fwrite(data.data(), 1, n, f) == n;
+        if (fclose(f) == 0 && ok) {
+            pipeline_cache_saved = n;
+            LOGI << "Vulkan pipeline cache: " << (n >> 10) << " KB saved" << std::endl;
+        }
     }
 }
 

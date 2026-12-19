@@ -114,11 +114,20 @@ VkImageViewType ViewTypeOf(const SpvReflectImageTraits& image) {
     }
 }
 
-struct Member {
-    GLint offset, array_stride, matrix_stride, size;
-    GLenum type;
-    bool is_bool;
-};
+// (its Vulkan objects; not used by the GPU any more, or never)
+void FreeInfo(Info* info) {
+    VkDevice device = VkBackend::Device();
+    for (const VkPipelineShaderStageCreateInfo& st : info->stages) {
+        vkDestroyShaderModule(device, st.module, NULL);
+    }
+    if (info->layout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(device, info->layout, NULL);
+    }
+    if (info->set_layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(device, info->set_layout, NULL);
+    }
+    delete info;
+}
 
 }  // namespace
 
@@ -133,36 +142,51 @@ void DestroyAll() {
     shut_down = true;
 }
 
-bool Create(GLuint name, const std::string& dir, Program& program) {
+void Prepare() {
     static bool hooked = false;
     if (!hooked) {
         hooked = true;
         VkBackend::OnShutdown(&DestroyAll);
     }
-    Destroy(name);
-    std::unique_ptr<Info> info(new Info());
-    info->name = program.name;
-    info->flags = (uint32_t)program.optional_shaders;
-    info->id = next_id++;
+    VkRt::TexturesLayout();  // (ray tracing starts the first time it's asked for)
+}
+
+bool Create(GLuint name, const std::string& dir, Program& program) {
+    Prepare();
+    return Adopt(name, Build(dir, program.name, (uint32_t)program.optional_shaders), program);
+}
+
+void Discard(std::unique_ptr<Built> built) {
+    if (built && built->info) {
+        FreeInfo(built->info.release());
+    }
+}
+
+std::unique_ptr<Built> Build(const std::string& dir, const std::string& program_name, uint32_t flags) {
+    std::unique_ptr<Built> built(new Built());
+    built->info.reset(new Info());
+    std::unique_ptr<Info>& info = built->info;
+    info->name = program_name;
+    info->flags = flags;
     std::map<uint32_t, Binding> bindings;
     std::map<uint32_t, VkShaderStageFlags> binding_stages;
-    std::map<std::string, Member> members;  // the default block's
-    uint32_t default_block_size = 0;
-    bool ok = true;
+    std::map<std::string, Member>& members = built->members;
+    uint32_t& default_block_size = built->default_block_size;
+    bool& ok = built->ok;
     VkDevice device = VkBackend::Device();
 
     for (const StageFile& sf : kStages) {
         std::vector<uint32_t> code;
         if (!ReadFile(dir + "/" + sf.file, code)) {
             if (sf.stage == VK_SHADER_STAGE_VERTEX_BIT || sf.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
-                LOGE << "Vulkan: " << program.name << " has no " << sf.file << " in " << dir << std::endl;
+                LOGE << "Vulkan: " << program_name << " has no " << sf.file << " in " << dir << std::endl;
                 ok = false;
             }
             continue;
         }
         SpvReflectShaderModule module;
         if (spvReflectCreateShaderModule(code.size() * 4, code.data(), &module) != SPV_REFLECT_RESULT_SUCCESS) {
-            LOGE << "Vulkan: " << program.name << ": " << sf.file << " can't be read as SPIR-V" << std::endl;
+            LOGE << "Vulkan: " << program_name << ": " << sf.file << " can't be read as SPIR-V" << std::endl;
             ok = false;
             continue;
         }
@@ -205,7 +229,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
                 code[b->word_offset.binding] = 0;
                 continue;
             } else {
-                LOGE << "Vulkan: " << program.name << ": a descriptor the engine doesn't bind (" << (b->name ? b->name : "?") << ", set "
+                LOGE << "Vulkan: " << program_name << ": a descriptor the engine doesn't bind (" << (b->name ? b->name : "?") << ", set "
                      << b->set << ", binding " << b->binding << ", type " << (int)b->descriptor_type << ")" << std::endl;
                 ok = false;
                 continue;
@@ -282,7 +306,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
                     if (seen == members.end()) {
                         members[v.name] = m;
                     } else if (seen->second.offset != m.offset) {
-                        LOGE << "Vulkan: " << program.name << ": default block member " << v.name << " at two offsets" << std::endl;
+                        LOGE << "Vulkan: " << program_name << ": default block member " << v.name << " at two offsets" << std::endl;
                     }
                 }
             }
@@ -322,7 +346,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
         mi.pCode = code.data();
         VkShaderModule handle = VK_NULL_HANDLE;
         if (vkCreateShaderModule(device, &mi, NULL, &handle) != VK_SUCCESS) {
-            LOGE << "Vulkan: " << program.name << ": vkCreateShaderModule failed for " << sf.file << std::endl;
+            LOGE << "Vulkan: " << program_name << ": vkCreateShaderModule failed for " << sf.file << std::endl;
             ok = false;
             continue;
         }
@@ -346,7 +370,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
     }
     const uint32_t max_push = VkBackend::MaxPushDescriptors();
     if (lb.size() > max_push) {
-        LOGE << "Vulkan: " << program.name << " reads " << lb.size() << " descriptors, more than the " << max_push << " a push set holds" << std::endl;
+        LOGE << "Vulkan: " << program_name << " reads " << lb.size() << " descriptors, more than the " << max_push << " a push set holds" << std::endl;
         ok = false;
     }
     VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -363,7 +387,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
     const VkDescriptorSetLayout with_rt[2] = {info->set_layout, info->traces ? VkRt::TexturesLayout() : VK_NULL_HANDLE};
     if (info->traces) {
         if (with_rt[1] == VK_NULL_HANDLE) {
-            LOGE << "Vulkan: " << program.name << " traces rays, but ray tracing isn't running" << std::endl;
+            LOGE << "Vulkan: " << program_name << " traces rays, but ray tracing isn't running" << std::endl;
             ok = false;
         }
         pli.setLayoutCount = 2;
@@ -372,6 +396,16 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
     if (ok && vkCreatePipelineLayout(device, &pli, NULL, &info->layout) != VK_SUCCESS) {
         ok = false;
     }
+
+    return built;
+}
+
+bool Adopt(GLuint name, std::unique_ptr<Built> built, Program& program) {
+    Destroy(name);
+    std::unique_ptr<Info>& info = built->info;
+    info->id = next_id++;
+    const std::map<std::string, Member>& members = built->members;
+    const uint32_t default_block_size = built->default_block_size;
 
     // What GL's link gave the engine
     program.shadow_data.clear();
@@ -419,7 +453,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
         program.attrib_address_cache[in.name] = (GLint)in.location;
     }
 
-    if (!ok) {
+    if (!built->ok) {
         Info* raw = info.release();
         programs[name].reset(raw);
         Destroy(name);
@@ -448,19 +482,7 @@ void Destroy(GLuint name) {
     }
     Info* info = it->second.release();
     programs.erase(it);
-    VkBackend::DeferDestroy([info]() {
-        VkDevice device = VkBackend::Device();
-        for (const VkPipelineShaderStageCreateInfo& st : info->stages) {
-            vkDestroyShaderModule(device, st.module, NULL);
-        }
-        if (info->layout != VK_NULL_HANDLE) {
-            vkDestroyPipelineLayout(device, info->layout, NULL);
-        }
-        if (info->set_layout != VK_NULL_HANDLE) {
-            vkDestroyDescriptorSetLayout(device, info->set_layout, NULL);
-        }
-        delete info;
-    });
+    VkBackend::DeferDestroy([info]() { FreeInfo(info); });
 }
 
 const Info* Get(GLuint name) {

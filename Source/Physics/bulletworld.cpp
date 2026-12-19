@@ -1587,8 +1587,10 @@ void BulletWorld::HandleContactEffect(const btCollisionObject *obj_a,
 }
 
 void BulletWorld::HandleCollisionEffects() {
-    int numManifolds = collision_dispatcher_->getNumManifolds();
-    for (int i = 0; i < numManifolds; i++) {
+    // Overgrowth Online: a contact runs scripts (Collided), and they can take bodies out of the
+    // world: their manifolds leave this list, the last one takes the place. Counted once, the
+    // loop ran on into released ones, whose bodies are gone (a crash after removing characters)
+    for (int i = 0; i < collision_dispatcher_->getNumManifolds(); i++) {
         btPersistentManifold *contactManifold =
             collision_dispatcher_->getManifoldByIndexInternal(i);
         const btCollisionObject *obA =
@@ -1612,8 +1614,12 @@ void BulletWorld::HandleCollisionEffects() {
         if (active_collision) {
             int numContacts = contactManifold->getNumContacts();
             for (int j = 0; j < numContacts; j++) {
-                btManifoldPoint &pt = contactManifold->getContactPoint(j);
+                btManifoldPoint pt = contactManifold->getContactPoint(j);
                 HandleContactEffect(obA, obB, pt);
+                if (i >= collision_dispatcher_->getNumManifolds() || collision_dispatcher_->getManifoldByIndexInternal(i) != contactManifold) {
+                    --i;  // (released by that contact: the one now in its place is next)
+                    break;
+                }
             }
         }
     }

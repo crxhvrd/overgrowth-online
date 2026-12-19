@@ -50,6 +50,7 @@
 #include <Graphics/render_backend.h>
 #include <Graphics/temporal.h>
 #include <Graphics/Vulkan/vk_backend.h>
+#include <Graphics/Vulkan/vk_compile.h>
 #include <Graphics/Vulkan/vk_draw.h>
 #include <Graphics/Vulkan/vk_gl.h>
 #include <Graphics/Vulkan/vk_queries.h>
@@ -2515,6 +2516,7 @@ static struct {
     std::vector<std::pair<std::string, uint32_t> > todo;
     bool listed = false;
     size_t next = 0;
+    std::chrono::steady_clock::time_point start;
 } g_menu_warm;
 
 void Graphics::VulkanMenuWarmUp() {
@@ -2526,21 +2528,41 @@ void Graphics::VulkanMenuWarmUp() {
     if (!g_menu_warm.listed) {
         g_menu_warm.listed = true;
         todo = VkDraw::WarmUpPrograms();
+        g_menu_warm.start = std::chrono::steady_clock::now();
     }
+    Shaders* shaders = Shaders::Instance();
     if (next < todo.size()) {
-        // (about 2 ms of each frame: making a program reads and reflects its SPIR-V)
+        // Other threads read, reflect (and compile, when it's new) the programs; here they
+        // are only taken, about 2 ms of each frame at most. Stopped (mods or files changed):
+        // started again for the rest
+        if (!shaders->Preparing()) {
+            shaders->StartPreparing(Shaders::ProgramList(todo.begin() + next, todo.end()));
+        }
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        Shaders* shaders = Shaders::Instance();
         while (next < todo.size() && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2)) {
-            const std::pair<std::string, uint32_t>& p = todo[next++];
-            if (shaders->ProgramSourcesExist(p.first)) {
+            const std::pair<std::string, uint32_t>& p = todo[next];
+            const Shaders::PreparedState state = shaders->Prepared(p.first);
+            if (state == Shaders::kPreparing) {
+                return;
+            }
+            ++next;
+            if (state == Shaders::kPrepared || (state == Shaders::kNotPrepared && shaders->ProgramSourcesExist(p.first))) {
                 shaders->createProgram(shaders->returnProgram(p.first, (Shaders::OptionalShaders)p.second));
             }
+        }
+        if (next == todo.size()) {
+            shaders->StopPreparing();
+            LOGI << "Vulkan: " << todo.size() << " programs ready "
+                 << (int)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_menu_warm.start).count()
+                 << " ms after the menu came up" << std::endl;
         }
         return;
     }
     VkDraw::StartWarmUp();  // (once; again after a level's load stopped it part way)
     VkDraw::DrainWarmUp();
+    if (VkDraw::WarmUpDone()) {
+        VkCompile::CleanUp();  // (once)
+    }
 }
 
 bool Graphics::VulkanWarmUpProgress(int* done, int* total, bool* pipelines) const {

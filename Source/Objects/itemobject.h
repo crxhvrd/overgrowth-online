@@ -120,6 +120,7 @@ class ItemObject : public Object {
     void RemoveConstraint(btTypedConstraint** constraint);
 
     mat4 GetTransform() const;  // Returns final transform matix, used in multiplayer
+    mat4 GetNetworkTransform() const;  // the physics body's, drawn or not (what the host streams)
 
     void Collided(const vec3& pos, float impulse, const CollideInfo& collide_info, BulletObject* object) override;
     void GetDesc(EntityDescription& desc) const override;

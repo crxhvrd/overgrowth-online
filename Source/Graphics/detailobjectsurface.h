@@ -70,6 +70,8 @@ struct DOPatch {
     std::vector<float> detail_instance_origins_x;
     std::vector<float> detail_instance_origins_y;
     std::vector<float> detail_instance_origins_z;
+    std::vector<float> detail_instance_rank;  // (Overgrowth Online: each blade's thinning number)
+    float keep = 0.0f;                        // (the share of its blades it was made with)
     vec3 sphere_center;
     float sphere_radius;
     DOPatch();
@@ -132,6 +134,9 @@ struct BatchModel {
     void StartDraw();
 };
 
+// Overgrowth Online: bumped when a level object is made, moved or removed (grass re-placed around props)
+extern int g_grass_occluders_version;
+
 class DetailObjectSurface {
     std::vector<DetailInstance> draw_detail_instances;
     std::vector<mat4> draw_detail_instance_transforms;
@@ -159,7 +164,9 @@ class DetailObjectSurface {
     float overbright;
     float jitter_degrees;
     CollisionType collision_type;
+    int occluder_generation = 0;  // (Overgrowth Online: which props its grass was placed around)
     bool double_sided;
+    bool is_plant = false;  // (Overgrowth Online: grass and ground cover; thinned far out)
 
    public:
     float tint_weight;
@@ -199,5 +206,7 @@ class DetailObjectSurface {
     TextureRef ColorTexture() const;
     float BatchHeight() const { return bm.height; }
     float ViewDist() const { return view_dist; }
+    void DrawDistances(float& near_dist, float& far_dist) const;  // (this frame's, the field of view in)
+    float DistanceSink(float d) const;                            // (as envobject.vert sinks a blade at d)
     bool DoubleSided() const { return double_sided; }
 };

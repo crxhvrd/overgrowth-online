@@ -92,6 +92,15 @@ void ClosePopup() {
     }
 }
 
+// Overgrowth Online: another screen of pages in the settings' look (cheats_menu.as): its title,
+// its pages and who fills them. Beside the game, which it is tried out on
+funcdef bool SettingsPage(const string &in page);
+funcdef bool SettingsMessage(IMMessage@ message);
+string other_title = "";  // "": the settings
+array<string> other_pages;
+SettingsPage@ other_page;
+SettingsMessage@ other_message;
+
 string landing_screen_override;
 void BuildUI(string landing_screen){
     float header_width = 550;
@@ -142,7 +151,7 @@ void BuildUI(string landing_screen){
     header_background.scaleToSizeX(header_width);
     header_background.setColor(button_background_color);
     IMDivider header_holder("header_holder", DOHorizontal);
-    IMText header_text("Settings", button_font);
+    IMText header_text(other_title == "" ? "Settings" : other_title, button_font);
     if(kAnimate){
         header_text.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
     }
@@ -162,20 +171,29 @@ void BuildUI(string landing_screen){
     mainDiv.append(buttons_holder);
     // Overgrowth Online: Screen (the display, the frame rate, the renderer, anti-aliasing and
     // upscaling) and Graphics (the detail drawn; the old Advanced checkboxes too)
-    AddCategoryButton("Screen", buttons_holder);
-    AddCategoryButton("Graphics", buttons_holder);
-    AddCategoryButton("Ray Tracing", buttons_holder);
-    AddCategoryButton("Audio", buttons_holder);
-    AddCategoryButton("Game", buttons_holder);
-    AddCategoryButton("Controls", buttons_holder);
+    for(uint i = 0; i < other_pages.length(); ++i) AddCategoryButton(other_pages[i], buttons_holder);
+    if(other_title == "") {
+        AddCategoryButton("Screen", buttons_holder);
+        AddCategoryButton("Graphics", buttons_holder);
+        AddCategoryButton("Ray Tracing", buttons_holder);
+        AddCategoryButton("Audio", buttons_holder);
+        AddCategoryButton("Game", buttons_holder);
+        AddCategoryButton("Insane AI", buttons_holder);
+        AddCategoryButton("HUD", buttons_holder);
+        AddCategoryButton("Camera", buttons_holder);
+        AddCategoryButton("Controls", buttons_holder);
+    }
     controller_connected = IsControllerConnected();
-    if(controller_connected) {
+    if(controller_connected && other_title == "") {
         AddCategoryButton("Gamepad", buttons_holder);
     }
 
-    buttons_holder.append(IMSpacer(DOVertical, 200.0f));
+    buttons_holder.append(IMSpacer(DOVertical, 20.0f));
 
     AddButton("Back", buttons_holder, arrow_icon, button_back, true, 350.0f, 10.0f);
+    if(other_title != "" && other_pages.length() < 10) {  // (a few pages: from the top)
+        buttons_holder.append(IMSpacer(DOVertical, 95.0f * (10 - other_pages.length())));
+    }
 
     IMDivider temp_settings_content("settings_content", DOVertical);
     temp_settings_content.setAlignment(CALeft, CACenter);
@@ -188,10 +206,11 @@ void BuildUI(string landing_screen){
     main_container.addFloatingElement(settings_background, "settings_background", vec2(buttons_holder.getSizeX() / 2.0f, middle_y - settings_background.getSizeY() / 2.0f), 0);
 
     settings_background.addLeftMouseClickBehavior(IMFixedMessageOnClick("close_all_open_menus"), "");
+    if(other_title != "") imGUI.getMain().setAlignment(CALeft, CACenter);
     imGUI.getMain().setElement(@main_container);
     current_screen = "none";
     // (Overgrowth Online, diagnostics: config test_settings_screen opens the menu there)
-    if(landing_screen_override.isEmpty() && GetConfigValueString("test_settings_screen") != "") {
+    if(other_title == "" && landing_screen_override.isEmpty() && GetConfigValueString("test_settings_screen") != "") {
         landing_screen_override = GetConfigValueString("test_settings_screen");
     }
     if(landing_screen_override.isEmpty()) {
@@ -226,6 +245,8 @@ void SwitchSettingsScreen(string screen_name){
     }
     settings_content.clear();
     gui_elements.resize(0);
+    page_keys.resize(0);
+    page_defaults.resize(0);
 
     if(current_screen != screen_name) {
         show_keybinds_offset = 0;
@@ -236,7 +257,9 @@ void SwitchSettingsScreen(string screen_name){
     RestoreCategoryButtons();
     SetActiveCategory(screen_name);
 
-    if(screen_name == "Screen"){
+    if(other_page !is null && other_page(screen_name)) {
+    }
+    else if(screen_name == "Screen"){
         AddScreenSettingsScreen();
     }
     else if(screen_name == "Graphics"){
@@ -250,6 +273,15 @@ void SwitchSettingsScreen(string screen_name){
     }
     else if(screen_name == "Game"){
         AddGameScreen();
+    }
+    else if(screen_name == "Insane AI"){
+        AddInsaneScreen();
+    }
+    else if(screen_name == "HUD"){
+        AddHUDScreen();
+    }
+    else if(screen_name == "Camera"){
+        AddCameraScreen();
     }
     else if(screen_name == "Controls"){
         AddInputScreen();
@@ -561,6 +593,225 @@ void AddGameScreen(){
     AddCheckBox("Splitscreen", settings_content, "split_screen");
 }
 
+// ---- Overgrowth Online: the HUD, the camera and the Insane AI ----------------------------------
+// Their options are config keys the gameplay scripts read live (gameplay/, aschar.as, ai/). A page
+// notes each option's default as it adds it: what a config without the key starts with, and Reset
+
+array<string> page_keys, page_defaults;
+string settings_page = "";  // a screen of several pages: the one shown
+
+string Option(const string &in key, bool fallback) {
+    if(!ConfigHasKey(key)) SetConfigValueBool(key, fallback);
+    page_keys.insertLast(key);
+    page_defaults.insertLast(fallback ? "true" : "false");
+    return key;
+}
+
+string Option(const string &in key, float fallback) {
+    if(!ConfigHasKey(key)) SetConfigValueFloat(key, fallback);
+    page_keys.insertLast(key);
+    page_defaults.insertLast("" + fallback);
+    return key;
+}
+
+string Option(const string &in key, int fallback) {
+    if(!ConfigHasKey(key)) SetConfigValueInt(key, fallback);
+    page_keys.insertLast(key);
+    page_defaults.insertLast("" + fallback);
+    return key;
+}
+
+void ResetPage() {
+    for(uint i = 0; i < page_keys.length(); ++i) {
+        SetConfigValueString(page_keys[i], page_defaults[i]);
+    }
+}
+
+// Small buttons side by side: a screen's pages (the open one gold), or presets
+void AddButtonRow(const array<string> &in names, const string &in message, const string &in selected) {
+    float width = 800.0f / float(names.length());
+    IMDivider row("row" + message, DOHorizontal);
+    for(uint i = 0; i < names.length(); ++i) {
+        IMContainer box(width, 85.0f);
+        box.setAlignment(CACenter, CACenter);
+        IMImage back(button_background_diamond_thin);
+        back.setSize(vec2(width - 12.0f, 60.0f));
+        back.setClip(false);
+        box.addFloatingElement(back, "back", vec2(6.0f, 12.0f), 1);
+        IMText label(names[i], button_font_extra_small);
+        label.setZOrdering(4);  // (level with its button, it was drawn under it now and then)
+        if(names[i] == selected) label.setColor(HexColor("#F2C759"));
+        label.addMouseOverBehavior(text_color_mouse_over, "");
+        box.setElement(label);
+        IMMessage on_click(message);
+        on_click.addString(names[i]);
+        box.addLeftMouseClickBehavior(IMFixedMessageOnClick(on_click), "");
+        box.addLeftMouseClickBehavior(button_press_sound, "");
+        AddControllerItem(box, on_click);
+        row.append(box);
+    }
+    settings_content.append(row);
+}
+
+void AddPages(const array<string> &in names) {
+    if(names.find(settings_page) < 0) settings_page = names[0];
+    AddButtonRow(names, "settings_page", settings_page);
+}
+
+void AddHUDScreen(){
+    current_screen = "HUD";
+
+    AddCheckBox("Show the HUD", settings_content, Option("ohud_enabled", true));
+    DualColumns dual_columns("hud_columns", 800);
+    AddCheckBox("Health panel", dual_columns.left, Option("ohud_health", true), 0.0f);
+    AddCheckBox("Objectives", dual_columns.right, Option("ohud_objectives", true), 0.0f);
+    AddCheckBox("Minimap", dual_columns.left, Option("ohud_minimap", true), 0.0f);
+    AddCheckBox("Minimap rotates", dual_columns.right, Option("ohud_map_rotate", true), 0.0f);
+    AddCheckBox("Minimap weapons", dual_columns.left, Option("ohud_map_items", true), 0.0f);
+    AddCheckBox("Attacker arrows", dual_columns.right, Option("ohud_threats", true), 0.0f);
+    AddCheckBox("Name tags", dual_columns.left, Option("ohud_tags", true), 0.0f);
+    AddCheckBox("Tags on allies", dual_columns.right, Option("ohud_tag_allies", true), 0.0f);
+    AddCheckBox("Style on name tags", dual_columns.left, Option("ohud_tag_style", false), 0.0f);
+    AddCheckBox("Damage numbers", dual_columns.right, Option("ohud_dmg", true), 0.0f);
+    AddCheckBox("Everyone's damage", dual_columns.left, Option("ohud_dmg_all", false), 0.0f);
+    AddCheckBox("Combat log", dual_columns.right, Option("ohud_feed", true), 0.0f);
+    AddCheckBox("Only players' events", dual_columns.left, Option("ohud_feed_players", false), 0.0f);
+    settings_content.append(dual_columns.main);
+    AddUnitSlider("Size", settings_content, Option("ohud_scale", 1.0f), 0.6f, 2.0f, 60.0f, 200.0f, "%");
+    AddUnitSlider("Opacity", settings_content, Option("ohud_opacity", 0.9f), 0.2f, 1.0f, 20.0f, 100.0f, "%");
+    AddUnitSlider("Minimap size", settings_content, Option("ohud_map_size", 170.0f), 100.0f, 320.0f, 59.0f, 188.0f, "%");
+    AddUnitSlider("Minimap range", settings_content, Option("ohud_map_range", 40.0f), 15.0f, 100.0f, 15.0f, 100.0f, " m");
+    AddUnitSlider("Name tag range", settings_content, Option("ohud_tag_range", 14.0f), 4.0f, 40.0f, 4.0f, 40.0f, " m");
+    AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
+}
+
+const array<string> kCameraPages = {"View", "Feel", "Dynamic", "Finishers"};
+const array<string> kCameraPresets = {"Classic", "Close", "Action", "Cinematic", "Tactical"};
+const array<string> kCameraPresetValues = {"",
+    "ocam_distance=1.5,ocam_height=0.05,ocam_shoulder=0.35,chase_camera_fov=80",
+    "ocam_distance=2.4,ocam_speed_pull=0.6,ocam_fight_pull=0.6,ocam_speed_fov=10,chase_camera_fov=95",
+    "ocam_distance=3.2,ocam_height=0.15,ocam_shoulder=0.3,ocam_rot_smooth=0.85,ocam_follow_smooth=0.9,ocam_swing=0.5,ocam_shake=0.5,chase_camera_fov=70",
+    "ocam_distance=4.5,ocam_height=0.8,ocam_fight_pull=0.8,ocam_lock=0.4,chase_camera_fov=90"};
+// What a preset sets back first: the view and the feel
+const string kCameraClassic = "ocam_distance=2,ocam_height=0,ocam_shoulder=0,chase_camera_fov=90,ocam_aim_dist=0.25,ocam_speed_pull=0," +
+    "ocam_fight_pull=0,ocam_speed_fov=0,ocam_rot_smooth=0.5,ocam_follow_smooth=0.8,ocam_zoom_smooth=0.95,ocam_shake=1,ocam_lock=0,ocam_swing=0,ocam_radius=0.15";
+
+void SetKeys(const string &in values) {
+    array<string>@ pairs = values.split(",");
+    for(uint i = 0; i < pairs.length(); ++i) {
+        array<string>@ pair = pairs[i].split("=");
+        if(pair.length() == 2) SetConfigValueFloat(pair[0], atof(pair[1]));
+    }
+}
+
+void AddCameraScreen(){
+    current_screen = "Camera";
+
+    AddPages(kCameraPages);
+    if(settings_page == "View") {
+        AddButtonRow(kCameraPresets, "camera_preset", "");
+        AddUnitSlider("Distance", settings_content, Option("ocam_distance", 2.0f), 0.8f, 8.0f, 40.0f, 400.0f, "%");
+        AddUnitSlider("Height", settings_content, Option("ocam_height", 0.0f), -0.3f, 1.5f, -30.0f, 150.0f, " cm");
+        AddUnitSlider("Over the shoulder", settings_content, Option("ocam_shoulder", 0.0f), -1.0f, 1.0f, -100.0f, 100.0f, " cm");
+        AddUnitSlider("Field of view", settings_content, Option("chase_camera_fov", 90.0f), 40.0f, 140.0f, 40.0f, 140.0f, " deg");
+        AddUnitSlider("Distance when aiming", settings_content, Option("ocam_aim_dist", 0.25f), 0.1f, 1.0f, 10.0f, 100.0f, "%");
+        AddUnitSlider("Pull back at speed", settings_content, Option("ocam_speed_pull", 0.0f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+        AddUnitSlider("Pull back in fights", settings_content, Option("ocam_fight_pull", 0.0f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+        AddUnitSlider("Wider view at speed", settings_content, Option("ocam_speed_fov", 0.0f), 0.0f, 25.0f, 0.0f, 25.0f, " deg");
+        AddUnitSlider("Turn to the fight", settings_content, Option("ocam_lock", 0.0f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+        AddUnitSlider("Swing behind you", settings_content, Option("ocam_swing", 0.0f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+        AddUnitSlider("Keep from walls", settings_content, Option("ocam_radius", 0.15f), 0.05f, 0.4f, 5.0f, 40.0f, " cm");
+    } else if(settings_page == "Feel") {
+        AddUnitSlider("Turn smoothing", settings_content, Option("ocam_rot_smooth", 0.5f), 0.0f, 0.95f, 0.0f, 95.0f, "%");
+        AddUnitSlider("Follow smoothing", settings_content, Option("ocam_follow_smooth", 0.8f), 0.0f, 0.95f, 0.0f, 95.0f, "%");
+        AddUnitSlider("Shake on hits", settings_content, Option("ocam_shake", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Vertical look speed", settings_content, Option("ocam_look_y", 1.0f), 0.3f, 2.0f, 30.0f, 200.0f, "%");
+        AddUnitSlider("Look up limit", settings_content, Option("ocam_pitch_max", 50.0f), 0.0f, 85.0f, 0.0f, 85.0f, " deg");
+        AddUnitSlider("Look down limit", settings_content, Option("ocam_pitch_min", -90.0f), -90.0f, -10.0f, -90.0f, -10.0f, " deg");
+        AddSection("First person", settings_content);
+        AddCheckBox("Play in first person", settings_content, Option("ocam_fp", false));
+        array<int> key_values = {0, 1, 2, 3, 4};
+        array<string> key_names = {"None", "V", "H", "C", "F6"};
+        AddDropDown("Key that switches it", settings_content, DropdownConfiguration(key_values, key_names, Option("ocam_fp_key", 1)));
+        AddUnitSlider("Its field of view", settings_content, Option("ocam_fp_fov", 95.0f), 60.0f, 120.0f, 60.0f, 120.0f, " deg");
+        AddUnitSlider("Head motion", settings_content, Option("ocam_fp_bob", 0.5f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+    } else if(settings_page == "Dynamic") {
+        AddNote("A heavy, operated camera: it settles, leans and breathes", settings_content);
+        AddCheckBox("Dynamic camera", settings_content, Option("ocam_dynamic", false));
+        AddUnitSlider("Tightness", settings_content, Option("ocam_dyn_stiff", 1.0f), 0.4f, 2.5f, 40.0f, 250.0f, "%");
+        AddUnitSlider("Room ahead of you", settings_content, Option("ocam_dyn_lead", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Give", settings_content, Option("ocam_dyn_sway", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Lean into turns", settings_content, Option("ocam_dyn_lean", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Landings", settings_content, Option("ocam_dyn_land", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Steps", settings_content, Option("ocam_dyn_bob", 0.5f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Breathing", settings_content, Option("ocam_dyn_hand", 0.6f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Shake", settings_content, Option("ocam_dyn_shake", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+        AddUnitSlider("Push in when idle", settings_content, Option("ocam_dyn_push", 1.0f), 0.0f, 2.5f, 0.0f, 250.0f, "%");
+    } else {
+        AddNote("A short cinematic shot of a knockout. Off in online games", settings_content);
+        array<int> mode_values = {0, 1, 2, 3};
+        array<string> mode_names = {"Off", "Last enemy", "Sometimes", "Every knockout"};
+        AddDropDown("Finisher shots", settings_content, DropdownConfiguration(mode_values, mode_names, Option("ofin_mode", 2)));
+        AddUnitSlider("How often", settings_content, Option("ofin_chance", 0.35f), 0.05f, 1.0f, 5.0f, 100.0f, "%");
+        AddUnitSlider("Length", settings_content, Option("ofin_length", 2.2f), 1.0f, 4.0f, 45.0f, 182.0f, "%");
+        AddUnitSlider("Slow motion", settings_content, Option("ofin_slowmo_amt", 0.85f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
+        AddCheckBox("Cinematic look", settings_content, Option("ofin_grade", true));
+        AddCheckBox("Black bars", settings_content, Option("ofin_bars", true));
+        AddCheckBox("When you go down too", settings_content, Option("ofin_death", true));
+    }
+    AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
+}
+
+void AddInsaneScreen(){
+    current_screen = "Insane AI";
+
+    array<string> pages = {"Fighting", "Thinking"};
+    AddPages(pages);
+    string difficulty = GetConfigValueString("difficulty_preset");
+    AddNote(difficulty == "Insane" ? "How enemies fight on Insane, your difficulty now" : "How enemies fight on the Insane difficulty (now: " + difficulty + ")", settings_content);
+    DualColumns dual_columns("insane_columns", 800);
+    if(settings_page == "Fighting") {
+        AddUnitSlider("Jump kicks", settings_content, Option("aio_jump_kicks", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Air combat", settings_content, Option("aio_air_combat", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Weapon throwing", settings_content, Option("aio_throwing", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Feints", settings_content, Option("aio_feints", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddCheckBox("Standing kicks", dual_columns.left, Option("aio_standing_kicks", true), 0.0f);
+        AddCheckBox("Knockback kicks", dual_columns.right, Option("aio_momentum", true), 0.0f);
+        AddCheckBox("Fake retreats", dual_columns.left, Option("aio_bait", true), 0.0f);
+        AddCheckBox("Kick a chaser", dual_columns.right, Option("aio_chaser_kick", true), 0.0f);
+        AddCheckBox("Bunny hops", dual_columns.left, Option("aio_hop_pursuit", true), 0.0f);
+        AddCheckBox("Dodge rolls", dual_columns.right, Option("aio_rolls", true), 0.0f);
+        AddCheckBox("Fast get-ups", dual_columns.left, Option("aio_fast_getup", true), 0.0f);
+        AddCheckBox("Escape jumps", dual_columns.right, Option("aio_escape_jumps", true), 0.0f);
+        AddCheckBox("Duck high attacks", dual_columns.left, Option("aio_crouch", true), 0.0f);
+        AddCheckBox("Wall kicks", dual_columns.right, Option("aio_wall_moves", true), 0.0f);
+        AddCheckBox("Climb ledges", dual_columns.left, Option("aio_ledges", true), 0.0f);
+        AddCheckBox("Use high ground", dual_columns.right, Option("aio_terrain", true), 0.0f);
+    } else {
+        AddCheckBox("Strike at openings", dual_columns.left, Option("aio_combat_sense", true), 0.0f);
+        AddCheckBox("Weapon sense", dual_columns.right, Option("aio_weapon_sense", true), 0.0f);
+        AddCheckBox("Attack in turns", dual_columns.left, Option("aio_group_tactics", true), 0.0f);
+        AddCheckBox("Team tactics", dual_columns.right, Option("aio_team", true), 0.0f);
+        AddCheckBox("Stick together", dual_columns.left, Option("aio_cohesion", true), 0.0f);
+        AddCheckBox("Morale", dual_columns.right, Option("aio_morale", true), 0.0f);
+        AddCheckBox("Hear allies fall", dual_columns.left, Option("aio_ally_cries", true), 0.0f);
+        AddCheckBox("Personalities", dual_columns.right, Option("aio_personality", true), 0.0f);
+        AddCheckBox("Learn your habits", dual_columns.left, Option("aio_adapt", true), 0.0f);
+        AddCheckBox("Tricky footwork", dual_columns.right, Option("aio_footwork", true), 0.0f);
+        AddCheckBox("Broken rhythm", dual_columns.left, Option("aio_tempo", true), 0.0f);
+        AddCheckBox("Catch their breath", dual_columns.right, Option("aio_breath", true), 0.0f);
+        AddCheckBox("Retreat to heal", dual_columns.left, Option("aio_condition", true), 0.0f);
+        AddCheckBox("Judge their jumps", dual_columns.right, Option("aio_air_judgment", true), 0.0f);
+        AddCheckBox("Judge each exchange", dual_columns.left, Option("aio_judge_exchange", true), 0.0f);
+        AddCheckBox("Judge their weapons", dual_columns.right, Option("aio_weapon_judgment", true), 0.0f);
+        AddCheckBox("Judge every dodge", dual_columns.left, Option("aio_exit_judgment", true), 0.0f);
+        AddCheckBox("Learn what you do next", dual_columns.right, Option("aio_learn_habits", false), 0.0f);
+        AddCheckBox("Team roles", dual_columns.left, Option("aio_team_roles", true), 0.0f);
+    }
+    settings_content.append(dual_columns.main);
+    AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
+}
+
 void AddInputScreen(){
     current_screen = "Controls";
 
@@ -718,7 +969,9 @@ void DiscardUnsavedChanges() {
 void ProcessSettingsMessage(IMMessage@ message){
     if(active_rebind == -1){
         CloseAllOptionMenus();
-        if( message.name == "ui_element_clicked" ){
+        if( other_message !is null && other_message(message) ){
+        }
+        else if( message.name == "ui_element_clicked" ){
             DiscardUnsavedChanges();
             ToggleUIElement(message.getString(0));
         }
@@ -775,6 +1028,22 @@ void ProcessSettingsMessage(IMMessage@ message){
                         EnterRebindMode(message.getInt(0), false);
                 }
             }
+        }
+        else if( message.name == "settings_page" ){
+            settings_page = message.getString(0);
+            SwitchSettingsScreen(current_screen);
+        }
+        else if( message.name == "camera_preset" ){
+            int preset = kCameraPresets.find(message.getString(0));
+            if(preset >= 0) {
+                SetKeys(kCameraClassic);
+                SetKeys(kCameraPresetValues[preset]);
+            }
+            SwitchSettingsScreen(current_screen);
+        }
+        else if( message.name == "reset_page" ){
+            ResetPage();
+            SwitchSettingsScreen(current_screen);
         }
         else if( message.name == "reset_bindings" ){
             if(current_screen == "Controls") {

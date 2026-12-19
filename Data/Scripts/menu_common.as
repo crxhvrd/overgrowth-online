@@ -63,6 +63,8 @@ IMMouseOverScale mouseover_scale_background( move_time, 50.0f, inQuartTween );
 IMMouseOverScale mouseover_scale_arrow( move_time, 50.0f, inQuartTween );
 IMMouseOverScale mouseover_scale_button( move_time, 12.0f, inQuartTween );
 
+const vec4 kInsaneColor = HexColor("#C05CFF");  // Overgrowth Online: the Insane difficulty
+
 int fade_in_time = 500;
 int move_in_time = 250;
 int move_in_distance = 300;
@@ -433,7 +435,19 @@ class Checkbox : GUIElement{
     }
 }
 
+// Overgrowth Online: what the next slider shows after its number (AddUnitSlider)
+string slider_unit = "%";
+
+string SliderText(float value, const string &in unit) {
+    if(unit == "clock") {  // (the value is the hour)
+        int minutes = int(value * 60.0f + 0.5f) % (24 * 60);
+        return (minutes < 600 ? "0" : "") + (minutes / 60) + ":" + (minutes % 60 < 10 ? "0" : "") + (minutes % 60);
+    }
+    return int(value + (value < 0.0f ? -0.5f : 0.5f)) + unit;
+}
+
 class Slider : GUIElement{
+    string unit;
     IMImage@ slider_image;
     IMText@ value_label;
     float slider_value = 0.0f; //slider pos between 0.0f and 1.0f
@@ -461,6 +475,7 @@ class Slider : GUIElement{
         max_percentage = _max_percentage;
         min_percentage = _min_percentage;
         exponential_curve = _exponential_curve;
+        unit = slider_unit;
         PutCurrentValue();
     }
 
@@ -482,7 +497,7 @@ class Slider : GUIElement{
         }
 
         float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
-        value_label.setText(int(new_label_value) + "%");
+        value_label.setText(SliderText(new_label_value, unit));
         
         float new_slider_displacement = max_x_slide * slider_value;
         slider_image.setDisplacementX( new_slider_displacement );
@@ -498,7 +513,7 @@ class Slider : GUIElement{
 
         float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
 
-        value_label.setText(ceil(new_label_value) + "%");
+        value_label.setText(SliderText(new_label_value, unit));
         
         slider_image.setDisplacementX( new_slider_displacement );
 
@@ -536,7 +551,7 @@ class Slider : GUIElement{
             new_slider_displacement = max_x_slide * slider_value;
         }
         float new_label_value = (min_percentage + max_percentage * slider_value);
-        value_label.setText(ceil(new_label_value) + "%");
+        value_label.setText(SliderText(new_label_value, unit));
         
         slider_image.setDisplacementX( new_slider_displacement );
 
@@ -1276,11 +1291,14 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                 if( level.highest_diff == 2 ) {
                     used_image = head_filled;
                 }
-                if( level.highest_diff == 3 ) {
-                    used_image = skull_filled;
+                if( level.highest_diff >= 3 ) {
+                    used_image = level.highest_diff > 3 ? play_icon : skull_filled;
                 }
 
                 IMImage level_number( used_image );
+                if( level.highest_diff > 3 ) {
+                    level_number.setColor(kInsaneColor);
+                }
 
                 float number_width = level_item_width / 10.0f;
 
@@ -1588,7 +1606,8 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
         string difficulty = GetConfigValueString("difficulty_preset");
         AddButton("Change Difficulty", right_panel, "null", button_background_diamond, animated, width, 40.0f, move_button_background, IMMessage("change_difficulty"), 30.0f);
         uint star_count = 3;
-        uint highest_star_index = GetCurrentDifficulty()-1;
+        bool insane = GetCurrentDifficulty() > 3;  // (Expert's skull in its own colour)
+        uint highest_star_index = min(3, GetCurrentDifficulty())-1;
 
         float star_width = 70.0f;
         float star_background_width = (star_width*1.5f) * star_count + (star_width*0.3f);
@@ -1629,7 +1648,13 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
                         used_image = skull_filled;
                     }
                 }
+                if(insane && i == highest_star_index) {
+                    used_image = play_icon;
+                }
                 IMImage level_star( used_image );
+                if(insane && i == highest_star_index) {
+                    level_star.setColor(kInsaneColor);
+                }
                 if(kAnimateMenu){
                     level_star.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
                 }
@@ -2044,6 +2069,7 @@ void AddBasicButton(string text, string message, float button_width, IMDivider@ 
     
     IMMessage on_click(message);
     IMText label(text, button_font_small);
+    label.setZOrdering(3);  // (level with its button, it was drawn under it now and then)
     label.addMouseOverBehavior(text_color_mouse_over, "");
     label.addLeftMouseClickBehavior(IMFixedMessageOnClick(on_click), "");
     button_holder.setElement(label);
@@ -2253,6 +2279,13 @@ void AddSlider(string text, IMDivider@ parent, string config_name, float max_val
     
     main_container.setElement(main_divider);
     parent.append(main_container);
+}
+
+// Overgrowth Online: a slider from low to high shown as shown_low to shown_high with its unit
+void AddUnitSlider(string text, IMDivider@ parent, string config_name, float low, float high, float shown_low, float shown_high, string unit){
+    slider_unit = unit;
+    AddSlider(text, parent, config_name, high, shown_high, low, shown_low);
+    slider_unit = "%";
 }
 
 void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_items, int max_items, int current_item){
@@ -3059,6 +3092,7 @@ class IPTextValidator : TextValidator {
 }
 
 class TextBox {
+    bool masked = false;
     bool active = false;
     int initial_sequence_id = -1;
     IMText@ text_field;
@@ -3298,6 +3332,8 @@ class TextBox {
     }
 
     void UpdateText() {
+        string display = input_text;
+        if(masked) for(uint i = 0; i < display.length(); ++i) display[i] = 42;
         parent.clear();
         @text_field = IMText("", text_font);
         parent.append(text_field);
@@ -3306,21 +3342,21 @@ class TextBox {
             IMText cursor("_", text_font);
             cursor.addUpdateBehavior(pulse, "");
             if(cursor_offset > 0) {
-                string first_part = input_text.substr(0, input_text.length() - cursor_offset);
+                string first_part = display.substr(0, display.length() - cursor_offset);
                 text_field.setText(first_part);
                 
                 parent.append(cursor);
 
-                string second_part = input_text.substr(input_text.length() - cursor_offset, input_text.length());
+                string second_part = display.substr(display.length() - cursor_offset, display.length());
                 IMText second_text_field(second_part, text_font);
                 parent.append(second_text_field);
             } else {
-                text_field.setText(input_text);
+                text_field.setText(display);
                 parent.append(cursor);
             }
         } else {
-            if(input_text != "") {
-                text_field.setText(input_text);
+            if(display != "") {
+                text_field.setText(display);
             } else {
                 text_field.setAlpha(0.5f);
                 text_field.setText(default_text);
@@ -3406,8 +3442,7 @@ void AddSearchbar(IMDivider@ parent, Search@ search){
         parent.append(searchbar_container);
 }
 
-void AddTextInput(IMDivider@ parent, TextBox@ textbox, string on_click_message_name) {
-    float width = 500;
+void AddTextInput(IMDivider@ parent, TextBox@ textbox, string on_click_message_name, float width = 500) {
     float height = 75;
     IMContainer container(width, height);
 

@@ -2169,6 +2169,13 @@ void Engine::Update() {
                     PROFILER_ZONE(g_profiler_ctx, "Level update");
                     scenegraph_->level->Update(paused);
                 }
+                // (Overgrowth Online: the camp's board is always up and nobody walks: the mouse free, the
+                // cursor shown. A level loads with it hidden, and only letting go of a grabbed mouse
+                // shows it again: the camp never grabs it, so it stayed hidden)
+                if (Online::Instance()->InCamp() || Online::Instance()->dressing_room) {
+                    Input::Instance()->SetGrabMouse(false);  // (nothing when already free)
+                    cursor.SetVisible(true);
+                }
 
                 // (Overgrowth Online: not under the editor. A paused session's editor (building) had
                 // no cursor: the character's camera grabbed the mouse back from the editor every frame)
@@ -2255,6 +2262,13 @@ void Engine::Update() {
                 {
                     PROFILER_ZONE(g_profiler_ctx, "Level update");
                     scenegraph_->level->Update(paused);
+                }
+                // (Overgrowth Online: the camp's board is always up and nobody walks: the mouse free, the
+                // cursor shown. A level loads with it hidden, and only letting go of a grabbed mouse
+                // shows it again: the camp never grabs it, so it stayed hidden)
+                if (Online::Instance()->InCamp() || Online::Instance()->dressing_room) {
+                    Input::Instance()->SetGrabMouse(false);  // (nothing when already free)
+                    cursor.SetVisible(true);
                 }
                 HandleRabbotToggleControls();
                 // Disposing of an object might in turn queue up more items
@@ -4408,15 +4422,23 @@ void LoadCollisionNormals(SceneGraph* scenegraph) {
 }
 
 // Overgrowth Online: while the menus compile shaders (Vulkan's warm-up), a
-// notice in the top right corner with its progress, then "ready" a moment
+// notice in the top right corner with its progress, then "ready" a moment. Only when it
+// takes a while: made before, they are read back in a second or two
 static void DrawShaderNotice(Graphics* graphics) {
     static uint32_t ready_until = 0;
     static uint32_t last_menu_frame = 0;
     static bool was_busy = false;
+    static uint32_t busy_since = 0;
     int done = 0, total = 0;
     bool pipelines = false;
-    const bool busy = graphics->VulkanWarmUpProgress(&done, &total, &pipelines);
+    const bool working = graphics->VulkanWarmUpProgress(&done, &total, &pipelines);
     const uint32_t now = SDL_GetTicks();
+    if (!working) {
+        busy_since = 0;
+    } else if (busy_since == 0) {
+        busy_since = now;
+    }
+    const bool busy = working && now - busy_since > 4000;
     if (now - last_menu_frame > 1000) {
         was_busy = false;  // (back from a level: no "ready" for a warm-up the load finished)
     }
@@ -5694,7 +5716,7 @@ void Engine::LoadLevel(Path queued_level) {
         loading_screen_og_logo = loading_screen_og_logo_casual;
     } else if (difficulty == "Hardcore") {
         loading_screen_og_logo = loading_screen_og_logo_hardcore;
-    } else if (difficulty == "Expert") {
+    } else if (difficulty == "Expert" || difficulty == "Insane") {
         loading_screen_og_logo = loading_screen_og_logo_expert;
     }
 
@@ -6636,6 +6658,15 @@ ScriptableCampaign* Engine::GetCurrentCampaign() {
     }
 
     return NULL;
+}
+
+std::string Engine::GetMenuBehindLevel() {
+    for (auto& i : state_history) {
+        if (i.type == kEngineScriptableUIState && !i.pop_past) {  // (as kEngineStateActionPopUntilType finds it)
+            return i.path.GetOriginalPathStr();
+        }
+    }
+    return "";
 }
 
 std::string Engine::GetCurrentLevelID() {

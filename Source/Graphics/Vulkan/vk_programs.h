@@ -19,6 +19,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -75,6 +77,25 @@ struct Info {
 // The program `name` (its GL-style name) from the build's directory for it; fills
 // program as above. False: logged, nothing to draw with
 bool Create(GLuint name, const std::string& dir, Program& program);
+
+// Create's two halves: Build reads and reflects the SPIR-V and makes the modules and the
+// layouts, on any thread (call Prepare on the main one first); Adopt makes it the program
+// `name`, on the caller's. One that isn't adopted goes to Discard
+struct Member {
+    GLint offset, array_stride, matrix_stride, size;
+    GLenum type;
+    bool is_bool;
+};
+struct Built {
+    std::unique_ptr<Info> info;
+    std::map<std::string, Member> members;  // the default block's
+    uint32_t default_block_size = 0;
+    bool ok = true;
+};
+void Prepare();
+std::unique_ptr<Built> Build(const std::string& dir, const std::string& program_name, uint32_t flags);
+bool Adopt(GLuint name, std::unique_ptr<Built> built, Program& program);
+void Discard(std::unique_ptr<Built> built);
 void Destroy(GLuint name);
 // Runs before a program is destroyed (pipelines being made from it on other threads stop)
 void OnBeforeDestroy(std::function<void()> before_destroy);

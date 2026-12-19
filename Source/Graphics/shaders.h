@@ -218,8 +218,8 @@ class Shaders {
 
     Shaders() : bound_program(-1), create_program_warning(false) {
         // Help fix race conditions in loading screen
-        programs.reserve(1000);
-        shaders.reserve(1000);
+        programs.reserve(4096);  // (Overgrowth Online: the menus' warm-up alone makes about 1000)
+        shaders.reserve(4096);
     }
 
    public:
@@ -247,6 +247,19 @@ class Shaders {
     // Overgrowth Online (GL 4.6 stage 5.8): the program's vertex and fragment sources exist
     // (a recorded program from a mod that's gone off doesn't)
     bool ProgramSourcesExist(const std::string& name);
+    // Overgrowth Online: Vulkan programs prepared on other threads: their stages' text, their
+    // SPIR-V (compiled if it's new), its reflection and modules. returnProgram and createProgram
+    // then only take them. What it was asked for is gone after StopPreparing (files or mods
+    // changed); anything not prepared is made as ever
+    typedef std::vector<std::pair<std::string, uint32_t> > ProgramList;
+    void StartPreparing(const ProgramList& list);
+    void StopPreparing();
+    enum PreparedState { kNotPrepared,  // (make it as ever)
+                         kPreparing,
+                         kPrepared,
+                         kNoSources };
+    PreparedState Prepared(const std::string& name);
+    bool Preparing() const;
     // Overgrowth Online (GL 4.6 stage 3.1): compile and link failures since the last
     // clear (the shader_check bridge command); with config shader_manifest, every
     // program made is appended to <write dir>/Data/shader_manifest.txt ("flags<TAB>name")

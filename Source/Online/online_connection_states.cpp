@@ -24,6 +24,7 @@
 #include "online_connection_states.h"
 
 #include <Online/online.h>
+#include <Online/clock_sync.h>
 #include <Online/online_utility.h>
 
 #include <Main/engine.h>
@@ -38,10 +39,18 @@ BaseState<PendingConnection>* StateSuspended::OnUpdate() {
 // ---------------- StateVersionCheck ----------------
 
 void StateVersionCheck::OnEnter() {
-    Online::Instance()->SendTo<OnlineMessages::PCSBuildVersionRequestMessage>(actor->net_connection_id);
+    Online* online = Online::Instance();
+    Peer* peer = online->GetPeerFromConnection(actor->net_connection_id);
+    if (!peer) return;
+    actor->expires = OnlineClockMs() + 90000;
+    online->SendTo<OnlineMessages::PCSBuildVersionRequestMessage>(actor->net_connection_id, online->lobby.Challenge(peer->peer_id));
 }
 
 BaseState<PendingConnection>* StateVersionCheck::OnUpdate() {
+    if (OnlineClockMs() > actor->expires && !actor->received_client_params) {
+        Online::Instance()->CloseConnection(actor->net_connection_id, ConnectionClosedReason::ASK_TIMEOUT);
+        return new StateSuspended();
+    }
     if (actor->received_version) {
         // Does the client have the same version as us?
         bool same_build = actor->build_id == GetBuildID();
@@ -86,6 +95,10 @@ void StateHandshake::OnEnter() {
 }
 
 BaseState<PendingConnection>* StateHandshake::OnUpdate() {
+    if (OnlineClockMs() > actor->expires && !actor->received_client_params) {
+        Online::Instance()->CloseConnection(actor->net_connection_id, ConnectionClosedReason::ASK_TIMEOUT);
+        return new StateSuspended();
+    }
     if (actor->received_client_params) {
         if (!OnlineUtility::IsValidPlayerName(actor->player_name)) {
             actor->player_name = "InvalidName";
@@ -100,6 +113,17 @@ BaseState<PendingConnection>* StateHandshake::OnUpdate() {
             return new StateSuspended();
         }
 
+        Online* online = Online::Instance();
+        Peer* peer = online->GetPeerFromConnection(actor->net_connection_id);
+        if (!peer) return new StateSuspended();
+        auto result = online->lobby.Admit(peer->peer_id, peer->m_info.identity, actor->player_name,
+                                          online->GetPeerTransportPing(peer->conn_id), actor->password_hash,
+                                          actor->ticket, OnlineClockMs());
+        if (result == ConnectionClosedReason::UNSPECIFIED) return this;
+        if (result != ConnectionClosedReason::ADMITTED) {
+            online->CloseConnection(peer->conn_id, result);
+            return new StateSuspended();
+        }
         return new StateSync();
     }
     return this;
@@ -112,6 +136,7 @@ void StateSync::OnEnter() {
     // For now, we simply tell the client what map to load and *pray* the client loads the exact same map as the host! (pretty much like it did before)
     // Overgrowth Online: a level of the host's own (its write folder) goes as a file first
     Online::Instance()->SendLevelFile(actor->net_connection_id, Online::Instance()->level_name);
+    Online::Instance()->SendLobbySnapshotTo(actor->net_connection_id);  // (the camp or not, before its level)
     Online::Instance()->SendTo<OnlineMessages::PCSFileTransferMetadataMessage>(actor->net_connection_id, Online::Instance()->level_name, Online::Instance()->campaign_id);
 
     // TODO initiate level file transfers to client
@@ -152,14 +177,12 @@ void StateEstablished::OnEnter() {
     // Create new controllers, assign them via player_id
     Online::Instance()->AssignNewControllerForPlayer(actor->player_id);
 
-    // "Reserve" character for peer
-    ObjectID free_id = Online::Instance()->GetFreeAvatarID();
-    if (free_id == -1) {
-        free_id = Online::Instance()->CreateCharacter();
+    // Everyone sits in the camp. Spectators have no actor in an expedition.
+    if (!Online::Instance()->lobby.Watching(actor->player_id)) {
+        ObjectID free_id = Online::Instance()->GetFreeAvatarID();
+        if (free_id == -1) free_id = Online::Instance()->CreateCharacter();
+        Online::Instance()->PossessAvatar(actor->player_id, free_id);
     }
-
-    // Posess avatar
-    Online::Instance()->PossessAvatar(actor->player_id, free_id);
 
     // Display Join Message
     Online::Instance()->SendRawChatMessage(actor->player_name + " just joined!");

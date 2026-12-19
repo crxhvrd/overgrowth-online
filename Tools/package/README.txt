@@ -32,18 +32,22 @@ MANUAL INSTALL (if install.bat doesn't work)
      Overgrowth.exe to Overgrowth_stock.exe. It must stay the real game
      (about 13 MB), never the small launcher. Then copy
      launcher\Overgrowth.exe from this package into the game folder.
-  5. Copy mod\overhaul from this package to
-     Documents\Wolfire\OvergrowthOnline\Data\Mods\overhaul (make the
-     folders; replace an older overhaul folder).
+  5. If Documents\Wolfire\OvergrowthOnline\Data\Mods\overhaul exists (from
+     a version before 0.41.59), delete it: it is part of the game now.
   6. Optional, first time only: copy your normal settings,
      Documents\Wolfire\Overgrowth\Data\config.txt, to
      Documents\Wolfire\OvergrowthOnline\Data\config.txt.
-  7. Start Overgrowth from Steam. In Main menu > Mods, make sure Overhaul
-     is enabled.
+  7. Start Overgrowth from Steam.
 
 PLAYING
   Main menu > Multiplayer. Connecting by IP needs UDP port 25744 open on
   the host, and shares your IP address with them.
+
+THE INSANE DIFFICULTY, THE HUD, THE CAMERA, CHEATS, WEATHER
+  What used to be the Overhaul mod is part of the game. Its AI is a fourth
+  difficulty, Insane, tuned in Settings > Insane AI; the HUD and the camera
+  have their own pages in Settings. Cheats and Weather are in the pause
+  menu. Online the host decides who may cheat, and with what.
 
 VULKAN
   Settings > Screen > Renderer switches between OpenGL (the default) and
@@ -59,8 +63,7 @@ MODS
   don't, so disable them to play online. Everyone in a game needs the same
   mods, in the same versions: the server browser shows each game's mods and
   what you'd have to change to join. Mods that replace the character scripts
-  (aschar.as, enemycontrol.as) break online play. The Overhaul mod that
-  comes with it is not required, but everyone must have it on or off alike.
+  (aschar.as, enemycontrol.as) break online play.
 
 UNINSTALL
   Close Overgrowth and run uninstall.bat. Steam's "Verify integrity of game
@@ -68,7 +71,8 @@ UNINSTALL
   By hand: in the game folder delete Overgrowth.exe (the launcher) and
   the OvergrowthOnline folder, and rename Overgrowth_stock.exe back to
   Overgrowth.exe. Documents\Wolfire\OvergrowthOnline holds its settings and
-  mods; delete it too if you don't want them.
+  mods; delete it too if you don't want them. The shaders compiled for your
+  PC are in %LOCALAPPDATA%\OvergrowthOnline (uninstall.bat removes them).
 
 REPORTING BUGS
   github.com/crxhvrd/overgrowth-online/issues

@@ -30,6 +30,7 @@
 #include <Graphics/textures.h>
 #include <Graphics/graphics.h>
 #include <Graphics/render_backend.h>
+#include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_draw.h>
 #include <Graphics/Vulkan/vk_programs.h>
 #include <Graphics/Vulkan/vk_compile.h>
@@ -46,13 +47,22 @@
 #include <Compat/fileio.h>
 #include <Utility/assert.h>
 
+#include <SDL.h>
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 
 #define SHADER_WARNINGS
 
 extern bool g_single_pass_shadow_cascade;
 
 void Shaders::Dispose() {
+    StopPreparing();
     if (UseVulkan()) {
         for (auto &program : programs) {
             VkPrograms::Destroy(program.gl_program);
@@ -205,13 +215,58 @@ static void ParsePreprocessorDirective(const char *text, int line_break, Preproc
     return;
 }
 
-static void HandleInclude(std::string *text, int line_start, const char *abs_path, int *cursor) {
+// Overgrowth Online: the source files read while programs are prepared, each once (a
+// program's stages include the same dozen files as the next one's). Shared by the threads
+struct SourceFiles {
+    struct File {
+        std::string text;
+        int64_t modified;
+    };
+    std::mutex lock;
+    std::map<std::string, std::string> paths;  // ("": not there)
+    std::map<std::string, std::shared_ptr<File> > files;
+
+    bool Find(const std::string &rel, std::string *abs) {
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            auto it = paths.find(rel);
+            if (it != paths.end()) {
+                *abs = it->second;
+                return !abs->empty();
+            }
+        }
+        char buf[kPathSize];
+        abs->clear();
+        if (FindFilePath(rel.c_str(), buf, kPathSize, kDataPaths | kModPaths, false) != -1) {
+            *abs = buf;
+        }
+        std::lock_guard<std::mutex> hold(lock);
+        paths[rel] = *abs;
+        return !abs->empty();
+    }
+
+    std::shared_ptr<File> Read(const std::string &abs) {
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            auto it = files.find(abs);
+            if (it != files.end()) {
+                return it->second;
+            }
+        }
+        std::shared_ptr<File> file(new File());
+        file->modified = GetDateModifiedInt64(abs.c_str());
+        textFileRead(abs, &file->text);
+        std::lock_guard<std::mutex> hold(lock);
+        files[abs] = file;
+        return file;
+    }
+};
+
+static void HandleInclude(std::string *text, int line_start, const std::string &include_text, int *cursor) {
     text->insert(line_start, "//");
     *cursor += 2;
     text->insert(*cursor, "\n");
     *cursor += 1;
-    std::string include_text;
-    textFileRead(abs_path, &include_text);
     text->insert(*cursor, include_text);
     --*cursor;
 }
@@ -220,7 +275,9 @@ static void AddShaderDefinition(std::string *text, const std::string &def) {
     text->insert(0, "#define " + def + "\n");
 }
 
-static void Preprocess(Shader *shader, ShaderType type, const std::vector<std::string> &definitions, const std::string &shader_dir_path) {
+// (files: prepared on another thread; false then: an include isn't there, the main thread says so)
+static bool Preprocess(Shader *shader, ShaderType type, const std::vector<std::string> &definitions, const std::string &shader_dir_path,
+                       SourceFiles *files = NULL) {
     shader->include_files.clear();
     shader->include_modified.clear();
     shader->use_tangent = false;
@@ -285,11 +342,27 @@ static void Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
                         ;
                         char rel_path[kPathSize], abs_path[kPathSize];
                         FormatString(rel_path, kPathSize, "%s%s", shader_dir_path.c_str(), pd.data.c_str());
+                        if (files) {
+                            std::string abs;
+                            if (!files->Find(rel_path, &abs)) {
+                                return false;
+                            }
+                            includes_rt = includes_rt || pd.data == "rt_reflect.glsl";
+                            const std::shared_ptr<SourceFiles::File> file = files->Read(abs);
+                            HandleInclude(&text, line_start, file->text, &cursor);
+                            shader->include_files.push_back(abs);
+                            shader->include_modified.push_back(file->modified);
+                            break;
+                        }
                         if (FindFilePath(rel_path, abs_path, kPathSize, kDataPaths | kModPaths) == -1) {
                             FatalError("Error", "Could not find shader include file: %s", rel_path);
                         }
                         includes_rt = includes_rt || pd.data == "rt_reflect.glsl";
-                        HandleInclude(&text, line_start, abs_path, &cursor);
+                        {
+                            std::string include_text;
+                            textFileRead(abs_path, &include_text);
+                            HandleInclude(&text, line_start, include_text, &cursor);
+                        }
                         shader->include_files.push_back(abs_path);
                         shader->include_modified.push_back(GetDateModifiedInt64(shader->include_files.back().c_str()));
                         break;
@@ -409,9 +482,233 @@ static void Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
 
     shader->og_version_major = og_version_major;
     shader->og_version_minor = og_version_minor;
+    return true;
+}
+
+// A program's definitions from its name ("envobject #TANGENT #ALPHA")
+static std::vector<std::string> DefinitionsOf(const std::string &name) {
+    std::vector<std::string> definitions;
+    size_t name_len = name.length() + 1;
+    int def_start = -1;
+    const int min_definition_length = 3;  // Must be at least 3 letters long
+
+    for (size_t i = 0; i < name_len; ++i) {
+        switch (name[i]) {
+            case '#':
+                def_start = i + 1;
+                break;
+            case ' ':
+            case '\0':
+                if (def_start != -1 && def_start < static_cast<int>(i) - (min_definition_length - 1)) {
+                    definitions.push_back(
+                        std::string(&name[def_start], i - def_start));
+                }
+                def_start = -1;
+                break;
+        }
+    }
+    return definitions;
+}
+
+static std::string FullShaderName(const std::string &path, const std::vector<std::string> &definitions) {
+    std::string full_path = path;
+    for (const auto &definition : definitions) {
+        full_path += " #" + definition;
+    }
+    return full_path;
+}
+
+// ---- Overgrowth Online: programs prepared on other threads (see shaders.h)
+
+struct PreparedProgram {
+    Shaders::PreparedState state = Shaders::kPreparing;
+    uint32_t flags = 0;
+    std::map<std::string, Shader> stages;  // full name -> its text, assembled
+    std::unique_ptr<VkPrograms::Built> built;
+};
+
+static struct {
+    std::mutex lock;  // (programs' states, and what's in them once prepared)
+    std::unordered_map<std::string, std::unique_ptr<PreparedProgram> > programs;
+    std::unordered_map<std::string, PreparedProgram *> stage_of;  // full shader name -> a prepared program with it
+    Shaders::ProgramList list;
+    std::string shader_dir;
+    std::unique_ptr<SourceFiles> files;
+    std::atomic<size_t> next{0};
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> *threads = new std::vector<std::thread>();  // (never destroyed: see vk_gl.cpp)
+} g_prepare;
+
+static bool PrepareOne(const std::string &name, uint32_t flags, PreparedProgram *out, bool *no_sources) {
+    SourceFiles &files = *g_prepare.files;
+    const std::string short_name = name.substr(0, name.find(' '));
+    static const ShaderType kTypes[kMaxShaderTypes] = {_vertex, _fragment, _geom, _tess_eval, _tess_ctrl};
+    std::string paths[kMaxShaderTypes], found[kMaxShaderTypes];
+    for (ShaderType t : kTypes) {
+        const bool wanted = t == _vertex || t == _fragment || (t == _geom && (flags & Shaders::kGeometry)) ||
+                            ((t == _tess_eval || t == _tess_ctrl) && (flags & Shaders::kTesselation));
+        paths[t] = GetShaderPath(short_name, g_prepare.shader_dir, t);
+        if (wanted) {
+            files.Find(paths[t], &found[t]);
+        }
+    }
+    if (found[_vertex].empty() || found[_fragment].empty()) {
+        *no_sources = true;
+        return true;
+    }
+    std::vector<std::string> definitions = DefinitionsOf(name);
+    if (!found[_geom].empty()) {
+        definitions.push_back("HAS_GEOM");
+    }
+    if (!found[_tess_eval].empty()) {
+        definitions.push_back("HAS_TESS_EVAL");
+    }
+    if (!found[_tess_ctrl].empty()) {
+        definitions.push_back("HAS_TESS_CTRL");
+    }
+    static const int kCompileStage[kMaxShaderTypes] = {VkCompile::kVert, VkCompile::kFrag, VkCompile::kGeom, VkCompile::kTesc,
+                                                        VkCompile::kTese};
+    const char *sources[VkCompile::kStages] = {};
+    for (ShaderType t : kTypes) {
+        if (found[t].empty()) {
+            continue;
+        }
+        const std::string full_name = FullShaderName(paths[t], definitions);
+        Shader &shader = out->stages[full_name];
+        const std::shared_ptr<SourceFiles::File> file = files.Read(found[t]);
+        shader.name = found[t];
+        shader.full_name = full_name;
+        shader.gl_shader = UNLOADED_SHADER_ID;
+        shader.type = t;
+        shader.definitions = definitions;
+        shader.text = file->text;
+        if (!Preprocess(&shader, t, definitions, g_prepare.shader_dir, &files)) {
+            return false;
+        }
+        shader.modified = file->modified;
+        sources[kCompileStage[t]] = shader.text.c_str();  // (a map's values stay where they are)
+    }
+    const std::string dir = VkCompile::ProgramDir(name, sources);
+    if (dir.empty()) {
+        return false;
+    }
+    out->built = VkPrograms::Build(dir, name, flags);
+    return out->built->ok;
+}
+
+static void PrepareWorker() {
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);  // (the menus stay smooth)
+    for (size_t i = g_prepare.next++; i < g_prepare.list.size() && !g_prepare.stop; i = g_prepare.next++) {
+        const std::string &name = g_prepare.list[i].first;
+        std::unique_ptr<PreparedProgram> made(new PreparedProgram());
+        made->flags = g_prepare.list[i].second;
+        bool no_sources = false;
+        const bool ok = PrepareOne(name, made->flags, made.get(), &no_sources);
+        if (!ok) {
+            VkPrograms::Discard(std::move(made->built));
+            made->stages.clear();
+        }
+        made->state = no_sources ? Shaders::kNoSources : ok ? Shaders::kPrepared : Shaders::kNotPrepared;
+        std::lock_guard<std::mutex> hold(g_prepare.lock);
+        if (g_prepare.programs.count(name) != 0) {  // (asked for twice, with other optional stages: the first one it is, as ever)
+            VkPrograms::Discard(std::move(made->built));
+            continue;
+        }
+        for (auto &stage : made->stages) {
+            g_prepare.stage_of[stage.first] = made.get();
+        }
+        g_prepare.programs[name] = std::move(made);
+    }
+}
+
+// A prepared stage's text, if one has it. The caller's shader gets a copy: another
+// program's stage can be the same one
+static bool TakePreparedStage(const std::string &full_name, Shader *shader) {
+    if (g_prepare.threads->empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> hold(g_prepare.lock);
+    auto it = g_prepare.stage_of.find(full_name);
+    if (it == g_prepare.stage_of.end()) {
+        return false;
+    }
+    *shader = it->second->stages[full_name];
+    return true;
+}
+
+static std::unique_ptr<VkPrograms::Built> TakePreparedProgram(const Program &program) {
+    if (g_prepare.threads->empty()) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> hold(g_prepare.lock);
+    auto it = g_prepare.programs.find(program.name);
+    if (it == g_prepare.programs.end() || it->second->flags != (uint32_t)program.optional_shaders) {
+        return nullptr;
+    }
+    return std::move(it->second->built);
+}
+
+static void StopPreparingPrograms() {
+    Shaders::Instance()->StopPreparing();
 }
 
 }  // namespace
+
+void Shaders::StartPreparing(const ProgramList &list) {
+    StopPreparing();
+    // (shader_vulkan_glsl, diagnostics: the programs come from elsewhere)
+    if (!UseVulkan() || list.empty() || config["shader_vulkan_glsl"].str() != "" || !VkCompile::Prepare()) {
+        return;
+    }
+    static bool hooked = false;
+    if (!hooked) {
+        hooked = true;
+        SetBeforeModPathsChange(&StopPreparingPrograms);
+        VkBackend::OnShutdown(&StopPreparingPrograms);
+    }
+    VkPrograms::Prepare();
+    g_prepare.list = list;
+    g_prepare.shader_dir = shader_dir_path;
+    g_prepare.files.reset(new SourceFiles());
+    g_prepare.next = 0;
+    g_prepare.stop = false;
+    const unsigned threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency() / 2));
+    for (unsigned t = 0; t < threads; ++t) {
+        g_prepare.threads->emplace_back(&PrepareWorker);
+    }
+}
+
+void Shaders::StopPreparing() {
+    if (g_prepare.threads->empty()) {
+        return;
+    }
+    g_prepare.stop = true;
+    for (std::thread &t : *g_prepare.threads) {
+        t.join();
+    }
+    std::lock_guard<std::mutex> hold(g_prepare.lock);
+    g_prepare.threads->clear();
+    for (auto &p : g_prepare.programs) {
+        VkPrograms::Discard(std::move(p.second->built));
+    }
+    g_prepare.programs.clear();
+    g_prepare.stage_of.clear();
+    g_prepare.list.clear();
+    g_prepare.files.reset();
+}
+
+bool Shaders::Preparing() const {
+    return !g_prepare.threads->empty();
+}
+
+Shaders::PreparedState Shaders::Prepared(const std::string &name) {
+    if (g_prepare.threads->empty()) {
+        return kNotPrepared;
+    }
+    std::lock_guard<std::mutex> hold(g_prepare.lock);
+    auto it = g_prepare.programs.find(name);
+    return it == g_prepare.programs.end() ? kPreparing : it->second->state;
+}
 
 void Shaders::ReloadShader(int which, ShaderType type) {
     if (which >= 0) {
@@ -430,6 +727,7 @@ void Shaders::ReloadShader(int which, ShaderType type) {
 
 void Shaders::Reload(bool force) {
     CHECK_GL_ERROR();
+    StopPreparing();  // (their files may have changed)
     for (unsigned i = 0; i < shaders.size(); ++i) {
         Shader &shader = shaders[i];
         bool modified = (shader.modified != GetDateModifiedInt64(shader.name.c_str()));
@@ -471,15 +769,19 @@ void Shaders::Reload(bool force) {
 
 // Return the id of a shader
 int Shaders::returnShader(const char *path, ShaderType type, const std::vector<std::string> &definitions) {
-    std::string full_path;
-    full_path = path;
-    for (const auto &definition : definitions) {
-        full_path += " #" + definition;
-    }
+    const std::string full_path = FullShaderName(path, definitions);
 
     for (unsigned i = 0; i < shaders.size(); ++i) {
         if (full_path == shaders[i].full_name) {
             return i;
+        }
+    }
+
+    {
+        Shader prepared;
+        if (TakePreparedStage(full_path, &prepared)) {
+            shaders.push_back(std::move(prepared));
+            return shaders.size() - 1;
         }
     }
 
@@ -751,26 +1053,7 @@ int Shaders::returnProgram(std::string name, OptionalShaders optional_shaders) {
         }
     }
 
-    std::vector<std::string> definitions;
-    size_t name_len = name.length() + 1;
-    int def_start = -1;
-    const int min_definition_length = 3;  // Must be at least 3 letters long
-
-    for (size_t i = 0; i < name_len; ++i) {
-        switch (name[i]) {
-            case '#':
-                def_start = i + 1;
-                break;
-            case ' ':
-            case '\0':
-                if (def_start != -1 && def_start < static_cast<int>(i) - (min_definition_length - 1)) {
-                    definitions.push_back(
-                        std::string(&name[def_start], i - def_start));
-                }
-                def_start = -1;
-                break;
-        }
-    }
+    std::vector<std::string> definitions = DefinitionsOf(name);
 
     std::string vertex_path = GetShaderPath(short_name, shader_dir_path, _vertex);
     std::string fragment_path = GetShaderPath(short_name, shader_dir_path, _fragment);
@@ -934,7 +1217,8 @@ void Shaders::createProgram(int which_program) {
         program.uniform_address_cache.clear();
         program.uniform_value_cache.clear();
         program.uniform_offset_cache.clear();
-        if (vulkan_dir.empty()) {
+        std::unique_ptr<VkPrograms::Built> built = TakePreparedProgram(program);
+        if (!built && vulkan_dir.empty()) {
             // Overgrowth Online (GL 4.6 stage 5.5): not in the SPIR-V build: compiled now
             // from the stages' text (VkCompile keeps it in the write directory)
             static const int kCompileStage[kMaxShaderTypes] = {VkCompile::kVert, VkCompile::kFrag, VkCompile::kGeom, VkCompile::kTesc,
@@ -947,7 +1231,11 @@ void Shaders::createProgram(int which_program) {
             }
             vulkan_dir = VkCompile::ProgramDir(program.name, sources);
         }
-        if (vulkan_dir.empty()) {
+        if (built) {
+            if (!VkPrograms::Adopt(program.gl_program, std::move(built), program)) {
+                compile_failures.push_back("Vulkan program " + program.name);
+            }
+        } else if (vulkan_dir.empty()) {
             LOGE << "Vulkan: no SPIR-V build of " << program.name << " (flags " << program.optional_shaders << "): config shader_vulkan_glsl" << std::endl;
             compile_failures.push_back("no SPIR-V build of " + program.name);
             program.tex_uniform.assign(32, -1);

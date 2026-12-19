@@ -1435,6 +1435,14 @@ mat4 ItemObject::GetTransform() const {
     return transform;
 }
 
+mat4 ItemObject::GetNetworkTransform() const {
+    // (Overdone's fix) `transform` is refreshed only when the item is drawn: one no camera
+    // here sees froze in flight for the guests. The body's, drawn the way Draw does it
+    mat4 model = bullet_object_->GetTransform();
+    model.AddTranslation(model.GetRotatedvec3(display_phys_offset_) * -1.0f);
+    return model;
+}
+
 void ItemObject::SleepPhysics() {
     bullet_object_->Sleep();
 }

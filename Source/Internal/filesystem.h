@@ -54,6 +54,9 @@ int FindFilePaths(const char* path, char* bufs, int buf_size, int num_bufs, Path
 void AddPath(const char* path, PathFlags type);
 bool AddModPath(const char* path, ModID modid);
 void RemovePath(const char* path, PathFlags type);
+// Overgrowth Online: runs before the mods' paths change (shaders being prepared on other
+// threads look their files up in them)
+void SetBeforeModPathsChange(void (*before)());
 
 bool CheckFileAccess(const char* path);
 bool FileExists(const Path& path);

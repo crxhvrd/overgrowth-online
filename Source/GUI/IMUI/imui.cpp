@@ -82,6 +82,12 @@ IMUIImage::IMUIImage(std::string filename) : IMUIRenderable(IMIURimage) {
 bool IMUIImage::loadImage(std::string filename) {
     textureRef = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(filename, PX_NOMIPMAP | PX_NOREDUCE | PX_NOCONVERT, 0x0);
 
+    // Overgrowth Online: a picture that failed once comes back as an asset without a texture (id -1),
+    // read below as one (a camp card whose picture this machine doesn't have crashed)
+    if (textureRef.valid() && !textureRef->GetTextureRef().valid()) {
+        textureRef.clear();
+    }
+
     // If this was loaded then we can populate some attributes
     if (textureRef.valid()) {
         // Record the original texture dimensions

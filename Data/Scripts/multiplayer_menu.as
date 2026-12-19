@@ -25,14 +25,17 @@
 #include "save/general.as"
 #include "menu_common.as"
 #include "music_load.as"
+#include "multiplayer_mods.as"
+
+// Overgrowth Online: the Multiplayer screen, the door to a camp (docs_multiplayer_menu_plan.md).
+// Host a camp: straight into a camp with the last expedition card and access you had (the
+// camp chooses everything else: the picker, rules, presets, Access). Join a game: public games,
+// friends, an address (multiplayer_browser.as). Your character. Beside them: your next camp, and
+// your Steam friends who play now, with Join.
 
 MusicLoad ml("Data/Music/menu.xml");
 
-const int item_per_screen = 4;
-const int rows_per_screen = 3;
-
 IMGUI@ imGUI;
-array<LevelInfo@> play_menu = {};
 
 FontSetup invalid_name_font("edosz", 50 , HexColor("#ff5555"), true);
 
@@ -44,102 +47,46 @@ void Initialize() {
     if (Online_IsHosting()) {
         Online_Close();
     }
+    Online_DressingRoom("");  // (back from the dressing room: the camp level is the camp again)
 
     @imGUI = CreateIMGUI();
-    // Start playing some music
     PlaySong("overgrowth_main");
-    play_menu.resize(0);
 
-    // We're going to want a 100 'gui space' pixel header/footer
 	imGUI.setHeaderHeight(200);
     imGUI.setFooterHeight(200);
-
 	imGUI.setFooterPanels(200.0f, 1400.0f);
-    // Actually setup the GUI -- must do this before we do anything
     imGUI.setup();
-    SetPlayMenuList();
+    friends_text = "-";
+    ReadFriends();
+    friends_timer = 2.0f;
     BuildUI();
 	setBackGround();
 }
 
-// Overgrowth Online: the story campaigns in co-op, the linear ones the co-op
-// rules know (Online::CoopCampaign), Drika's Story and Therium-2, and the Arena,
-// player against player (online_arena.as). The 1.4 data marks none as online, so
-// this doesn't ask; Large Battles and Versus stay out.
-bool CoopCampaign(Campaign &in camp) {
-    if(camp.GetID() == "com-wolfire-drika" || camp.GetID() == "com-wolfire-timbles-therium") {
-        return true;  // (therium_campaign.as)
-    }
-    return camp.GetMainScript().findFirst("linear_campaign") >= 0 && camp.GetMenuScript().findFirst("arena") < 0 &&
-        camp.GetMenuScript().findFirst("aio_battle") < 0;  // (Versus runs on linear_campaign too, with an arena menu)
-}
-
-// Arena bots (online_arena.as reads the same key): fill up to this many
-// fighters, 0 none; 2 if never set
+// Arena bots and the randomizer: what an arena card starts with when none was kept
+// (online_arena.as reads the same keys)
 int ArenaFighters() {
     return ConfigHasKey("oo_arena_bots") ? GetConfigValueInt("oo_arena_bots") : 2;
-}
-
-string ArenaBotsLabel() {
-    int fighters = ArenaFighters();
-    return fighters <= 0 ? "Bots: off" : "Bots: up to " + fighters;
-}
-
-// Your games: public (the server browser lists them; read by the engine
-// as it opens the lobby) or friends only. Public unless set off
-bool HostingPublic() {
-    return !ConfigHasKey("oo_public_game") || GetConfigValueBool("oo_public_game");
-}
-
-string HostingLabel() {
-    return HostingPublic() ? "Hosting: public" : "Hosting: friends";
 }
 
 bool ArenaRandom() {
     return ConfigHasKey("oo_arena_random") && GetConfigValueBool("oo_arena_random");
 }
 
-string ArenaRandomLabel() {
-    return ArenaRandom() ? "Randomizer: on" : "Randomizer: off";
-}
-
-bool ArenaCampaign(Campaign &in camp) {
-    return camp.GetID() == "com-wolfire-arena";
-}
-
-void SetPlayMenuList() {
-    array<Campaign>@ campaigns = GetCampaigns();
-    for( uint i = 0; i < campaigns.length(); i++ ) {
-        Campaign camp = campaigns[i];
-        if (CoopCampaign(camp) || ArenaCampaign(camp)) {
-            string camp_thumbnail_path = camp.GetThumbnail();
-            play_menu.insertLast(
-                LevelInfo(  camp.GetMenuScript(),
-                    ArenaCampaign(camp) ? camp.GetTitle() + " (PvP)" : camp.GetTitle(),
-                    camp_thumbnail_path,
-                    camp.GetID(),
-                    0,
-                    GetLastLevelPlayed(camp.GetID()).length() > 0,
-                    true,
-                    IsLastCampaignPlayed(camp),
-                    -1,
-                    -1
-                )
-            );
-        }
-    }
-}
-
-TextBox text_box_ip;
-TextBox text_box_playername;
-
-// The column's buttons (wide enough for "Randomizer: off"), and the campaign
-// cards beside it, three to a row
 const float kButtonWidth = 660.0f;
-const uint kCardsPerRow = 3;
-const float kCardWidth = 480.0f;
-const float kCardHeight = 360.0f;
+const float kThumbWidth = 640.0f;
+const float kThumbHeight = 360.0f;
+const float kFriendsWidth = 660.0f;
+const int kFriendsShown = 5;
+const vec4 kTitleColor = vec4(0.95f, 0.78f, 0.35f, 1.0f);  // (multiplayer_mods.as's ImGui lines; none here)
+const vec4 kDimColor = vec4(0.6f, 0.6f, 0.6f, 1.0f);
+const vec4 kWarnColor = vec4(1.0f, 0.45f, 0.35f, 1.0f);
+FontSetup friend_name_font("edosz", 46, HexColor("#E6E6E6"), true);
+FontSetup friend_line_font("Cella", 30, HexColor("#9A9A9A"), false);
 FontSetup section_font("edosz", 48, HexColor("#9A9A9A"), true);
+FontSetup card_title_font("edosz", 60, HexColor("#E6E6E6"), true);
+FontSetup card_text_font("Cella", 40, HexColor("#C8C8C8"), false);
+FontSetup card_hint_font("Cella", 32, HexColor("#8A8A8A"), false);
 
 // How many public games are open now, beside "Browse games" (the browser's
 // list: Online_PublicGames; asked again every 20 s, read every second)
@@ -149,12 +96,11 @@ float public_ask_timer = 0.0f;
 float public_read_timer = 0.0f;
 
 string PublicCountLabel() {
-    array<string>@ lines = Online_PublicGames().split("
-");
+    array<string>@ lines = Online_PublicGames().split("\n");
     string state = lines.length() > 0 ? lines[0] : "failed";
     int open = 0;
     for(uint i = 1; i < lines.length(); ++i) {
-        if(lines[i].split("	").length() >= 7) {
+        if(lines[i].split("\t").length() >= 7) {
             ++open;
         }
     }
@@ -177,6 +123,75 @@ void UpdatePublicCount() {
     }
 }
 
+// ---- The camp (docs_lobby_plan.md) ----------------------------------------------------------
+// The camp level: config oo_camp_level, else ours (Tools/camp/make_camp_level.py; edit it in the editor)
+string CampLevel() {
+    return ConfigHasKey("oo_camp_level") ? GetConfigValueString("oo_camp_level") : "Data/Levels/OvergrowthOnline/camp_ruins.xml";
+}
+
+string JsonEsc(const string &in text) {
+    string result = "";
+    for(uint i = 0; i < text.length(); ++i) {
+        string c = text.substr(i, 1);
+        if(c == "\"" || c == "\\") {
+            result += "\\";
+        }
+        result += c;
+    }
+    return result;
+}
+
+// The card for a campaign: its last played level, else its first
+string CardFor(const string &in campaign_id_in) {
+    string campaign_id = campaign_id_in;  // (GetCampaign takes a string it may change)
+    Campaign camp = GetCampaign(campaign_id);
+    array<ModLevel>@ levels = camp.GetLevels();
+    if(levels.length() == 0) {
+        return "";
+    }
+    uint at = 0;
+    string last = GetLastLevelPlayed(campaign_id);
+    for(uint i = 0; i < levels.length(); ++i) {
+        if(levels[i].GetID() == last && last != "") {
+            at = i;
+        }
+    }
+    bool arena = campaign_id == "com-wolfire-arena";
+    string thumb = levels[at].GetThumbnail();
+    if(thumb == "" || !FileExists("Data/" + thumb)) {
+        thumb = camp.GetThumbnail();
+    }
+    return "{\"mode\":\"" + (arena ? "arena" : "story") + "\",\"campaign\":\"" + JsonEsc(campaign_id) + "\"," +
+        "\"level\":\"" + JsonEsc("Data/Levels/" + levels[at].GetPath()) + "\",\"level_id\":\"" + JsonEsc(levels[at].GetID()) + "\"," +
+        "\"title\":\"" + JsonEsc(camp.GetTitle() + ": " + levels[at].GetTitle()) + "\",\"thumb\":\"" + JsonEsc(thumb) + "\"," +
+        "\"bots\":" + (arena ? ArenaFighters() : 0) + ",\"random\":" + (arena && ArenaRandom() ? "true" : "false") + "}";
+}
+
+// The card the next camp opens with: the last one the host had (the engine keeps it:
+// Online::RememberCamp), while its level is still there; else the "Story night" preset
+string NextCard() {
+    if(ConfigHasKey("oo_last_card")) {
+        string saved = GetConfigValueString("oo_last_card");
+        JSON j;
+        if(j.parseString(saved)) {
+            JSONValue card = j.getRoot();
+            string mode = card["mode"].asString();
+            string level = card["level"].asString();
+            if((mode == "arena" || mode == "story" || mode == "build") && level != "" && FileExists(level)) {
+                return saved;
+            }
+        }
+    }
+    return CardFor("com-wolfire-lugaru-campaign");
+}
+
+void HostCamp() {
+    if(Online_LobbyOpen(CampLevel(), NextCard())) {
+        Online_Host();
+        this_ui.SendCallback(CampLevel());
+    }
+}
+
 void AddWideButton(const string &in text, IMDivider@ parent, const string &in icon) {
     AddButton(text, parent, icon, button_background_diamond, true, kButtonWidth);
 }
@@ -191,8 +206,182 @@ void AddSection(IMDivider@ parent, const string &in title) {
     parent.append(IMSpacer(DOVertical, 10));
 }
 
+// What the next camp starts with: its picture (a click hosts it), what and where
+void AddNextCamp(IMDivider@ parent) {
+    JSON j;
+    j.parseString(NextCard());
+    JSONValue card = j.getRoot();
+    AddSection(parent, "Your next camp");
+
+    IMContainer frame(kThumbWidth + 20.0f, kThumbHeight + 20.0f);
+    frame.sendMouseOverToChildren(true);
+    IMImage back(white_background);
+    back.setSize(vec2(kThumbWidth + 20.0f, kThumbHeight + 20.0f));
+    back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.85f));
+    back.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+    frame.addFloatingElement(back, "back", vec2(0.0f), 1);
+    string thumb = card["thumb"].asString();
+    if(thumb != "" && FileExists("Data/" + thumb)) {
+        IMImage picture(thumb);
+        picture.setSize(vec2(kThumbWidth, kThumbHeight));
+        frame.addFloatingElement(picture, "picture", vec2(10.0f), 3);
+    }
+    frame.addLeftMouseClickBehavior(IMFixedMessageOnClick("Host a camp"), "");
+    frame.addLeftMouseClickBehavior(button_press_sound, "");
+    parent.append(frame);
+
+    parent.append(IMSpacer(DOVertical, 12));
+    string title = card["title"].asString();
+    if(title == "") {
+        title = "Not chosen yet";
+    }
+    string mode = card["mode"].asString();
+    string what = mode == "arena" ? "Arena, player against player" : mode == "build" ? "Building a level together" : "Story, together";
+    // (a dark backing: the menu's backgrounds can be bright snow)
+    IMContainer words(kThumbWidth + 20.0f, 175.0f);
+    words.setAlignment(CALeft, CATop);
+    IMImage backing(white_background);
+    backing.setSize(vec2(kThumbWidth + 20.0f, 175.0f));
+    backing.setColor(vec4(0.03f, 0.03f, 0.03f, 0.72f));
+    words.addFloatingElement(backing, "backing", vec2(0.0f), 1);
+    IMDivider lines(DOVertical);
+    lines.setAlignment(CALeft, CATop);
+    lines.setZOrdering(3);
+    lines.append(IMSpacer(DOVertical, 10));
+    array<string> texts = {Cut(title, 26), what, "Everyone meets by the fire."};
+    for(uint i = 0; i < texts.length(); ++i) {
+        IMDivider row(DOHorizontal);
+        row.append(IMSpacer(DOHorizontal, 20));
+        IMText text(texts[i], i == 0 ? card_title_font : i == 1 ? card_text_font : card_hint_font);
+        text.setZOrdering(4);
+        row.append(text);
+        lines.append(row);
+    }
+    words.setElement(lines);
+    parent.append(words);
+}
+
+// ---- Friends playing (Online_FriendGames: id, name, host|playing|game, what, players, mods...) --
+class Friend {
+    string id, name, state, game, players;
+    GameMods@ mods;
+}
+array<Friend@> friends;
+string friends_text = "-";  // (what the list was built from: rebuilt on a change)
+float friends_timer = 0.0f;
+
+bool Sample() {
+    return ConfigHasKey("oo_browser_sample") && GetConfigValueBool("oo_browser_sample");
+}
+
+string FriendGamesText() {
+    if(Sample()) {  // (tests: multiplayer_browser.as's sample friends)
+        string me = Online_GetVersion();
+        return "11\tFason7\thost\tCamp, next: Lugaru Story: Village\t3\tsame\t" + me + "\n" +
+            "12\tdekstrus\thost\tArena: Magma Arena\t2\tother\t" + me + "\tHats Galore\tHats Galore\t\t\n" +
+            "13\tcrow\tplaying\tOvergrowth Story: Slaver Path\t4\tsame\t" + me;
+    }
+    return Online_FriendGames();
+}
+
+// The friends who host or play now, hosts first ("in Overgrowth" only: not listed here)
+bool ReadFriends() {
+    string text = (Sample() || Online_SteamFriendsAvailable() ? "steam|" : "none|") + FriendGamesText();
+    if(text == friends_text) return false;
+    friends_text = text;
+    friends.resize(0);
+    array<string>@ lines = text.substr(text.findFirst("|") + 1).split("\n");
+    for(uint i = 0; i < lines.length(); ++i) {
+        array<string>@ f = lines[i].split("\t");
+        if(f.length() < 6 || (f[2] != "host" && f[2] != "playing")) continue;
+        Friend@ friend = Friend();
+        friend.id = f[0];
+        friend.name = f[1];
+        friend.state = f[2];
+        friend.game = f[3];
+        friend.players = f[4];
+        @friend.mods = ReadGameMods(f, 7, f[5], f.length() > 6 ? f[6] : "");
+        uint at = 0;
+        while(at < friends.length() && (friends[at].state == "host" || friend.state != "host")) ++at;
+        friends.insertAt(at, friend);
+    }
+    return true;
+}
+
+void AddFriends(IMDivider@ parent) {
+    AddSection(parent, "Friends playing");
+    if(!Sample() && !Online_SteamFriendsAvailable()) {
+        AddFriendNote(parent, "Joining friends needs Steam: start", "Overgrowth from Steam.");
+        return;
+    }
+    if(friends.length() == 0) {
+        AddFriendNote(parent, "No friends are playing right now.", "Host a camp and invite them from it.");
+        return;
+    }
+    for(uint i = 0; i < friends.length() && int(i) < kFriendsShown; ++i) {
+        Friend@ f = friends[i];
+        bool joinable = f.state == "host" && CanJoin(f.mods);
+        IMContainer row("friend_row" + i, kFriendsWidth, 110.0f);
+        row.setAlignment(CALeft, CACenter);
+        IMImage back(white_background);
+        back.setSize(vec2(kFriendsWidth, 100.0f));
+        back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.80f));
+        row.addFloatingElement(back, "back", vec2(0.0f, 5.0f), 1);
+        IMDivider line(DOHorizontal);
+        line.setAlignment(CALeft, CACenter);
+        line.appendSpacer(24.0f);
+        IMDivider words(DOVertical);
+        words.setAlignment(CALeft, CACenter);
+        IMText name(Cut(f.name, 16), friend_name_font);
+        name.setZOrdering(4);
+        words.append(name);
+        string what = f.state == "host" ? (f.game == "" ? "Hosting" : f.game) + (f.players == "" ? "" : ", " + f.players) :
+            "In someone's game";
+        if(f.state == "host" && !CanJoin(f.mods)) what = "Different mods or version";
+        IMText detail(Cut(what, 22), friend_line_font);
+        detail.setZOrdering(4);
+        words.append(detail);
+        IMContainer words_box(kFriendsWidth - 310.0f, 100.0f);  // (Join beside, inside the row)
+        words_box.setAlignment(CALeft, CACenter);
+        words_box.setElement(words);
+        line.append(words_box);
+        row.setElement(line);
+        if(joinable) {  // (pinned to the row's right end, whatever the words beside take)
+            IMDivider join(DOHorizontal);
+            AddButton("Join", join, "null", button_background_diamond_thin, true, 190.0f, text_trailing_space,
+                      move_button_background, IMMessage("join_friend", int(i)));
+            row.addFloatingElement(join, "join", vec2(kFriendsWidth - 205.0f, 12.0f), 5);
+        }
+        parent.append(row);
+        parent.appendSpacer(8.0f);
+    }
+    if(int(friends.length()) > kFriendsShown) {
+        AddFriendNote(parent, "+" + (int(friends.length()) - kFriendsShown) + " more in Join a game", "");
+    }
+}
+
+void AddFriendNote(IMDivider@ parent, const string &in first, const string &in second) {
+    IMDivider rows(DOVertical);
+    rows.setAlignment(CALeft, CATop);
+    IMDivider a(DOHorizontal);
+    a.appendSpacer(20.0f);
+    a.append(IMText(first, card_text_font));
+    rows.append(a);
+    if(second != "") {
+        IMDivider b(DOHorizontal);
+        b.appendSpacer(20.0f);
+        b.append(IMText(second, card_hint_font));
+        rows.append(b);
+    }
+    parent.append(rows);
+}
+
+string Cut(const string &in text, uint max_length) {
+    return text.length() <= max_length ? text : text.substr(0, max_length - 2) + "..";
+}
+
 void BuildUI(){
-    // The title, as the Play menu's
+    ClearControllerItems();
     IMDivider header_divider("header_div", DOHorizontal);
     header_divider.setAlignment(CACenter, CACenter);
     AddTitleHeader("Multiplayer", header_divider);
@@ -201,66 +390,35 @@ void BuildUI(){
     IMDivider mainDiv("mainDiv", DOHorizontal);
     mainDiv.setAlignment(CACenter, CATop);
 
-    // Left: what you can do, in groups, every button the same width
+    // Left: host, join, your character; an address to join
     IMDivider left_panel("left_panel", DOVertical);
     left_panel.setAlignment(CALeft, CATop);
     mainDiv.append(left_panel);
-    mainDiv.append(IMSpacer(DOHorizontal, 40));
+    mainDiv.append(IMSpacer(DOHorizontal, 70));
 
     AddSection(left_panel, "Play online");
-    IMDivider browse_row("browse_row", DOHorizontal);             // public games anywhere (multiplayer_browser.as),
-    browse_row.setAlignment(CALeft, CACenter);                    // and how many are open
-    AddWideButton("Browse games", browse_row, play_icon);
-    browse_row.append(IMSpacer(DOHorizontal, 20));
+    AddWideButton("Host a camp", left_panel, play_icon);          // camp/camp_level.as: everyone gathers there first
+    AddWideButton("Join a game", left_panel, play_icon);          // public, friends, an address (multiplayer_browser.as)
+    IMDivider count_row("count_row", DOHorizontal);               // how many public games are open
+    count_row.append(IMSpacer(DOHorizontal, 110));
     @public_count_text = IMText(PublicCountLabel(), count_font);
-    browse_row.append(public_count_text);
-    left_panel.append(browse_row);
-    AddWideButton("Join a friend", left_panel, play_icon);        // Steam friends hosting (multiplayer_join_friend.as)
-    AddWideButton("Build a level", left_panel, play_icon);        // host any level in build mode (multiplayer_build_menu.as)
-    AddWideButton("Your character", left_panel, settings_icon);   // character, colours and name: their own screen
+    count_row.append(public_count_text);
+    left_panel.append(count_row);
+    AddWideButton("Your character", left_panel, settings_icon);   // character, colours and name
 
-    // The games you host: listed in the browser or for friends only; the
-    // arena's bots (a player who joins takes one's place) and randomizer
-    AddSection(left_panel, "Hosting");
-    AddWideButton(HostingLabel(), left_panel, settings_icon);
-    AddWideButton(ArenaBotsLabel(), left_panel, settings_icon);
-    AddWideButton(ArenaRandomLabel(), left_panel, settings_icon);
-
-    AddSection(left_panel, "Direct connection");
-    text_box_ip.on_enter_message = "Connect";
-    text_box_ip.on_value_changed_message = "update_last_ip";
-    text_box_ip.input_text = GetConfigValueString("last_ip");
-    text_box_ip.default_text = "Enter IP...";
-    IMDivider ip_row("ip_row", DOHorizontal);
-    ip_row.setAlignment(CALeft, CACenter);
-    AddTextInput(ip_row, text_box_ip, "activate_ip_text_input");
-    AddButton("Connect", ip_row, "null", button_background_diamond, true, 380.0f);
-    left_panel.append(ip_row);
-
-    // Right: the campaigns to host, in rows (no page arrows: they all fit)
-    IMDivider cards("cards", DOVertical);
-    cards.setAlignment(CALeft, CATop);
-    IMDivider@ row = null;
-    for(uint i = 0; i < play_menu.length(); ++i) {
-        if(i % kCardsPerRow == 0) {
-            IMDivider new_row("cards_row" + i, DOHorizontal);
-            @row = @new_row;
-            cards.append(new_row);
-        }
-        CreateMenuItem(row, play_menu[i], true, play_menu[i].last_played, int(i) + 1, kCardWidth, kCardHeight, false, false, false, true);
-    }
-    mainDiv.append(cards);
+    // Middle: the camp Host a camp opens; right: friends who play now
+    IMDivider middle("middle_panel", DOVertical);
+    middle.setAlignment(CALeft, CATop);
+    AddNextCamp(middle);
+    mainDiv.append(middle);
+    mainDiv.append(IMSpacer(DOHorizontal, 70));
+    IMDivider right_panel("right_panel", DOVertical);
+    right_panel.setAlignment(CALeft, CATop);
+    AddFriends(right_panel);
+    mainDiv.append(right_panel);
     imGUI.getMain().setElement( @mainDiv );
 
-    AddBackButton(true, true);
-}
-
-void AddCustomLevelsMenuItem() {
-	if(NrCustomLevels() != 0) {
-        LevelInfo li("custom_levels.as", "Custom Levels", "Textures/ui/menus/main/custom_level_thumbnail.jpg", true, false);
-        li.hide_stars = true;
-		play_menu.insertLast(li);
-	}
+    AddBackButton();  // (no Change Difficulty: the story card's difficulty goes to everyone)
 }
 
 void Dispose() {
@@ -272,117 +430,53 @@ bool CanGoBack() {
 }
 
 void Update() {
-    if(!text_box_ip.active && !text_box_playername.active) {
-        UpdateController();
-    }
-    text_box_ip.Update();
-    text_box_playername.Update();
-
+    UpdateController();
 	UpdateKeyboardMouse();
     UpdatePublicCount();
-    // process any messages produced from the update
+    friends_timer -= time_step;
+    if(friends_timer <= 0.0f) {
+        friends_timer = 2.0f;
+        if(ReadFriends()) {
+            BuildUI();
+        }
+    }
     while( imGUI.getMessageQueueSize() > 0 ) {
         IMMessage@ message = imGUI.getNextMessage();
 
-        if( message.name == "run_file" )
+        if (message.name == "Host a camp")
         {
-			string campaign_id = play_menu[message.getInt(0)].campaign_id;
-			if(campaign_id != "")  {
-                SetCampaignID(campaign_id);
-            }
-
-            // We assume that running a file in this menu means we start hosting
-            // In reality, mods can and will place their own menu before a map loads.
-            Online_Host();
-
-            this_ui.SendCallback(message.getString(0));
+            HostCamp();
         }
-        else if (message.name == "Join a friend")
+        else if (message.name == "join_friend")
         {
-            this_ui.SendCallback("multiplayer_join_friend.as");
+            int i = message.getInt(0);
+            if(i >= 0 && i < int(friends.length()) && !Sample() && Online_JoinFriend(friends[i].id)) {
+                this_ui.SendCallback("multiplayer_menu_connecting.as");
+            }
         }
         else if (message.name == "Your character")
         {
-            this_ui.SendCallback("multiplayer_character_menu.as");
+            // The dressing room: the camp's level, your character by the fire (camp/dressing_room.as);
+            // the flat screen only if that level is missing
+            if(FileExists(CampLevel())) {
+                Online_DressingRoom(CampLevel());
+                this_ui.SendCallback(CampLevel());
+            } else {
+                this_ui.SendCallback("multiplayer_character_menu.as");
+            }
         }
-        else if (message.name == ArenaRandomLabel())
-        {
-            SetConfigValueBool("oo_arena_random", !ArenaRandom());
-            SaveConfig();
-            imGUI.clear();
-            Initialize();
-        }
-        else if (message.name == ArenaBotsLabel())
-        {
-            // off, then up to 2, 3, 4, 6, 8 fighters
-            array<int> steps = {0, 2, 3, 4, 6, 8};
-            int at = steps.find(ArenaFighters());
-            SetConfigValueInt("oo_arena_bots", steps[(at + 1) % steps.length()]);
-            SaveConfig();
-            imGUI.clear();
-            Initialize();
-        }
-        else if (message.name == "Browse games")
+        else if (message.name == "Join a game")
         {
             this_ui.SendCallback("multiplayer_browser.as");
-        }
-        else if (message.name == "Build a level")
-        {
-            this_ui.SendCallback("multiplayer_build_menu.as");
-        }
-        else if (message.name == HostingLabel())
-        {
-            // public: the server browser lists your games; else friends only
-            SetConfigValueBool("oo_public_game", !HostingPublic());
-            SaveConfig();
-            imGUI.clear();
-            Initialize();
-        }
-        else if (message.name == "Connect")
-        {
-            this_ui.SendCallback("multiplayer_menu_connecting.as");
-            Online_Connect(text_box_ip.GetText());
-        }
-		else if( message.name == "Custom Levels" )
-        {
-			this_ui.SendCallback( "custom_levels.as" );
         }
         else if( message.name == "Back" )
         {
             this_ui.SendCallback( "back" );
         }
-        else if( message.name == "change_difficulty" )
-        {
-            this_ui.SendCallback( "difficulty_menu.as" );
-        }
-        else if (message.name == "activate_ip_text_input")
-        {
-            text_box_playername.Deactivate();
-            text_box_ip.Activate();
-        }
-        else if (message.name == "activate_playername_text_input")
-        {
-            text_box_ip.Deactivate();
-            text_box_playername.Activate();
-        }
-        else if (message.name == "update_playername")
-        {
-            if(Online_IsValidPlayerName(text_box_playername.input_text)) {
-                text_box_playername.text_font = button_font_small;
-                SetConfigValueString("playername", text_box_playername.input_text);
-            } else {
-                text_box_playername.text_font = invalid_name_font;
-            }
-            text_box_playername.UpdateText();
-        }
-        else if (message.name == "update_last_ip")
-        {
-            SetConfigValueString("last_ip", text_box_ip.input_text);
-        }
+
     }
 
-	// Do the general GUI updating
-    imGUI.update();
+	imGUI.update();
 }
 
 void Resize() {
@@ -391,9 +485,7 @@ void Resize() {
 }
 
 void ScriptReloaded() {
-    // Clear the old GUI
     imGUI.clear();
-    // Rebuild it
     Initialize();
 }
 

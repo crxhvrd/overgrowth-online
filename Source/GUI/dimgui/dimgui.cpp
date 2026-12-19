@@ -82,6 +82,11 @@
 // disable Windows.h defining min and max as macros. Windows.h is pulled in by imgui.cpp
 #define NOMINMAX
 // #define IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+#include <Compat/fileio.h>
+#include <Internal/filesystem.h>
+#include <Asset/Asset/texture.h>
+#include <Graphics/textures.h>
+
 #include <imgui_internal.h>
 #include <imgui.h>
 #include <imgui_color_picker.h>
@@ -1798,9 +1803,187 @@ static void ParseSpawner() {
     }
 }
 
+// ---- Overgrowth Online: the game's own look for what the engine draws in a level ----
+// (the chat, player nicknames): the game's fonts in the ImGui atlas, with Lato's
+// accented Latin and Cyrillic merged in (the game fonts have neither: nicknames do),
+// and the menus' brushstroke texture
+namespace {
+ImFont* g_game_font_text = nullptr;  // Cella
+ImFont* g_game_font_head = nullptr;  // edosz
+const float kGameFontPixels = 40.0f;
+TextureAssetRef g_brush_texture;
+
+bool ReadGameFile(const char* data_path, std::vector<char>& out) {
+    Path path = FindFilePath(data_path, kAnyPath, false);
+    if (!path.isValid()) {
+        return false;
+    }
+    FILE* file = my_fopen(path.GetFullPath(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    out.resize(size > 0 ? size : 0);
+    bool ok = size > 0 && fread(out.data(), 1, size, file) == (size_t)size;
+    fclose(file);
+    return ok;
+}
+
+ImFont* AddGameFontFile(const char* data_path, bool merge, const ImWchar* ranges) {
+    std::vector<char> bytes;
+    if (!ReadGameFile(data_path, bytes)) {
+        LOGW << "Game font for the chat not found: " << data_path << std::endl;
+        return nullptr;
+    }
+    void* data = IM_ALLOC(bytes.size());  // (the atlas frees it)
+    memcpy(data, bytes.data(), bytes.size());
+    ImFontConfig config;
+    config.MergeMode = merge;
+    config.OversampleH = 2;
+    config.OversampleV = 2;
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, (int)bytes.size(), kGameFontPixels, &config, ranges);
+}
+
+ImFont* AddGameFont(const char* data_path) {
+    static const ImWchar kLatin[] = {0x0020, 0x00FF, 0};
+    static const ImWchar kMore[] = {0x0100, 0x024F, 0x0400, 0x052F, 0x2010, 0x205E, 0};  // (glyphs already there stay)
+    ImFont* font = AddGameFontFile(data_path, false, kLatin);
+    if (font != nullptr) {
+        AddGameFontFile("Data/Fonts/Lato-Regular.ttf", true, kMore);
+    }
+    return font;
+}
+
+void LoadGameFonts() {
+    ImGui::GetIO().Fonts->AddFontDefault();  // (first: the editor and debug windows keep theirs)
+    g_game_font_text = AddGameFont("Data/Fonts/Cella.ttf");
+    g_game_font_head = AddGameFont("Data/Fonts/edosz.ttf");
+}
+
+ImTextureID BrushTexture() {
+    if (!g_brush_texture.valid()) {
+        g_brush_texture = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(
+            "Data/Textures/ui/menus/main/brushStroke.png", PX_SRGB | PX_NOREDUCE | PX_NOMIPMAP, 0x0);  // (768 x 128: no mipmaps, as the menus load it, else a warning box)
+    }
+    if (!g_brush_texture.valid()) {
+        return nullptr;
+    }
+    Textures::Instance()->EnsureInVRAM(g_brush_texture);
+    return reinterpret_cast<ImTextureID>(Textures::Instance()->ImGuiTextureID(g_brush_texture));
+}
+
+// The game's text look: a soft shadow under it
+void GameText(ImDrawList* list, ImFont* font, float size, ImVec2 pos, ImU32 color, const char* begin, const char* end = nullptr) {
+    float alpha = ((color >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+    ImU32 shadow = IM_COL32(0, 0, 0, (int)(200 * alpha));
+    float o = std::max(1.0f, size * 0.06f);
+    list->AddText(font, size, ImVec2(pos.x + o, pos.y + o), shadow, begin, end);
+    list->AddText(font, size, pos, color, begin, end);
+}
+
+ImVec2 GameTextSize(ImFont* font, float size, const char* begin, const char* end = nullptr) {
+    return font->CalcTextSizeA(size, FLT_MAX, 0.0f, begin, end);
+}
+
+void Brush(ImDrawList* list, ImVec2 a, ImVec2 b, float alpha) {
+    ImTextureID brush = BrushTexture();
+    if (brush != nullptr) {
+        list->AddImage(brush, a, b, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(255 * alpha)));
+    } else {
+        list->AddRectFilled(a, b, IM_COL32(0, 0, 0, (int)(150 * alpha)), 4.0f);
+    }
+}
+
+struct QueuedNametag {
+    vec3 pos;
+    std::string text;
+    float opacity;
+};
+std::map<int, QueuedNametag> g_nametags;
+
+// The queued nicknames, in the game's font with its shadow, over their characters
+void DrawGameNametags() {
+    if (g_nametags.empty()) {
+        return;
+    }
+    Camera* camera = ActiveCameras::Get();
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    ImVec2 display = ImGui::GetIO().DisplaySize;
+    float scale = display.y / 1080.0f;
+    float size = 30.0f * scale;
+    ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
+    for (auto& entry : g_nametags) {
+        const QueuedNametag& tag = entry.second;
+        if (camera == nullptr || tag.opacity <= 0.01f || dot(tag.pos - camera->GetPos(), camera->GetFacing()) <= 0.0f) {
+            continue;
+        }
+        vec3 window = camera->worldToScreen(tag.pos);
+        const int* viewport = camera->GetViewport();
+        float vw = (float)std::max(1, viewport[2]), vh = (float)std::max(1, viewport[3]);
+        ImVec2 at(((window.x() - viewport[0]) / vw) * display.x,
+                  (1.0f - (window.y() - viewport[1]) / vh) * display.y);
+        ImVec2 text_size = GameTextSize(font, size, tag.text.c_str());
+        at.x -= text_size.x * 0.5f;
+        at.y -= text_size.y;
+        GameText(list, font, size, at, IM_COL32(255, 236, 190, (int)(255 * tag.opacity)), tag.text.c_str());
+    }
+    g_nametags.clear();
+}
+
+// The chat, bottom left above the Overhaul HUD's panel: recent lines on the game's
+// brushstroke (fading after 10 s), up to 10 while typing, the name in gold
+void DrawGameChatLines(const std::vector<ChatMessage>& messages, bool typing, float bottom, float left) {
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    float scale = ImGui::GetIO().DisplaySize.y / 1080.0f;
+    float size = 26.0f * scale;
+    float line_h = size * 1.45f;
+    ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
+    const int kShownTyping = 10;
+    const int kShown = 6;
+    const float kLife = 10.0f;
+
+    std::vector<const ChatMessage*> shown;
+    for (int i = (int)messages.size() - 1; i >= 0 && (int)shown.size() < (typing ? kShownTyping : kShown); --i) {
+        if (typing || game_timer.game_time - messages[i].time < kLife) {
+            shown.push_back(&messages[i]);
+        }
+    }
+
+    float y = bottom;
+    for (const ChatMessage* message : shown) {  // newest at the bottom
+        float age = game_timer.game_time - message->time;
+        float alpha = typing ? 1.0f : std::min(1.0f, std::max(0.0f, (kLife - age) / 1.5f));
+        y -= line_h;
+        const std::string& text = message->message;
+        size_t colon = text.find(": ");
+        bool named = colon != std::string::npos && colon > 0 && colon <= 24;
+        float width = GameTextSize(font, size, text.c_str()).x;
+        Brush(list, ImVec2(left - 24.0f * scale, y - size * 0.18f), ImVec2(left + width + 30.0f * scale, y + size * 1.28f), 0.8f * alpha);
+        ImU32 white = IM_COL32(235, 235, 235, (int)(255 * alpha));
+        if (named) {
+            const char* name_end = text.c_str() + colon + 1;
+            GameText(list, font, size, ImVec2(left, y), IM_COL32(242, 199, 89, (int)(255 * alpha)), text.c_str(), name_end);
+            float name_w = GameTextSize(font, size, text.c_str(), name_end).x;
+            GameText(list, font, size, ImVec2(left + name_w, y), white, name_end);
+        } else {
+            GameText(list, font, size, ImVec2(left, y), IM_COL32(170, 200, 230, (int)(255 * alpha)), text.c_str());  // (the game's own lines)
+        }
+    }
+}
+}  // namespace
+
+bool g_test_open_chat = false;
+
+void QueueGameNametag(int id, const vec3& pos, const std::string& text, float opacity) {
+    g_nametags[id] = {pos, text, opacity};
+}
+
 void InitImGui() {
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    LoadGameFonts();
     ImGui_ImplSdlGL3_Init(Graphics::Instance()->sdl_window_);
     FormatString(imgui_ini_path, kPathSize, "%simgui.ini", GetWritePath(CoreGameModID).c_str());
 
@@ -3873,14 +4056,22 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
         }
 
         bool player_pressed_enter = enter_is_down_this_frame && !enter_was_down_last_frame && !wait_for_enter_release;
+        if (g_test_open_chat) {
+            player_pressed_enter = !write_to_chat;
+            g_test_open_chat = false;
+        }
 
         bool open_chat = false;
-        if (!write_to_chat && player_pressed_enter) {
+        if (!write_to_chat && player_pressed_enter && !(online->InCamp() && online->camp_panel)) {
             write_to_chat = true;
             open_chat = true;
         } else if (write_to_chat && player_pressed_enter) {
             write_to_chat = false;
         }
+
+        online->camp_typing = write_to_chat;
+        if (online->InCamp()) g_nametags.clear();
+        else DrawGameNametags();
 
         if (show_chat) {
             SceneGraph* scene_graph = Engine::Instance()->GetSceneGraph();
@@ -3892,50 +4083,52 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
                     if (player_object && player_object->GetType() == _movement_object) {
                         MovementObject* player_mo = static_cast<MovementObject*>(player_object);
                         // if player is in dialogue set write_to_chat to false;
-                        write_to_chat &= !*reinterpret_cast<bool*>(player_mo->as_context->module.GetVarPtrCache("dialogue_control"));
+                        // (in the camp everyone sits under dialogue control: the chat stays open there)
+                        write_to_chat &= online->InCamp() || !*reinterpret_cast<bool*>(player_mo->as_context->module.GetVarPtrCache("dialogue_control"));
                     }
                 }
             }
 
-            const auto& chat_messages = online->GetChatMessages();
-            constexpr size_t line_count = 5;
-            constexpr float chat_width = 600;
-            constexpr float chat_alpha = 0.1f;
-            ImVec2 chat_write_pos = ImVec2(10, window_y - ImGui::GetTextLineHeight() * 2 - 10);
-            ImVec2 chat_text_pos = chat_write_pos - ImVec2(0, ImGui::GetTextLineHeight() * line_count * 2);
-
-            if (chat_messages.size() > 0) {
-                ImGui::SetNextWindowBgAlpha(chat_alpha);
-                ImGui::SetNextWindowPos(chat_text_pos, ImGuiCond_Always);
-                ImGui::SetNextWindowSize(ImVec2(chat_width, ImGui::GetTextLineHeight() * line_count * 2), ImGuiCond_Always);
-                ImGui::Begin("Online Chat", &show_chat, ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
-
-                // Pad lines so messages are always bottom aligned
-                for (size_t i = 0; i < line_count + 1; i++) {
-                    ImGui::Text("");
-                }
-
-                // Display actual chat messages
-                ImGui::PushTextWrapPos();
-                for (const auto& chat_message : chat_messages) {
-                    ImGui::Text("%s", chat_message.message.c_str());
-                }
-                ImGui::PopTextWrapPos();
-
-                // Smooth scroll to the bottom of the chat window
-                if (ImGui::GetScrollY() < ImGui::GetScrollMaxY()) {
-                    ImGui::SetScrollY(ImGui::GetScrollY() + (ImGui::GetScrollMaxY() - ImGui::GetScrollY() + 10.0f) * ImGui::GetIO().DeltaTime * 10);
-                }
-
-                ImGui::End();
-
-                online->RemoveOldChatMessages(10.0f);  // todo: should be moved to mp.update once thats a thing
+            // Overgrowth Online: the chat in the game's look (DrawGameChatLines); two
+            // minutes of it kept for the history shown while typing
+            std::vector<ChatMessage> chat_messages = online->CopyChatMessages();
+            float scale = ImGui::GetIO().DisplaySize.y / 1080.0f;
+            float chat_bottom = window_y - 230.0f * scale;  // (above the Overhaul HUD's panel)
+            float chat_left = 34.0f * scale;
+            if (online->InCamp()) {
+                // the camp board fills both sides (its buttons sit where the chat goes in a
+                // level): the chat takes the middle, over the fire, above Ready / Start
+                // (the board is 16:9, centred on wider screens)
+                float board_left = std::max(0.0f, (ImGui::GetIO().DisplaySize.x - ImGui::GetIO().DisplaySize.y * 16.0f / 9.0f) * 0.5f);
+                chat_left = board_left + 625.0f * scale;
+                chat_bottom = window_y - 170.0f * scale;
             }
+            if (!online->InCamp() || !online->camp_panel || write_to_chat)
+                DrawGameChatLines(chat_messages, write_to_chat, write_to_chat ? chat_bottom - 44.0f * scale : chat_bottom, chat_left);
+            online->RemoveOldChatMessages(120.0f);
+
             if (write_to_chat) {
-                ImGui::SetNextWindowBgAlpha(chat_alpha);
-                ImGui::SetNextWindowPos(chat_write_pos, ImGuiCond_Always);
-                ImGui::SetNextWindowSize(ImVec2(chat_width, ImGui::GetTextLineHeight()), ImGuiCond_Always);
-                ImGui::Begin("Online Chat Write", &show_chat, ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
+                ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
+                ImFont* head = g_game_font_head != nullptr ? g_game_font_head : font;
+                float size = 26.0f * scale;
+                float left = chat_left;
+                float width = 640.0f * scale;
+                float top = chat_bottom - size * 1.3f;
+                ImDrawList* list = ImGui::GetBackgroundDrawList();
+                Brush(list, ImVec2(left - 26.0f * scale, top - size * 0.3f), ImVec2(left + width + 30.0f * scale, top + size * 1.45f), 0.95f);
+                GameText(list, head, size * 0.95f, ImVec2(left, top + size * 0.05f), IM_COL32(242, 199, 89, 255), "SAY");
+                float say_w = GameTextSize(head, size * 0.95f, "SAY").x + 14.0f * scale;
+
+                ImGui::SetNextWindowPos(ImVec2(left + say_w, top - 2.0f * scale), ImGuiCond_Always);
+                ImGui::SetNextWindowSize(ImVec2(width - say_w, size * 1.4f), ImGuiCond_Always);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 2.0f * scale));
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(240, 240, 240, 255));
+                ImGui::Begin("Online Chat Write", &show_chat, ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+                ImGui::PushFont(font);
+                ImGui::SetWindowFontScale(size / kGameFontPixels);
+                ImGui::PushItemWidth(-1.0f);
 
                 static char input_buffer[512];  // player will be able to write a message with 511 chars
                 if (open_chat) {
@@ -3943,7 +4136,7 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
                     memset(input_buffer, '\0', sizeof(input_buffer));
                 }
                 if (write_to_chat) {
-                    if (ImGui::InputText("", input_buffer, sizeof(input_buffer), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    if (ImGui::InputText("##chat", input_buffer, sizeof(input_buffer), ImGuiInputTextFlags_EnterReturnsTrue)) {
                         write_to_chat = false;
 
                         if (input_buffer[0] != '\0') {
@@ -3951,11 +4144,16 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
                         }
                     }
                 }
+                ImGui::PopItemWidth();
+                ImGui::PopFont();
                 ImGui::End();
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(2);
             }
         }
     } else {
         write_to_chat = false;
+        g_nametags.clear();
     }
 
     if (show_mp_debug && online->IsActive()) {

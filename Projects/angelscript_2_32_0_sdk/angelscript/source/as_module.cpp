@@ -776,8 +776,14 @@ void asCModule::InternalReset()
 	globIt = scriptGlobals.List();
 	while( globIt )
 	{
-		engine->RemoveGlobalProperty(*globIt);
-		asASSERT( (*globIt)->refCount.get() == 1 );
+		// Overgrowth Online: not while a function still refers to it, as in RemoveGlobalVar (the
+		// engine removes it later, in DeleteDiscardedModules). ExecuteString's function isn't the
+		// module's: its context keeps it until the next Prepare, so it outlives a discarded module.
+		// With the address gone from varAddressMap it took the global for a string constant and
+		// released it as one, reading whatever was there (a guest crashed when its character's
+		// script was swapped)
+		if( (*globIt)->refCount.get() == 2 )
+			engine->RemoveGlobalProperty(*globIt);
 		(*globIt)->Release();
 		globIt++;
 	}

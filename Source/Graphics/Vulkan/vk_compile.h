@@ -9,8 +9,8 @@
 //                 stages linked), then gets the same patches (one location per
 //                 inter-stage variable by name, the engine's bindings). glslang
 //                 is loaded the first time it's needed (glslang.dll beside the
-//                 game, else the Vulkan SDK's); the results are kept in the write
-//                 directory (Data/VulkanShaders), keyed by the source text
+//                 game, else the Vulkan SDK's); the results are kept in CacheDir(),
+//                 keyed by the source text
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
 #pragma once
@@ -33,6 +33,18 @@ enum Stage { kVert,
 // engine's assembled GLSL, NULL: no such stage), compiled now if it isn't there yet;
 // VkPrograms::Create reads it. Empty: no glslang, or the program doesn't compile (logged)
 std::string ProgramDir(const std::string& name, const char* const sources[kStages]);
+// Loads glslang and finds the shipped programs: ProgramDir can be called on other threads
+// from then on. False: no glslang
+bool Prepare();
+
+// Where this PC's compiled programs, pipeline records and pipeline cache are, with its "/":
+// %LOCALAPPDATA%/OvergrowthOnline/VulkanShaders (the write directory is in Documents, which
+// OneDrive may sync); Data/VulkanShaders in the write directory when that was chosen
+// (--write-dir). The first call moves the records and the cache over from the old place
+std::string CacheDir();
+// Once the known programs are made: deletes, on a thread of its own, what the old place still
+// holds and the programs an older version of their shaders left here (not touched for days)
+void CleanUp();
 
 // Data/VulkanShaders beside the game's exe, with its "/" (packages ship the known programs
 // and pipelines there); "" when there's none

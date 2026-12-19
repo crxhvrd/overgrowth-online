@@ -40,6 +40,59 @@ JumpInfo jump_info;
 LedgeInfo ledge_info;
 
 bool omniscient = false;
+
+// Overhaul: filled from the "AI - ..." character parameters and used by
+// enemycontrol.as. The two hooks below stay off (vanilla) unless a brain
+// switches them on, so other controller scripts that include this file are
+// unaffected.
+bool p_aio_enabled = true;
+float p_aio_jump_kicks = 0.5f;
+float p_aio_throwing = 0.5f;
+float p_aio_feints = 0.3f;
+float p_aio_air_combat = 0.5f;
+bool p_aio_group_tactics = true;
+bool p_aio_team_tactics = true;
+string p_aio_style = "auto";
+
+// Who follows an attack from its start to its end (ai/mind.as, for Insane enemies). Optional:
+// a controller script that doesn't know it (a mod's) still compiles with this body
+interface AIOAttackWatcher {
+    void BeginAttack(const string &in kind);
+    void FinishAttack(const string &in result);
+    void InterruptAttack(bool layer);
+    void AttackContact(MovementObject@ victim, int response, const string &in event);
+    void CheckStun();
+    void CloseStun(int grabber);
+    void ResetAttackMemory();
+    void CancelAttacks();
+}
+AIOAttackWatcher@ aio_watch;
+
+// The enemy controller enables this after reading both Insane gates. (A character handed from
+// one controller script to the other keeps its plain values, not its handles: this can be on
+// for a moment with no aio_watch, until ScriptSwap turns it off)
+bool aio_bind_active = false;
+bool aio_ground_prepared = false;
+bool aio_attack_mirror = false;
+bool aio_passive_contact = false;  // synchronous HitByAttack result, including guarded cuts
+int aio_miss_serial = 0;
+int aio_miss_target = -1;
+// Public observations for any controller. Publish only at contact or when
+// the animation actually starts, including on bodies without an AI watcher.
+int aio_passive_serial = 0;
+int aio_passive_attacker = -1;
+enum AIOVisibleAttack {
+    kHabitStationary = 1, kHabitMoving, kHabitLow, kHabitKick, kHabitGrab
+}
+int aio_anim_serial = 0;
+int aio_anim_kind = 0;
+int aio_bound_kind = 0;
+int aio_fighter_epoch = 0;
+bool aio_sees_items = false;  // a weapon in view is noticed (stock asks if it's a known *character*)
+
+bool aio_npc_air_attacks = false;  // NPC may start air attacks (leg cannon)
+int aio_throw_target_id = -1;      // character an NPC throws its weapon at
+
 bool left_handed = true;
 bool dialogue_control = false;
 vec3 dialogue_position;
@@ -842,6 +895,7 @@ void ClearShadowObjects() {
 }
 
 void Dispose() {
+    if(aio_bind_active && aio_watch !is null) aio_watch.CancelAttacks();
     if(on_fire_loop_handle != -1) {
         StopSound(on_fire_loop_handle);
         on_fire_loop_handle = -1;
@@ -2047,7 +2101,7 @@ void UpdateVision() {
                 }
             }
 
-            if(hit == check_point && situation.KnowsAbout(id)) {
+            if(hit == check_point && (situation.KnowsAbout(id) || (aio_sees_items && !item.IsHeld()))) {
                 situation.Notice(id);
             }
         }
@@ -2459,6 +2513,153 @@ void UpdateMouth(const Timestep &in ts) {
     this_mo.rigged_object().SetMorphTargetWeight("mouth_open", max(resting_mouth_pose[3], max(injured_mouth_open, (sin(time * 12.0f * talk_speed_mult) * 0.5f + 0.5f) * 0.3f * test_talking_amount)), 1.0f);
 }
 
+// ---- cheats (gameplay/cheats.as, otr_* config keys) ---------------------------
+// Only the character the player controls is changed, and only while some
+// trainer option is away from its default; then the parameters captured at
+// the end of SetParameters come back. Read every 15 updates.
+
+float otr_base_damage_taken = 1.0f;
+float otr_base_attack_speed = 1.0f;
+float otr_base_attack_damage = 1.0f;
+float otr_base_knockback = 1.0f;
+float otr_base_speed = 1.0f;
+float otr_base_fall = 1.0f;
+bool otr_base_no_disarm = false;
+bool otr_applied = false;
+bool otr_set_invincible = false;
+int otr_read_countdown = 0;
+
+bool otr_god = false;
+bool otr_no_bleed = false;
+bool otr_block = false;
+bool otr_no_fall = false;
+bool otr_no_disarm = false;
+float otr_regen = 0.0f;           // health per second
+float otr_damage_taken = 1.0f;
+float otr_attack_damage = 1.0f;
+float otr_attack_speed = 1.0f;
+float otr_knockback = 1.0f;
+float otr_speed = 1.0f;
+float otr_jump = 1.0f;
+int otr_net_groups = 15;         // online: the cheats the host allows us (gameplay/cheats.as: kCheatProtection...)
+
+void OtrCaptureBase() {
+    otr_base_damage_taken = p_damage_multiplier;
+    otr_base_attack_speed = p_attack_speed_mult;
+    otr_base_attack_damage = p_attack_damage_mult;
+    otr_base_knockback = p_attack_knockback_mult;
+    otr_base_speed = p_speed_mult;
+    otr_base_fall = fall_damage_mult;
+    otr_base_no_disarm = g_cannot_be_disarmed;
+    otr_applied = false;  // fresh parameters: apply again on top
+}
+
+bool OtrCfgBool(const string &in key, int group) {
+    return (otr_net_groups & group) != 0 && ConfigHasKey(key) && GetConfigValueBool(key);
+}
+
+float OtrCfg(const string &in key, float fallback, float lo, float hi, int group) {
+    return (otr_net_groups & group) != 0 && ConfigHasKey(key) ? max(lo, min(hi, GetConfigValueFloat(key))) : fallback;
+}
+
+void OtrRead() {
+    otr_god = OtrCfgBool("otr_god", 1);
+    otr_no_bleed = OtrCfgBool("otr_no_bleed", 1);
+    otr_block = OtrCfgBool("otr_block", 1);
+    otr_no_fall = OtrCfgBool("otr_no_fall", 1);
+    otr_no_disarm = OtrCfgBool("otr_no_disarm", 1);
+    otr_regen = OtrCfg("otr_regen", 0.0f, 0.0f, 1.0f, 1);
+    otr_damage_taken = OtrCfg("otr_damage_taken", 1.0f, 0.0f, 5.0f, 1);
+    otr_attack_damage = OtrCfg("otr_attack_damage", 1.0f, 0.1f, 20.0f, 2);
+    otr_attack_speed = OtrCfg("otr_attack_speed", 1.0f, 0.3f, 2.5f, 2);
+    otr_knockback = OtrCfg("otr_knockback", 1.0f, 0.0f, 10.0f, 2);
+    otr_speed = OtrCfg("otr_speed", 1.0f, 0.3f, 4.0f, 4);
+    otr_jump = OtrCfg("otr_jump", 1.0f, 0.3f, 4.0f, 4);
+}
+
+bool OtrActive() {
+    return otr_god || otr_no_bleed || otr_block || otr_no_fall || otr_no_disarm || otr_regen > 0.0f ||
+        otr_damage_taken != 1.0f || otr_attack_damage != 1.0f || otr_attack_speed != 1.0f || otr_knockback != 1.0f ||
+        otr_speed != 1.0f || otr_jump != 1.0f;
+}
+
+void OtrRestore() {
+    p_damage_multiplier = otr_base_damage_taken;
+    p_attack_speed_mult = otr_base_attack_speed;
+    p_attack_damage_mult = otr_base_attack_damage;
+    p_attack_knockback_mult = otr_base_knockback;
+    p_speed_mult = otr_base_speed;
+    fall_damage_mult = otr_base_fall;
+    g_cannot_be_disarmed = otr_base_no_disarm;
+
+    if(otr_set_invincible) {
+        invincible = this_mo.controlled && GetConfigValueBool("player_invincible");
+        otr_set_invincible = false;
+    }
+
+    otr_applied = false;
+}
+
+void OtrTick(int num_frames) {
+    if(!this_mo.controlled) {
+        if(otr_applied) {
+            OtrRestore();
+        }
+
+        return;
+    }
+
+    if(--otr_read_countdown <= 0) {
+        otr_read_countdown = 15;
+        OtrRead();
+    }
+
+    if(!OtrActive()) {
+        if(otr_applied) {
+            OtrRestore();
+        }
+
+        return;
+    }
+
+    p_damage_multiplier = otr_base_damage_taken * otr_damage_taken;
+    p_attack_speed_mult = otr_base_attack_speed * otr_attack_speed;
+    p_attack_damage_mult = otr_base_attack_damage * otr_attack_damage;
+    p_attack_knockback_mult = otr_base_knockback * otr_knockback;
+    p_speed_mult = otr_base_speed * otr_speed;
+    fall_damage_mult = otr_no_fall ? 0.001f : otr_base_fall;
+    g_cannot_be_disarmed = otr_base_no_disarm || otr_no_disarm;
+
+    if(otr_god) {
+        invincible = true;
+        otr_set_invincible = true;
+    } else if(otr_set_invincible) {
+        invincible = GetConfigValueBool("player_invincible");
+        otr_set_invincible = false;
+    }
+
+    otr_applied = true;
+
+    if(knocked_out != _awake) {
+        return;
+    }
+
+    if(otr_no_bleed) {
+        blood_health = 1.0f;
+        blood_damage = 0.0f;
+    }
+
+    if(otr_block) {
+        block_health = 1.0f;
+    }
+
+    if(otr_regen > 0.0f) {
+        float step = otr_regen * time_step * num_frames;
+        permanent_health = min(1.0f, permanent_health + step * 0.5f);
+        temp_health = min(permanent_health, temp_health + step);
+    }
+}
+
 bool was_controlled = false;
 bool was_editor_mode = false; 
 void Update(int num_frames) {   
@@ -2482,14 +2683,24 @@ void Update(int num_frames) {
         Ragdoll(_RGDL_FALL);
     }
 
+    if(this_mo.controlled != was_controlled) {
+        ++aio_fighter_epoch;
+        if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
+        aio_bind_active = false;
+        aio_ground_prepared = false;
+    }
+
     if(this_mo.controlled != was_controlled || was_editor_mode != EditorModeActive()) {
         was_controlled = this_mo.controlled;
         was_editor_mode = EditorModeActive();
 
         if(this_mo.controlled) {
             invincible = GetConfigValueBool("player_invincible");
+            otr_set_invincible = false;
         }
     }
+
+    OtrTick(num_frames);
 
     if(this_mo.controlled) {
         if(knocked_out == _awake) {
@@ -4729,6 +4940,7 @@ Spring block_flinch_spring(0.9f, 0.9f);
 
 void UpdateActiveBlockAndDodge(const Timestep &in ts) {
     block_stunned = max(0.0f, block_stunned - ts.step());
+    if(aio_bind_active && aio_watch !is null) aio_watch.CheckStun();
 
     if(tethered == _TETHERED_FREE) {
         UpdateActiveBlockMechanics(ts);
@@ -4828,12 +5040,15 @@ void UpdateActiveDodgeMechanics(const Timestep &in ts) {
         can_dodge = false;
     }
 
-    if(WantsToDodge(ts) && can_dodge && active_dodge_recharge_time <= time - 0.2f) {
+    bool wants_dodge = WantsToDodge(ts);
+
+    if(wants_dodge && can_dodge && active_dodge_recharge_time <= time - 0.2f) {
         active_dodge_time = time;
         dodge_dir = GetDodgeDirection();
     }
 
-    if(WantsToDodge(ts)) {
+    // (asked twice, an enemy's delay to the dodge ran out twice as fast: once for the Insane AI)
+    if(aio_bind_active ? wants_dodge : WantsToDodge(ts)) {
         active_dodge_recharge_time = time;
     }
 }
@@ -5133,6 +5348,7 @@ void LayerRemoved(int id) {
     // Print("Removed layer: " + id + "\n");
     if(id == knife_layer_id) {
         // Print("That was the active knife slash layer\n");
+        if(aio_bind_active && aio_watch !is null) aio_watch.InterruptAttack(true);
         knife_layer_id = -1;
     }
 
@@ -5675,6 +5891,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
     bool was_unaware = (IsUnaware() == 1);
 
     if(!situation.KnowsAbout(attacker_id) && species == _wolf) {
+        if(aio_bind_active && aio_watch !is null) aio_watch.CloseStun(-1);
         block_stunned = 1.0;
     }
 
@@ -5706,6 +5923,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
 
     if(this_mo.controlled) {
         camera_shake += 1.0f;  // Shake camera if player is hit
+        OcamPunch(dir, 1.6f);
     }
 
     if(tether_id != attacker_id) {
@@ -6134,6 +6352,11 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
         }
     }
 
+    aio_passive_contact = can_passive_block;
+    if(can_passive_block) {
+        ++aio_passive_serial;
+        aio_passive_attacker = attacker_id;
+    }
     return _hit;
 }
 
@@ -7330,6 +7553,7 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
         MovementObject@ target_mo = ReadCharacterID(target_id);
         vec3 target_pos = target_mo.position;
         bool missed = true;
+        bool dodged_impact = false;
         float ledge_hit_extend = 0.0;
 
         if(this_mo.position.y > target_pos.y && target_mo.QueryIntFunction("int IsOnLedge()") == 1) {
@@ -7356,12 +7580,16 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
             int return_val = ReadCharacterID(target_id).WasHit(
                 event, attack_getter.GetPath(), dir, world_pos, this_mo.getID(), p_attack_damage_mult, p_attack_knockback_mult);
 
+            // Observe the original return before the stock dodge -> miss conversion.
+            if(aio_bind_active && aio_watch !is null) aio_watch.AttackContact(target_mo, return_val, event);
+
             if(return_val == _going_to_block && attack_getter.GetAsLayer() != 1 && knife_layer_id == -1) {
                 HandleAIEvent(_attack_failed);
                 SwitchToBlockedAnim();
             }
 
             if(return_val == _going_to_dodge) {
+                dodged_impact = true;
                 HandleAIEvent(_attack_failed);
                 block_stunned = 0.5f;
 
@@ -7375,6 +7603,7 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
 
             if((return_val == _hit || return_val == _block_impact) && this_mo.controlled) {
                 camera_shake += 0.5f;
+                OcamPunch(dir, 0.6f);
             }
 
             if(return_val != _miss) {
@@ -7406,6 +7635,14 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
                 }
             } */
         }
+
+        // Observable even on an opponent without a watcher. A cancelled swing,
+        // a dodge and a missed block event aren't missed strike impacts.
+        if(missed && event == "attackimpact" && !dodged_impact && !feinting && on_ground && attacking_with_throw == 0) {
+            ++aio_miss_serial;
+            aio_miss_target = target_id;
+        }
+        if(aio_bind_active && aio_watch !is null && missed && event == "attackimpact") aio_watch.FinishAttack("miss");
 
         if(missed && (event == "attackblocked" || event == "attackimpact")) {
             level.SendMessage("character_attack_missed " + this_mo.getID() + " " + target_id);
@@ -7535,6 +7772,10 @@ void UpdateGroundMovementControls(const Timestep &in ts) {
 
                 HandleAIEvent(_jumped);
                 SetOnGround(false);
+
+                if(otr_applied && otr_jump != 1.0f) {
+                    this_mo.velocity.y *= otr_jump;  // trainer: jump power
+                }
                 pre_jump = false;
             } else {
                 pre_jump_time -= ts.step();
@@ -7804,9 +8045,15 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
         }
 
         ++num_strikes;
+        if(aio_bind_active) {
+            SetTargetID(attack_id);
+            if(attacking_with_throw == 2) executing = false;
+            attacking_with_throw = 0;
+            aio_attack_mirror = IsAttackMirrored();
+        }
         HandleAIEvent(_attacking);
         breath_speed += 2.0f;
-        LoadAppropriateAttack(false, attack_getter);
+        LoadAppropriateAttack(aio_bind_active && aio_attack_mirror, attack_getter);
 
         if(attacking_with_throw == 2) {
             executing = false;
@@ -7842,6 +8089,8 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
 
             backslash = !backslash;
             last_knife_time = time;
+            aio_anim_kind = kHabitStationary;
+            ++aio_anim_serial;
 
             if(!this_mo.controlled) {
                 this_mo.PlaySoundGroupVoice("attack", 0.0f);
@@ -7849,6 +8098,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             }
 
             attack_animation_set = true;
+            if(aio_bind_active && aio_watch !is null) aio_watch.BeginAttack("knife");
         } else {
             if(this_mo.controlled) {
                 AchievementEvent("player_attacked");
@@ -7857,6 +8107,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             breath_speed += 2.0f;
             SetState(_attack_state);
             attack_animation_set = false;
+            aio_ground_prepared = aio_bind_active;
         }
 
         attacking_with_throw = 0;
@@ -7867,7 +8118,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
 }
 
 void UpdateAirAttackControls() {
-    if(this_mo.controlled) {  // (Overgrowth Online: any player's air attack, whatever species it is)
+    if(this_mo.controlled || aio_npc_air_attacks) {  // (any player's air attack, whatever species it is)
         int air_attack_id = -1;
 
         if(WantsToAttack()) {
@@ -9381,38 +9632,42 @@ void CheckPossibleAttacks() {
     CheckPossibleAttack("moving_close");
 }
 
-void MovingAttack(string &out attack_path_str, bool orig_mirrored, float attack_distance) {
+void MovingAttack(string &out attack_path_str, bool orig_mirrored, float attack_distance, bool report) {
     int primary_weapon_id = weapon_slots[primary_weapon_slot];
 
     if(primary_weapon_id != -1 && (ReadItemID(primary_weapon_id).GetLabel() == "sword" || ReadItemID(primary_weapon_id).GetLabel() == "rapier") && orig_mirrored == left_handed) {
         attack_path_str = "Data/Attacks/smallswordslashright.xml";
     } else if(attack_distance < (_close_attack_range + range_extender * 0.5f) * this_mo.rigged_object().GetCharScale()) {
         attack_path_str = character_getter.GetAttackPath("moving_close");
-        AchievementEvent("attack_moving_close");
+        if(report) AchievementEvent("attack_moving_close");
     } else {
         attack_path_str = character_getter.GetAttackPath("moving");
-        AchievementEvent("attack_moving_far");
+        if(report) AchievementEvent("attack_moving_far");
     }
 }
 
-void GetAttackPath(string &in attack_str, string &out attack_path_str, bool orig_mirrored, float attack_distance, bool ragdoll_enemy, bool ducking_enemy) {
+// Scoring uses the same remaps as animation loading, without firing achievements.
+string GetAttackPath(string &in attack_str, string &out attack_path_str, bool orig_mirrored, float attack_distance,
+        bool ragdoll_enemy, bool ducking_enemy, bool report) {
     int primary_weapon_id = weapon_slots[primary_weapon_slot];
 
     if(attack_str == "moving" && ragdoll_enemy && weapon_slots[primary_weapon_slot] == -1) {
         attack_path_str = character_getter.GetAttackPath("moving_low");
     } else if(primary_weapon_id != -1 && attack_str == "stationary" && ReadItemID(primary_weapon_id).GetLabel() == "sword") {
-        MovingAttack(attack_path_str, orig_mirrored, attack_distance);
+        MovingAttack(attack_path_str, orig_mirrored, attack_distance, report);
+        return "moving";
     } else if(attack_str == "stationary" ||
             (attack_str == "moving" && (ducking_enemy || ragdoll_enemy) && weapon_slots[primary_weapon_slot] == -1)) {
         if(attack_distance < GetCloseAttackRange()) {
             attack_path_str = character_getter.GetAttackPath("stationary_close");
-            AchievementEvent("attack_stationary_close");
+            if(report) AchievementEvent("attack_stationary_close");
         } else {
             attack_path_str = character_getter.GetAttackPath("stationary");
-            AchievementEvent("attack_stationary_far");
+            if(report) AchievementEvent("attack_stationary_far");
         }
+        return "stationary";
     } else if(attack_str == "moving") {
-        MovingAttack(attack_path_str, orig_mirrored, attack_distance);
+        MovingAttack(attack_path_str, orig_mirrored, attack_distance, report);
     } else if(attack_str == "low") {
         attack_path_str = character_getter.GetAttackPath("low");
 
@@ -9420,11 +9675,13 @@ void GetAttackPath(string &in attack_str, string &out attack_path_str, bool orig
             attack_path_str = "Data/Attacks/smallswordslashright.xml";
         }
 
-        AchievementEvent("attack_low");
+        if(report) AchievementEvent("attack_low");
+        if(attack_path_str == "Data/Attacks/smallswordslashright.xml") return "moving";
     } else if(attack_str == "air") {
         attack_path_str = character_getter.GetAttackPath("air");
-        AchievementEvent("attack_air");
+        if(report) AchievementEvent("attack_air");
     }
+    return attack_str;
 }
 
 bool LoadAppropriateAttack(bool mirrored, AttackScriptGetter& temp_attack_getter) {
@@ -9465,7 +9722,10 @@ bool LoadAppropriateAttack(bool mirrored, AttackScriptGetter& temp_attack_getter
     } else {
         // Choose what class of strike to use
         ChooseAttack(front, curr_attack);
-        GetAttackPath(curr_attack, attack_path, orig_mirrored, attack_distance, ragdoll_enemy, ducking_enemy);
+        string resolved = GetAttackPath(curr_attack, attack_path, orig_mirrored, attack_distance, ragdoll_enemy, ducking_enemy, true);
+        aio_bound_kind = resolved == "air" ? kHabitKick : (resolved == "low" ? kHabitLow :
+            (resolved == "moving" ? kHabitMoving : kHabitStationary));
+        if(aio_bind_active) curr_attack = resolved;
     }
 
     // Load selected attack
@@ -9586,6 +9846,7 @@ void UpdateAttacking(const Timestep &in ts) {
             if(WantsToFeint() && can_feint) {
                 SwitchToBlockedAnim();
                 feinting = true;
+                if(aio_bind_active && aio_watch !is null) aio_watch.FinishAttack("feint");
             }
         } else {
             if(target_id != -1) {
@@ -9629,8 +9890,13 @@ void UpdateAttacking(const Timestep &in ts) {
     }
 
     if(!attack_animation_set) {
-        bool mirrored = IsAttackMirrored();
-        mirrored = LoadAppropriateAttack(mirrored, attack_getter);
+        // A bound ground attack already loaded its final path (including mirror).
+        // Air and grabs have no ground selection.
+        bool mirrored = aio_attack_mirror;
+        if(!aio_bind_active || !aio_ground_prepared) {
+            mirrored = LoadAppropriateAttack(IsAttackMirrored(), attack_getter);
+        }
+        aio_ground_prepared = false;
 
         if(attack_getter.GetAsLayer() == 1) {
             SetState(_movement_state);
@@ -9672,6 +9938,8 @@ void UpdateAttacking(const Timestep &in ts) {
 
         string anim_path;
 
+        if(aio_bind_active && aio_watch !is null) aio_watch.BeginAttack(attack_getter.IsThrow() == 0 ? curr_attack : "throw");
+
         if(attack_getter.IsThrow() == 0) {
             anim_path = attack_getter.GetUnblockedAnimPath();
             attack_predictability = this_mo.CheckAttackHistory(attack_getter.GetPath());
@@ -9694,6 +9962,7 @@ void UpdateAttacking(const Timestep &in ts) {
                 // Print("Grabbing no target\n");
             }
 
+            if(aio_bind_active && aio_watch !is null) aio_watch.FinishAttack(hit == _hit ? "throw" : "miss");
             if(hit == _miss) {
                 EndAttack();
                 return;
@@ -9708,6 +9977,8 @@ void UpdateAttacking(const Timestep &in ts) {
         }
 
         this_mo.SetAnimation(anim_path, 20.0f, flags);
+        aio_anim_kind = attack_getter.IsThrow() != 0 ? int(kHabitGrab) : aio_bound_kind;
+        ++aio_anim_serial;
         this_mo.rigged_object().anim_client().SetSpeedMult(p_attack_speed_mult);
 
         string material_event = attack_getter.GetMaterialEvent();
@@ -9863,6 +10134,10 @@ void SetState(int _state) {
         }
     }
 
+    if(state == _attack_state && _state != _attack_state) {
+        aio_ground_prepared = false;
+        if(aio_bind_active && aio_watch !is null) aio_watch.InterruptAttack(false);
+    }
     state = _state;
 
     if(state == _movement_state) {
@@ -10477,6 +10752,19 @@ void StartSheathing(int slot) {
 }
 
 int GetThrowTarget() {
+    // Overhaul: an NPC brain names its target; the camera-based pick below is for the player
+    if(!this_mo.controlled && aio_throw_target_id != -1) {
+        if(MovementObjectExists(aio_throw_target_id)) {
+            MovementObject@ aio_target = ReadCharacterID(aio_throw_target_id);
+
+            if(aio_target.GetIntVar("state") != _ragdoll_state && distance_squared(this_mo.position, aio_target.position) > 4.0f) {
+                return aio_throw_target_id;
+            }
+        }
+
+        return -1;
+    }
+
     float max_throw_range = 10.0f;
 
     if(weapon_slots[primary_weapon_slot] != -1 && ReadItemID(weapon_slots[primary_weapon_slot]).GetLabel() == "spear") {
@@ -10838,6 +11126,841 @@ bool ThrowTargeting() {
     return false;  // this_mo.controlled;
 }
 
+// ---- Overhaul camera (Camera tab, ocam_* config keys) ----------------------------
+// Every default is the stock camera's own number: with no ocam_ keys set (or
+// "ocam_enabled" off) the camera behaves exactly as before. Read every 15
+// camera updates, which also runs while the game is paused, so the Overhaul
+// window's sliders show their effect live behind the menu.
+
+bool ocam_on = true;
+float ocam_distance = 2.0f;       // follow distance, m
+float ocam_height = 0.0f;         // added to the pivot height above the hips
+float ocam_shoulder = 0.0f;       // pivot slid sideways, m (negative = left)
+float ocam_pitch_min = -90.0f;    // look-down limit
+float ocam_pitch_max = 50.0f;     // look-up limit
+float ocam_rot_smooth = 0.5f;     // turn inertia per 1/120 s
+float ocam_follow_smooth = 0.8f;  // position inertia per 1/120 s
+float ocam_zoom_smooth = 0.95f;   // ease back out after a wall pushed it in
+float ocam_shake = 1.0f;
+float ocam_look_y = 1.0f;         // vertical look speed relative to horizontal
+float ocam_radius = 0.15f;        // wall clearance
+float ocam_aim_dist = 0.25f;      // distance factor while aiming a throw
+float ocam_speed_pull = 0.0f;
+float ocam_fight_pull = 0.0f;
+float ocam_speed_fov = 0.0f;      // degrees added at full speed
+float ocam_lock = 0.0f;           // turn toward the nearest enemy
+float ocam_swing = 0.0f;          // swing behind while running
+
+int ocam_read_countdown = 0;
+int ocam_focus_id = -1;
+float ocam_fight = 0.0f;          // 0..1, enemies within 7 m
+float ocam_dyn_dist = 1.0f;       // smoothed pull-back factor
+float ocam_dyn_fov = 0.0f;
+float ocam_last_look = -10.0f;
+
+float OcamCfg(const string &in key, float fallback, float lo, float hi) {
+    if(!ocam_on || !ConfigHasKey(key)) {
+        return fallback;
+    }
+
+    return max(lo, min(hi, GetConfigValueFloat(key)));
+}
+
+void OcamRead() {
+    ocam_on = !ConfigHasKey("ocam_enabled") || GetConfigValueBool("ocam_enabled");
+    ocam_distance = OcamCfg("ocam_distance", 2.0f, 0.3f, 20.0f);
+    ocam_height = OcamCfg("ocam_height", 0.0f, -0.4f, 3.0f);
+    ocam_shoulder = OcamCfg("ocam_shoulder", 0.0f, -2.0f, 2.0f);
+    ocam_pitch_min = OcamCfg("ocam_pitch_min", -90.0f, -90.0f, 0.0f);
+    ocam_pitch_max = OcamCfg("ocam_pitch_max", 50.0f, 0.0f, 89.0f);
+    ocam_rot_smooth = OcamCfg("ocam_rot_smooth", 0.5f, 0.0f, 0.98f);
+    ocam_follow_smooth = OcamCfg("ocam_follow_smooth", 0.8f, 0.0f, 0.97f);
+    ocam_zoom_smooth = OcamCfg("ocam_zoom_smooth", 0.95f, 0.5f, 0.995f);
+    ocam_shake = OcamCfg("ocam_shake", 1.0f, 0.0f, 3.0f);
+    ocam_look_y = OcamCfg("ocam_look_y", 1.0f, 0.1f, 3.0f);
+    ocam_radius = OcamCfg("ocam_radius", 0.15f, 0.05f, 0.5f);
+    ocam_aim_dist = OcamCfg("ocam_aim_dist", 0.25f, 0.05f, 1.0f);
+    ocam_speed_pull = OcamCfg("ocam_speed_pull", 0.0f, 0.0f, 2.0f);
+    ocam_fight_pull = OcamCfg("ocam_fight_pull", 0.0f, 0.0f, 2.0f);
+    ocam_speed_fov = OcamCfg("ocam_speed_fov", 0.0f, 0.0f, 40.0f);
+    ocam_lock = OcamCfg("ocam_lock", 0.0f, 0.0f, 1.0f);
+    ocam_swing = OcamCfg("ocam_swing", 0.0f, 0.0f, 1.0f);
+    ofin_grade = !ConfigHasKey("ofin_grade") || GetConfigValueBool("ofin_grade");
+    ocam_dyn = ocam_on && ConfigHasKey("ocam_dynamic") && GetConfigValueBool("ocam_dynamic");
+    ocam_fp = ocam_on && ConfigHasKey("ocam_fp") && GetConfigValueBool("ocam_fp");
+    ocam_fp_fov = OcamCfg("ocam_fp_fov", 95.0f, 50.0f, 130.0f);
+    ocam_fp_bob = OcamCfg("ocam_fp_bob", 0.5f, 0.0f, 1.0f);
+    ocam_dyn_stiff = OcamCfg("ocam_dyn_stiff", 1.0f, 0.3f, 3.0f);
+    ocam_dyn_sway = OcamCfg("ocam_dyn_sway", 1.0f, 0.0f, 3.0f);
+    ocam_dyn_lean = OcamCfg("ocam_dyn_lean", 1.0f, 0.0f, 3.0f);
+    ocam_dyn_land = OcamCfg("ocam_dyn_land", 1.0f, 0.0f, 3.0f);
+    ocam_dyn_bob = OcamCfg("ocam_dyn_bob", 0.5f, 0.0f, 3.0f);
+    ocam_dyn_hand = OcamCfg("ocam_dyn_hand", 0.6f, 0.0f, 3.0f);
+    ocam_dyn_shake = OcamCfg("ocam_dyn_shake", 1.0f, 0.0f, 3.0f);
+    ocam_dyn_lead = OcamCfg("ocam_dyn_lead", 1.0f, 0.0f, 3.0f);
+    ocam_dyn_push = OcamCfg("ocam_dyn_push", 1.0f, 0.0f, 3.0f);
+
+    // Enemies close by: the fight pull-back and the face-the-fight assist
+    int near = 0;
+    float best = 7.0f;
+    ocam_focus_id = -1;
+
+    if(ocam_fight_pull > 0.0f || ocam_lock > 0.0f) {
+        for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
+            MovementObject@ char = ReadCharacter(i);
+
+            if(char.GetID() == this_mo.GetID() || char.static_char || this_mo.OnSameTeam(char) ||
+                    char.GetIntVar("knocked_out") != _awake) {
+                continue;
+            }
+
+            float dist = distance(char.position, this_mo.position);
+
+            if(dist < 7.0f) {
+                ++near;
+            }
+
+            if(dist < best) {
+                best = dist;
+                ocam_focus_id = char.GetID();
+            }
+        }
+    }
+
+    ocam_fight = min(1.0f, float(near) / 3.0f);
+}
+
+void OcamTick(const Timestep &in ts) {
+    if(--ocam_read_countdown <= 0) {
+        ocam_read_countdown = 15;
+        OcamRead();
+    }
+
+    // Pull back and widen with speed (full at 14 m/s) and with enemies around
+    float speed_k = max(0.0f, min(1.0f, (length(this_mo.velocity) - 5.0f) / 9.0f));
+    float want = 1.0f + ocam_speed_pull * 0.6f * speed_k + ocam_fight_pull * 0.5f * ocam_fight;
+    ocam_dyn_dist = mix(want, ocam_dyn_dist, pow(0.985f, ts.frames()));
+    ocam_dyn_fov = mix(ocam_speed_fov * speed_k, ocam_dyn_fov, pow(0.97f, ts.frames()));
+}
+
+// Turn the camera toward the nearest enemy, or behind the run, once the
+// player has left the mouse alone for a moment
+void OcamAssist(const Timestep &in ts) {
+    if(time - ocam_last_look < 0.8f) {
+        return;
+    }
+
+    vec3 want;
+    float rate = 0.0f;
+    float dead_zone = 0.0f;
+
+    if(ocam_lock > 0.0f && ocam_focus_id != -1 && MovementObjectExists(ocam_focus_id)) {
+        want = ReadCharacterID(ocam_focus_id).position - this_mo.position;
+        rate = ocam_lock * 0.015f;
+        dead_zone = 20.0f;  // already in view: leave it
+    } else if(ocam_swing > 0.0f && on_ground) {
+        want = this_mo.velocity;
+        float speed = length(vec3(want.x, 0.0f, want.z));
+        rate = ocam_swing * 0.008f * max(0.0f, min(1.0f, (speed - 3.0f) / 4.0f));
+    }
+
+    want.y = 0.0f;
+
+    if(rate <= 0.0f || length_squared(want) < 0.01f) {
+        return;
+    }
+
+    want = normalize(want);
+    float yaw = atan2(-want.x, -want.z) * 180.0f / 3.14159265f;
+
+    while(yaw < target_rotation - 180.0f) {
+        yaw += 360.0f;
+    }
+
+    while(yaw > target_rotation + 180.0f) {
+        yaw -= 360.0f;
+    }
+
+    float diff = yaw - target_rotation;
+
+    if(abs(diff) < dead_zone || (dead_zone == 0.0f && abs(diff) > 100.0f)) {
+        return;  // swing: never spin round when running at the camera
+    }
+
+    target_rotation += diff * (1.0f - pow(1.0f - rate, ts.frames()));
+}
+
+// ---- first person (Camera tab: ocam_fp* keys; hotkey in overhaul_finisher.as) -----
+// The stock script has a dormant first-person block (kFirstPerson, head and
+// ears deflated, camera at the head). It now runs on a toggle: the eye sits
+// ahead of the face along the view, smoothed by "Head motion"; body parts
+// near it are deflated (OcamFirstPersonBody); while ragdolled or knocked out
+// the camera goes back to third person, and during a finisher shot the body
+// comes back whole (the shot looks at you).
+
+bool ocam_fp = false;
+float ocam_fp_fov = 95.0f;
+float ocam_fp_bob = 0.5f;        // 0 = steady eye, 1 = every head motion
+bool ocam_fp_active = false;     // first person this update
+vec3 ocam_fp_eye;
+
+bool OcamFirstPerson(bool shared_cam) {
+    return ocam_fp && this_mo.controlled && !online_remote && !shared_cam && state != _ragdoll_state && knocked_out == _awake && !dialogue_control;
+}
+
+// The near plane is a fixed 0.1 m, so any of your own body closer to the eye
+// is sliced open. Head, neck and ears are always deflated; chest, collar and
+// arm bones only while they are within reach of the eye (with a margin, so
+// they don't flicker). Whenever that set changes the stock inflation comes
+// back first (ApplyBoneInflation), then the set is deflated again.
+const array<string> kOcamFpChains = {"head", "leftear", "rightear", "torso", "leftarm", "rightarm"};
+int ocam_fp_hidden = 0;          // bit chain * 4 + element
+
+void OcamFirstPersonBody(bool active, const vec3 &in eye) {
+    int hidden = 0;
+
+    if(active) {
+        Skeleton@ skeleton = this_mo.rigged_object().skeleton();
+        float scale = this_mo.rigged_object().GetCharScale();
+
+        for(int c = 0; c < int(kOcamFpChains.length()); ++c) {
+            if(!skeleton.IKBoneExists(kOcamFpChains[c])) {
+                continue;
+            }
+
+            for(int e = 0, len = min(4, skeleton.IKBoneLength(kOcamFpChains[c])); e < len; ++e) {
+                int bit = 1 << (c * 4 + e);
+                bool hide = c < 3;
+
+                if(!hide) {
+                    float reach = (c == 3 ? 0.18f : 0.16f) * scale;
+
+                    if((ocam_fp_hidden & bit) != 0) {
+                        reach *= 1.2f;
+                    }
+
+                    hide = distance(this_mo.rigged_object().GetIKChainPos(kOcamFpChains[c], e), eye) < reach;
+                }
+
+                if(hide) {
+                    hidden |= bit;
+                }
+            }
+        }
+    }
+
+    if(hidden == ocam_fp_hidden) {
+        return;
+    }
+
+    ocam_fp_hidden = hidden;
+    ApplyBoneInflation();
+
+    for(int c = 0; c < int(kOcamFpChains.length()); ++c) {
+        for(int e = 0; e < 4; ++e) {
+            if((hidden & (1 << (c * 4 + e))) != 0) {
+                SetIKChainElementInflate(kOcamFpChains[c], e, 0.0f);
+            }
+        }
+    }
+}
+
+// Your weapons too: an item whose blade lines pass within reach of the eye is
+// hidden. For items Object.SetEnabled only gates drawing (scenegraph draw
+// passes; updates, holding, physics and hits ignore it), so it keeps moving
+// with the hand and shows again once clear, when it leaves your hands, or
+// when first person ends. Items someone else disabled are left alone.
+array<int> ocam_fp_hidden_items;
+
+float OcamSegmentDistance(const vec3 &in p, const vec3 &in a, const vec3 &in b) {
+    vec3 ab = b - a;
+    float t = max(0.0f, min(1.0f, dot(p - a, ab) / max(0.000001f, dot(ab, ab))));
+    return distance(p, a + ab * t);
+}
+
+float OcamItemDistance(int id, const vec3 &in eye) {
+    ItemObject@ item = ReadItemID(id);
+    mat4 transform = item.GetPhysicsTransform();
+    float best = distance(item.GetPhysicsPosition(), eye);
+
+    for(int j = 0, len = item.GetNumLines(); j < len; ++j) {
+        best = min(best, OcamSegmentDistance(eye, transform * item.GetLineStart(j), transform * item.GetLineEnd(j)));
+    }
+
+    return best;
+}
+
+void OcamFirstPersonItems(bool active, const vec3 &in eye) {
+    array<int> hide;
+
+    if(active) {
+        float scale = this_mo.rigged_object().GetCharScale();
+
+        for(uint i = 0; i < weapon_slots.length(); ++i) {
+            int id = weapon_slots[i];
+
+            if(id == -1 || !ObjectExists(id) || hide.find(id) >= 0) {
+                continue;
+            }
+
+            bool ours = ocam_fp_hidden_items.find(id) >= 0;
+
+            if(!ours && !ReadObjectFromID(id).GetEnabled()) {
+                continue;
+            }
+
+            float reach = (ours ? 0.3f : 0.25f) * scale;
+
+            if(OcamItemDistance(id, eye) < reach) {
+                hide.insertLast(id);
+            }
+        }
+    }
+
+    for(int i = int(ocam_fp_hidden_items.length()) - 1; i >= 0; --i) {
+        int id = ocam_fp_hidden_items[i];
+
+        if(hide.find(id) < 0) {
+            if(ObjectExists(id)) {
+                ReadObjectFromID(id).SetEnabled(true);
+            }
+
+            ocam_fp_hidden_items.removeAt(i);
+        }
+    }
+
+    for(uint i = 0; i < hide.length(); ++i) {
+        if(ocam_fp_hidden_items.find(hide[i]) < 0) {
+            ReadObjectFromID(hide[i]).SetEnabled(false);
+            ocam_fp_hidden_items.insertLast(hide[i]);
+        }
+    }
+}
+
+vec3 OcamEyePos(const Timestep &in ts, bool fresh) {
+    // Ahead of the face along the view, so looking down clears the chest
+    vec3 eye = this_mo.rigged_object().GetAvgIKChainPos("head") + camera.GetFacing() * 0.1f + vec3(0.0f, 0.03f, 0.0f);
+
+    // Keep the eye out of walls the head is pressed against
+    vec3 chest = this_mo.position + vec3(0.0f, 0.4f, 0.0f) * this_mo.rigged_object().GetCharScale();
+    col.GetSweptSphereCollision(chest, eye, 0.18f);  // walls stay past the 0.1 m near plane
+
+    if(sphere_col.NumContacts() != 0) {
+        eye = sphere_col.position;
+    }
+
+    float follow = mix(0.2f, 1.0f, ocam_fp_bob);
+    ocam_fp_eye = fresh ? eye : mix(ocam_fp_eye, eye, 1.0f - pow(1.0f - follow, ts.frames()));
+    return ocam_fp_eye;
+}
+
+// ---- trainer: skin colours (queried by the hook through Execute) ---------------
+// Palette slot kinds for the Trainer tab: 0 none, 1 fur, 2 cloth, 3 other
+array<int> otr_channel_kinds = {0, 0, 0, 0};
+
+void OtrQueryChannels() {
+    for(int i = 0; i < 4; ++i) {
+        string channel = character_getter.GetChannel(i);
+        otr_channel_kinds[i] = channel == "fur" ? 1 : (channel == "cloth" ? 2 : (channel == "" ? 0 : 3));
+    }
+}
+
+// ---- dynamic camera (Camera tab "Dynamic camera": ocam_dyn* keys) ---------------
+// A heavy, operated camera rather than an arcade one: slow critically damped
+// springs (it eases and settles, never bounces), lead room (moving across
+// the screen, the frame drifts to leave space ahead of you), a soft bank in
+// turns, a gentle landing dip and nod, a barely-there stride, a slow
+// breathing drift, and low-frequency, mostly rotational shake from hits and
+// hard landings that decays slowly. Standing still a while, the lens slowly
+// pushes in. Only what is shown changes; the gameplay camera state is
+// untouched. Roll: a positive SetZRotation tilts the view's up to the left
+// (camera.cpp calcUp), so banking right is negative.
+
+bool ocam_dyn = false;
+float ocam_dyn_stiff = 1.0f;
+float ocam_dyn_sway = 1.0f;
+float ocam_dyn_lean = 1.0f;
+float ocam_dyn_land = 1.0f;
+float ocam_dyn_bob = 0.5f;
+float ocam_dyn_hand = 0.6f;
+float ocam_dyn_shake = 1.0f;
+float ocam_dyn_lead = 1.0f;
+float ocam_dyn_push = 1.0f;
+
+vec3 ocam_dyn_x;                 // rig displacement, m
+vec3 ocam_dyn_v;
+vec3 ocam_dyn_prev_vel;
+bool ocam_dyn_was_ground = true;
+float ocam_dyn_prev_vy = 0.0f;
+float ocam_dyn_prev_shake = 0.0f;
+float ocam_dyn_prev_yaw = 0.0f;
+float ocam_dyn_last_time = -1.0f;
+float ocam_dyn_trauma = 0.0f;
+float ocam_dyn_t = 0.0f;         // noise clock, game time
+float ocam_dyn_phase = 0.0f;     // stride
+float ocam_dyn_bob_k = 0.0f;
+float ocam_dyn_bank = 0.0f;      // degrees, and the springs' velocities
+float ocam_dyn_bank_v = 0.0f;
+float ocam_dyn_nod = 0.0f;
+float ocam_dyn_nod_v = 0.0f;
+float ocam_dyn_turn = 0.0f;
+float ocam_dyn_turn_v = 0.0f;
+float ocam_dyn_idle = 0.0f;      // seconds standing still
+float ocam_dyn_push_fov = 0.0f;
+
+// What is shown
+vec3 ocam_dyn_offset;
+float ocam_dyn_yaw = 0.0f;
+float ocam_dyn_pitch = 0.0f;
+float ocam_dyn_roll = 0.0f;
+float ocam_dyn_kick_fov = 0.0f;
+
+// Smooth noise in -1..1, most of it in the lowest of three frequencies
+float OcamNoise(float t, float seed) {
+    return sin(t + seed) * 0.6f + sin(t * 2.31f + seed * 1.7f) * 0.3f + sin(t * 4.79f + seed * 2.9f) * 0.1f;
+}
+
+// Critically damped spring step toward target (no overshoot)
+void OcamSpring(float &inout x, float &inout v, float target, float omega, float dt) {
+    v += (-(x - target) * omega * omega - v * 2.0f * omega) * dt;
+    x += v * dt;
+}
+
+// A blow: a weighty nod and a swing of the view, a little give in the rig
+void OcamPunch(const vec3 &in dir, float amount) {
+    if(!ocam_dyn) {
+        return;
+    }
+
+    vec3 flat = camera.GetFlatFacing();
+    vec3 right(-flat.z, 0.0f, flat.x);
+    float k = amount * ocam_dyn_shake;
+    ocam_dyn_v += dir * (0.35f * k);
+    ocam_dyn_nod_v -= 9.0f * k;
+    ocam_dyn_turn_v -= dot(dir, right) * 14.0f * k;
+    ocam_dyn_trauma = min(1.0f, ocam_dyn_trauma + 0.1f * k);
+}
+
+void OcamDynamicReset() {
+    ocam_dyn_x = vec3(0.0f);
+    ocam_dyn_v = vec3(0.0f);
+    ocam_dyn_offset = vec3(0.0f);
+    ocam_dyn_trauma = 0.0f;
+    ocam_dyn_bank = 0.0f;
+    ocam_dyn_bank_v = 0.0f;
+    ocam_dyn_nod = 0.0f;
+    ocam_dyn_nod_v = 0.0f;
+    ocam_dyn_turn = 0.0f;
+    ocam_dyn_turn_v = 0.0f;
+    ocam_dyn_idle = 0.0f;
+    ocam_dyn_push_fov = 0.0f;
+    ocam_dyn_yaw = 0.0f;
+    ocam_dyn_pitch = 0.0f;
+    ocam_dyn_roll = 0.0f;
+    ocam_dyn_kick_fov = 0.0f;
+}
+
+void OcamDynamicTick(const Timestep &in ts) {
+    vec3 vel = this_mo.velocity;
+
+    if(!ocam_dyn) {
+        OcamDynamicReset();
+        ocam_dyn_prev_vel = vel;
+        ocam_dyn_prev_shake = camera_shake;
+        ocam_dyn_prev_yaw = cam_rotation;
+        return;
+    }
+
+    if(time == ocam_dyn_last_time) {
+        return;  // paused: hold still
+    }
+
+    ocam_dyn_last_time = time;
+    float dt = time_step;
+    float span = dt * ts.frames();
+    bool ragdoll = state == _ragdoll_state;
+    vec3 up(0.0f, 1.0f, 0.0f);
+    vec3 flat = camera.GetFlatFacing();
+    vec3 right(-flat.z, 0.0f, flat.x);
+    float speed = length(vec3(vel.x, 0.0f, vel.z));
+
+    // Trauma from the stock camera_shake bumps (your hits and the ones you take)
+    float bump = camera_shake - ocam_dyn_prev_shake;
+
+    if(bump > 0.0f) {
+        ocam_dyn_trauma = min(1.0f, ocam_dyn_trauma + bump * 0.25f * ocam_dyn_shake);
+    }
+
+    ocam_dyn_prev_shake = camera_shake;
+
+    // Landing: the rig sinks and the view nods, both settling back slowly
+    if(on_ground && !ocam_dyn_was_ground && !ragdoll) {
+        float impact = min(14.0f, max(0.0f, -ocam_dyn_prev_vy));
+
+        if(impact > 2.5f) {
+            ocam_dyn_v.y -= impact * 0.12f * ocam_dyn_land;
+            ocam_dyn_nod_v -= impact * 1.6f * ocam_dyn_land;
+
+            if(impact > 8.0f) {
+                ocam_dyn_trauma = min(1.0f, ocam_dyn_trauma + (impact - 8.0f) * 0.04f * ocam_dyn_shake);
+            }
+        }
+    }
+
+    ocam_dyn_was_ground = on_ground;
+    ocam_dyn_prev_vy = vel.y;
+
+    // The rig: lead room across the screen, a little give to acceleration
+    vec3 accel = ragdoll ? vec3(0.0f) : (vel - ocam_dyn_prev_vel) / max(0.0001f, span);
+    ocam_dyn_prev_vel = vel;
+    accel.y *= 0.3f;
+
+    if(length(accel) > 40.0f) {
+        accel = normalize(accel) * 40.0f;
+    }
+
+    float across = ragdoll ? 0.0f : dot(vel, right);
+    vec3 lead = right * max(-0.6f, min(0.6f, across * 0.07f * ocam_dyn_lead));
+    float omega = 3.5f * ocam_dyn_stiff;
+
+    // Bank: soft, into turns and mouse swings
+    float yaw_rate = (OcamWrapNear(cam_rotation, ocam_dyn_prev_yaw) - ocam_dyn_prev_yaw) / max(0.0001f, span);
+    ocam_dyn_prev_yaw = cam_rotation;
+    float bank_target = max(-3.5f, min(3.5f, (yaw_rate * 0.006f - dot(accel, right) * 0.05f) * ocam_dyn_lean));
+
+    for(int i = 0; i < ts.frames(); ++i) {
+        vec3 target = lead - accel * (0.15f * ocam_dyn_sway / (omega * omega));
+        ocam_dyn_v += ((target - ocam_dyn_x) * (omega * omega) - ocam_dyn_v * (2.0f * omega)) * dt;
+        ocam_dyn_x += ocam_dyn_v * dt;
+
+        if(length(ocam_dyn_x) > 0.7f) {
+            ocam_dyn_x = normalize(ocam_dyn_x) * 0.7f;
+        }
+
+        OcamSpring(ocam_dyn_bank, ocam_dyn_bank_v, bank_target, 3.0f, dt);
+        OcamSpring(ocam_dyn_nod, ocam_dyn_nod_v, 0.0f, 5.0f, dt);
+        OcamSpring(ocam_dyn_turn, ocam_dyn_turn_v, 0.0f, 6.0f, dt);
+    }
+
+    // Stride: a faint, rounded float, not a head bob
+    float bob_target = (on_ground && !ragdoll && speed > 0.6f) ? min(1.0f, speed / 8.0f) : 0.0f;
+    ocam_dyn_bob_k = mix(bob_target, ocam_dyn_bob_k, pow(0.97f, ts.frames()));
+    ocam_dyn_phase += speed * span * 3.14159265f / 0.95f;
+
+    if(ocam_dyn_phase > 62.831853f) {
+        ocam_dyn_phase -= 62.831853f;
+    }
+
+    vec3 bob = up * (cos(ocam_dyn_phase * 2.0f) * 0.012f * ocam_dyn_bob * ocam_dyn_bob_k);
+
+    // Standing still a while: the lens slowly pushes in
+    bool idle = on_ground && !ragdoll && speed < 0.4f && knocked_out == _awake;
+    ocam_dyn_idle = idle ? ocam_dyn_idle + span : 0.0f;
+    float push_target = ocam_dyn_idle > 2.5f ? -4.0f * ocam_dyn_push : 0.0f;
+    ocam_dyn_push_fov = MoveTowards(ocam_dyn_push_fov, push_target, span * (push_target < ocam_dyn_push_fov ? 0.8f : 6.0f));
+
+    // Shake (squared trauma: small knocks stay small) and the breathing drift
+    ocam_dyn_t += span;
+
+    if(ocam_dyn_t > 600.0f) {
+        ocam_dyn_t -= 600.0f;
+    }
+
+    ocam_dyn_trauma = max(0.0f, ocam_dyn_trauma - span * 0.55f);
+    float s = ocam_dyn_trauma * ocam_dyn_trauma;
+    float tf = ocam_dyn_t * 9.0f;
+    float th = ocam_dyn_t * 0.35f;
+    ocam_dyn_yaw = ocam_dyn_turn + s * 2.2f * OcamNoise(tf, 1.3f) + ocam_dyn_hand * 0.45f * OcamNoise(th, 7.1f);
+    ocam_dyn_pitch = ocam_dyn_nod + s * 2.0f * OcamNoise(tf * 0.9f, 4.7f) + ocam_dyn_hand * 0.3f * OcamNoise(th * 0.8f, 2.2f);
+    ocam_dyn_roll = ocam_dyn_bank + s * 2.8f * OcamNoise(tf * 0.7f, 9.4f) + ocam_dyn_hand * 0.35f * OcamNoise(th * 0.6f, 5.5f);
+    vec3 shake = vec3(OcamNoise(tf, 3.3f), OcamNoise(tf, 5.9f), OcamNoise(tf, 8.1f)) * (s * 0.02f);
+    vec3 hand = vec3(OcamNoise(th, 6.6f), OcamNoise(th, 1.9f), OcamNoise(th, 4.4f)) * (ocam_dyn_hand * 0.006f);
+    ocam_dyn_offset = ocam_dyn_x + bob + shake + hand;
+    ocam_dyn_kick_fov = ocam_dyn_push_fov + s * 2.0f;
+}
+
+// The shown pivot: the gameplay pivot plus the rig offset, stopped by walls
+vec3 OcamDynamicPivot(const vec3 &in pivot) {
+    if(!ocam_dyn || ocam_fp_active || length_squared(ocam_dyn_offset) < 0.000001f) {
+        return pivot;
+    }
+
+    col.GetSweptSphereCollision(pivot, pivot + ocam_dyn_offset, 0.12f);
+    return sphere_col.NumContacts() != 0 ? sphere_col.position : pivot + ocam_dyn_offset;
+}
+
+// ---- finisher camera (Camera tab: ofin_* keys; started by the level hook) ---------
+// A short cinematic sequence when you finish an enemy, or when you go down.
+// The hook (overhaul_finisher.as) decides, picks the sequence and runs the
+// speed ramp (hit-stop, deep slow motion, ease out), then calls
+// OcamFinisherStart through Execute. Each shot hard-cuts in (the camera is
+// set twice in one update, so the engine has nothing to interpolate from),
+// moves on an eased path timed on ui_time (real seconds) and blends back
+// out over the gameplay camera like the stock level cameras.
+// PreDrawCameraNoCull adds the grade: focus on the victim, vignette, tint
+// and the impact flash. Mouse, attack or jump skips.
+
+// Shots: 1 swing round the pair, 2 low dolly behind you, 3 long lens ahead of
+// the flight, 5 face to face at the impact, 6 crane up over your fall
+const array<array<int>> kOfinSequences = {{1}, {2}, {3}, {5, 1}, {5, 3}, {2, 3}, {6}};
+const array<array<float>> kOfinSplits = {{1.0f}, {1.0f}, {1.0f}, {0.32f, 1.0f}, {0.32f, 1.0f}, {0.45f, 1.0f}, {1.0f}};
+
+int ofin_victim = -1;
+int ofin_attacker = -1;
+int ofin_seq = 0;
+int ofin_part = -1;
+int ofin_shot = 1;
+float ofin_part_from = 0.0f;
+float ofin_part_to = 1.0f;
+float ofin_start = 0.0f;
+float ofin_length = 2.2f;
+float ofin_side = 1.0f;
+bool ofin_cut = false;
+bool ofin_death = false;
+bool ofin_grade = true;
+vec3 ofin_line;              // attacker to victim, flat, fixed for the sequence
+vec3 ofin_flight;            // the victim's flight, flat, at the shot's start
+vec3 ofin_v0;                // bodies at the shot's start
+vec3 ofin_a0;
+vec3 ofin_eye;
+vec3 ofin_look;
+float ofin_yaw = 0.0f;
+float ofin_pitch = 0.0f;
+float ofin_roll = 0.0f;
+float ofin_fov = 60.0f;
+float ofin_weight = 0.0f;
+float ofin_last_ui = 0.0f;
+
+void OcamFinisherStart(int victim, int attacker, int seq, float length) {
+    ofin_victim = victim;
+    ofin_attacker = attacker;
+    ofin_seq = max(0, min(int(kOfinSequences.length()) - 1, seq));
+    ofin_length = length;
+    ofin_start = ui_time;
+    ofin_part = -1;
+    ofin_death = kOfinSequences[ofin_seq][0] == 6;
+}
+
+vec3 OcamBody(int id) {
+    return ReadCharacterID(id).rigged_object().GetAvgIKChainPos("torso");
+}
+
+vec3 OcamTurn(const vec3 &in v, float angle) {
+    mat4 m;
+    m.SetRotationY(angle);
+    return m * v;
+}
+
+float OcamWrapNear(float angle, float ref) {
+    while(angle < ref - 180.0f) {
+        angle += 360.0f;
+    }
+
+    while(angle > ref + 180.0f) {
+        angle -= 360.0f;
+    }
+
+    return angle;
+}
+
+vec3 OcamFlat(const vec3 &in v, const vec3 &in fallback) {
+    vec3 f(v.x, 0.0f, v.z);
+    return length_squared(f) > 0.01f ? normalize(f) : fallback;
+}
+
+// Keep the camera in front of walls between it and what it looks at
+vec3 OcamClear(const vec3 &in look, const vec3 &in eye) {
+    vec3 from = look + vec3(0.0f, 0.4f, 0.0f);  // a body on the floor would start the sweep in contact
+    col.GetSweptSphereCollision(from, eye, 0.2f);
+    return sphere_col.NumContacts() != 0 ? sphere_col.position : eye;
+}
+
+// The current shot at t (0..1): where the camera is, what it looks at, lens, roll
+void OcamFinisherFrame(const vec3 &in v, const vec3 &in a, float t, vec3 &out eye, vec3 &out look, float &out fov, float &out roll) {
+    vec3 up(0.0f, 1.0f, 0.0f);
+    vec3 side = cross(ofin_line, up) * ofin_side;
+    float e = t * t * (3.0f - 2.0f * t);
+
+    if(ofin_shot == 1) {
+        // Swing round the pair, pushing in and rising
+        vec3 mid = mix(mix(ofin_a0, ofin_v0, 0.6f), mix(a, v, 0.6f), 0.5f);
+        eye = mid + OcamTurn(side, mix(-0.95f, 0.85f, e) * ofin_side) * mix(3.1f, 2.4f, e) + up * mix(0.35f, 1.0f, e);
+        look = mix(a, v, 0.65f) + up * 0.1f;
+        fov = mix(46.0f, 58.0f, e);
+        roll = mix(8.0f, 0.0f, e) * ofin_side;
+    } else if(ofin_shot == 2) {
+        // Low behind you, dollying in, looking up past you at the victim
+        eye = ofin_a0 - ofin_line * mix(2.6f, 1.3f, e) + side * 0.75f + up * mix(-0.5f, -0.3f, e);
+        look = v + up * 0.35f;
+        fov = mix(40.0f, 50.0f, e);
+        roll = mix(-5.0f, -2.0f, e) * ofin_side;
+    } else if(ofin_shot == 3) {
+        // Long lens ahead of the flight: the body comes at the camera
+        eye = ofin_v0 + ofin_flight * 5.0f + side * 3.2f + up * 0.9f + (v - ofin_v0) * 0.3f;
+        look = v;
+        fov = mix(34.0f, 42.0f, e);
+        roll = 0.0f;
+    } else if(ofin_shot == 5) {
+        // Face to face at the impact, a hard Dutch angle
+        eye = ofin_v0 + side * mix(1.35f, 1.05f, e) - ofin_line * 0.35f + up * 0.2f;
+        look = v + up * 0.25f;
+        fov = mix(72.0f, 64.0f, e);
+        roll = 13.0f * ofin_side;
+    } else {
+        // You went down: crane up and away, circling
+        eye = v + OcamTurn(side, e * 1.5f * ofin_side) * mix(1.3f, 4.0f, e) + up * mix(0.5f, 4.5f, e);
+        look = v + up * 0.1f;
+        fov = mix(58.0f, 72.0f, e);
+        roll = mix(9.0f, 0.0f, e) * ofin_side;
+    }
+}
+
+// A new shot: bodies and flight as they are now, the side with more room
+void OcamFinisherBeginShot(const vec3 &in v, const vec3 &in a) {
+    ofin_v0 = v;
+    ofin_a0 = a;
+    ofin_flight = OcamFlat(ReadCharacterID(ofin_victim).velocity, ofin_line);
+    float best = -1.0f;
+    float best_side = 1.0f;
+
+    for(int i = 0; i < 2; ++i) {
+        ofin_side = i == 0 ? 1.0f : -1.0f;
+        vec3 eye;
+        vec3 look;
+        float fov;
+        float roll;
+        OcamFinisherFrame(v, a, 0.5f, eye, look, fov, roll);
+        float room = distance(OcamClear(look, eye), look) / max(0.1f, distance(eye, look));
+        vec3 seen = col.GetRayCollision(eye, v);
+        room += distance(seen, v) < 0.5f ? 0.5f : 0.0f;  // the victim in plain sight
+        room += RangedRandomFloat(0.0f, 0.15f);
+
+        if(room > best) {
+            best = room;
+            best_side = ofin_side;
+        }
+    }
+
+    ofin_side = best_side;
+    ofin_cut = true;
+}
+
+// How much of the shot to show this update (0 = the gameplay camera)
+float OcamFinisherUpdate() {
+    float dt = max(0.0f, min(0.1f, ui_time - ofin_last_ui));
+    ofin_last_ui = ui_time;
+    bool on = ofin_victim != -1;
+
+    if(on) {
+        float age = ui_time - ofin_start;
+        bool skip = age > 0.35f && (abs(GetLookXAxis(this_mo.controller_id)) > 1.5f || abs(GetLookYAxis(this_mo.controller_id)) > 1.5f ||
+            GetInputPressed(this_mo.controller_id, "attack") || GetInputPressed(this_mo.controller_id, "jump"));
+
+        if(age > ofin_length || skip || !MovementObjectExists(ofin_victim)) {
+            ofin_victim = -1;
+            on = false;
+        }
+    }
+
+    if(on) {
+        float f = (ui_time - ofin_start) / max(0.1f, ofin_length);
+        int part = 0;
+
+        while(part < int(kOfinSequences[ofin_seq].length()) - 1 && f >= kOfinSplits[ofin_seq][part]) {
+            ++part;
+        }
+
+        vec3 v = OcamBody(ofin_victim);
+        bool has_attacker = ofin_attacker != -1 && ofin_attacker != ofin_victim && MovementObjectExists(ofin_attacker);
+
+        if(ofin_part == -1) {
+            vec3 a_start = has_attacker ? OcamBody(ofin_attacker) : v - camera.GetFlatFacing();
+            ofin_line = OcamFlat(v - a_start, camera.GetFlatFacing());
+        }
+
+        vec3 a = has_attacker ? OcamBody(ofin_attacker) : v - ofin_line * 1.5f;
+
+        if(part != ofin_part) {
+            ofin_part = part;
+            ofin_shot = kOfinSequences[ofin_seq][part];
+            ofin_part_from = part == 0 ? 0.0f : kOfinSplits[ofin_seq][part - 1];
+            ofin_part_to = kOfinSplits[ofin_seq][part];
+            OcamFinisherBeginShot(v, a);
+        }
+
+        float t = max(0.0f, min(1.0f, (f - ofin_part_from) / max(0.01f, ofin_part_to - ofin_part_from)));
+        vec3 eye;
+        vec3 look;
+        float fov;
+        float roll;
+        OcamFinisherFrame(v, a, t, eye, look, fov, roll);
+        eye = OcamClear(look, eye);
+
+        if(ofin_cut) {
+            ofin_eye = eye;
+            ofin_look = look;
+        } else {
+            ofin_eye = mix(ofin_eye, eye, 1.0f - pow(0.0001f, dt));
+            ofin_look = mix(ofin_look, look, 1.0f - pow(0.001f, dt));
+        }
+
+        vec3 d = ofin_look - ofin_eye;
+
+        if(length_squared(d) > 0.0001f) {
+            d = normalize(d);
+            ofin_yaw = atan2(-d.x, -d.z) * 57.29578f;
+            ofin_pitch = asin(max(-1.0f, min(1.0f, d.y))) * 57.29578f;
+        }
+
+        ofin_fov = fov;
+        ofin_roll = roll;
+        ofin_weight = 1.0f;  // cut straight in
+    } else {
+        ofin_weight = max(0.0f, ofin_weight - dt / 0.45f);
+        ofin_cut = false;
+
+        if(ofin_weight <= 0.0f) {
+            ofin_part = -1;
+        }
+    }
+
+    float w = ofin_weight;
+    return w * w * (3.0f - 2.0f * w);
+}
+
+// Grade while a shot shows: warm (yours) or cold (your fall), a heavier
+// vignette, and a white flash on the cut in
+void OcamFinisherTint(vec3 &inout tint, vec3 &inout vignette) {
+    float w = ofin_weight;
+
+    if(w <= 0.0f || !ofin_grade) {
+        return;
+    }
+
+    vec3 grade = ofin_death ? vec3(0.78f, 0.84f, 0.98f) : vec3(1.07f, 1.0f, 0.9f);
+    tint.x *= mix(1.0f, grade.x, w);
+    tint.y *= mix(1.0f, grade.y, w);
+    tint.z *= mix(1.0f, grade.z, w);
+    vignette *= mix(1.0f, ofin_death ? 0.35f : 0.5f, w);
+    float age = ui_time - ofin_start;
+
+    if(ofin_victim != -1 && !ofin_death && age < 0.14f) {
+        tint *= 1.0f + 0.9f * (1.0f - age / 0.14f);
+    }
+}
+
+// Focus on what the shot looks at; near and far blur
+void OcamFinisherFocus() {
+    float w = ofin_weight;
+
+    if(w <= 0.0f || !ofin_grade) {
+        return;
+    }
+
+    float f = distance(ofin_eye, ofin_look);
+    camera.SetDOF(0.6f * w, max(0.1f, f - 1.6f), 1.0f, 0.9f * w, f + 1.8f, 3.0f);
+}
+
 vec3 level_cam_rotation;
 vec3 level_cam_pos;
 float level_cam_fov;
@@ -10866,6 +11989,9 @@ void ApplyCameraControls(const Timestep &in ts) {
         return;
     }
 
+    OcamTick(ts);
+    OcamDynamicTick(ts);
+
     // Get array of players
     array<int> player_ids = LocalPlayerCharacterIDs();  // (online: ours only)
     int num_players = player_ids.size();
@@ -10873,9 +11999,9 @@ void ApplyCameraControls(const Timestep &in ts) {
     bool level_allows_shared_cam = !level.GetScriptParams().HasParam("Shared Camera") || level.GetScriptParams().GetInt("Shared Camera") == 1;
     bool shared_cam = !GetSplitscreen() && num_players == 2 && level_allows_shared_cam;
 
-    const float kCameraRotationInertia = 0.5f;
-    const float kCamFollowDistance = 2.0f * this_mo.rigged_object().GetCharScale();
-    const float kCamCollisionRadius = 0.15f;
+    const float kCameraRotationInertia = ocam_rot_smooth;
+    const float kCamFollowDistance = ocam_distance * ocam_dyn_dist * this_mo.rigged_object().GetCharScale();
+    const float kCamCollisionRadius = ocam_radius;
 
     // Get camera position
     vec3 cam_pos;
@@ -10897,15 +12023,23 @@ void ApplyCameraControls(const Timestep &in ts) {
             vec3 cam_offset;
 
             if(on_ground) {
-                cam_offset = vec3(0.0f, mix(0.6f, 0.4f, duck_amount), 0.0f);
+                cam_offset = vec3(0.0f, mix(0.6f, 0.4f, duck_amount) + ocam_height, 0.0f);
             } else {
-                cam_offset = vec3(0.0f, 0.6f, 0.0f);
+                cam_offset = vec3(0.0f, 0.6f + ocam_height, 0.0f);
             }
 
             col.GetSweptSphereCollision(cam_pos, cam_pos + cam_offset * this_mo.rigged_object().GetCharScale(), kCamCollisionRadius);
             cam_pos = sphere_col.position;
         } else {
             cam_pos += vec3(0.0f, 0.3f, 0.0f);
+        }
+
+        if(ocam_shoulder != 0.0f) {
+            // Over the shoulder: slide the pivot sideways, stopping at walls
+            vec3 side_facing = camera.GetFlatFacing();
+            vec3 side(-side_facing.z, 0.0f, side_facing.x);
+            col.GetSweptSphereCollision(cam_pos, cam_pos + side * ocam_shoulder * this_mo.rigged_object().GetCharScale(), kCamCollisionRadius);
+            cam_pos = sphere_col.position;
         }
     } else if(shared_cam) {
         // Set camera focus to midpoint of bounding box of character positions
@@ -10927,13 +12061,14 @@ void ApplyCameraControls(const Timestep &in ts) {
 
     if(GetLookXAxis(this_mo.controller_id) != 0.0 || GetLookYAxis(this_mo.controller_id) != 0.0) {
         look_time += ts.step();
+        ocam_last_look = time;
     }
 
     if(!camera.GetAutoCamera()) {
         if(!level.HasFocus() && cam_input) {
             // Handle direct camera rotation control
             target_rotation -= GetLookXAxis(this_mo.controller_id);
-            target_rotation2 -= GetLookYAxis(this_mo.controller_id);
+            target_rotation2 -= GetLookYAxis(this_mo.controller_id) * ocam_look_y;
         }
     } else {  // Handle assisted camera AI
         // Interpolate camera facing
@@ -11032,7 +12167,7 @@ void ApplyCameraControls(const Timestep &in ts) {
         // Apply manual camera rotation input
         if(!level.HasFocus() && cam_input) {
             target_rotation -= GetLookXAxis(this_mo.controller_id);
-            target_rotation2 -= GetLookYAxis(this_mo.controller_id);
+            target_rotation2 -= GetLookYAxis(this_mo.controller_id) * ocam_look_y;
         }
 
         // Reduce auto_cam_override over time, or add to it if received manual camera input
@@ -11045,8 +12180,13 @@ void ApplyCameraControls(const Timestep &in ts) {
         auto_cam_override = min(2.5f, auto_cam_override);
     }
 
+    if(!shared_cam && !camera.GetAutoCamera()) {
+        OcamAssist(ts);
+    }
+
     // Clamp vertical rotation to reasonable levels
-    target_rotation2 = max(-90.0f, min(50.0f, target_rotation2));
+    target_rotation2 = ocam_fp_active ? max(-85.0f, min(85.0f, target_rotation2)) :
+        max(ocam_pitch_min, min(ocam_pitch_max, target_rotation2));
 
     if(on_fire && zone_killed == 1) {  // hack to prevent camera from going under lava
         target_rotation2 = min(0.0, target_rotation2);
@@ -11142,7 +12282,7 @@ void ApplyCameraControls(const Timestep &in ts) {
     }
 
     // Apply camera position inertia
-    cam_pos = mix(cam_pos, old_cam_pos, pow(0.8f, ts.frames()));
+    cam_pos = mix(cam_pos, old_cam_pos, pow(ocam_follow_smooth, ts.frames()));
 
     camera.SetVelocity(this_mo.velocity);
 
@@ -11165,7 +12305,7 @@ void ApplyCameraControls(const Timestep &in ts) {
     }
 
     if(ThrowTargeting()) {
-        target_cam_distance *= 0.25f;
+        target_cam_distance *= ocam_aim_dist;
         vec3 flat_facing = camera.GetFlatFacing();
         vec3 right(-flat_facing.z, 0.0f, flat_facing.x);
         cam_pos += right * 0.1;
@@ -11194,9 +12334,9 @@ void ApplyCameraControls(const Timestep &in ts) {
 
     // Snap in to target distance or ease out to target distance
     cam_distance = min(cam_distance, target_cam_distance);
-    cam_distance = mix(target_cam_distance, cam_distance, pow(0.95f, ts.frames()));
+    cam_distance = mix(target_cam_distance, cam_distance, pow(ocam_zoom_smooth, ts.frames()));
 
-    float camera_vibration_mult = 2.0f;
+    float camera_vibration_mult = 2.0f * ocam_shake;
     float camera_vibration = camera_shake * camera_vibration_mult;
 
     level_cam_weight = 0.0;
@@ -11212,30 +12352,52 @@ void ApplyCameraControls(const Timestep &in ts) {
         level_cam_rotation.y += 360;
     }
 
+    // Finisher shot blended over the gameplay camera (gameplay state untouched)
+    float fin_w = OcamFinisherUpdate();
+    float shown_yaw = cam_rotation;
+    float shown_pitch = cam_rotation2;
+
+    if(ocam_dyn) {
+        shown_yaw += ocam_dyn_yaw;  // smooth trauma shake instead of the per-frame jitter
+        shown_pitch += ocam_dyn_pitch;
+    } else {
+        shown_yaw += RangedRandomFloat(-camera_vibration, camera_vibration);
+        shown_pitch += RangedRandomFloat(-camera_vibration, camera_vibration);
+    }
+
+    if(fin_w > 0.0f) {
+        shown_yaw = mix(shown_yaw, OcamWrapNear(ofin_yaw, cam_rotation), fin_w);
+        shown_pitch = mix(shown_pitch, ofin_pitch, fin_w);
+    }
+
     // Apply camera state to actual scene camera
-    camera.SetYRotation(mix(cam_rotation + RangedRandomFloat(-camera_vibration, camera_vibration), level_cam_rotation.y, level_cam_weight));
-    camera.SetXRotation(mix(cam_rotation2 + RangedRandomFloat(-camera_vibration, camera_vibration), level_cam_rotation.x, level_cam_weight));
-    camera.SetZRotation(mix(0.0f, level_cam_rotation.z, level_cam_weight));
+    float set_yaw = mix(shown_yaw, level_cam_rotation.y, level_cam_weight);
+    float set_pitch = mix(shown_pitch, level_cam_rotation.x, level_cam_weight);
+    float set_roll = mix(mix(ocam_dyn_roll, ofin_roll, fin_w), level_cam_rotation.z, level_cam_weight);
+    camera.SetYRotation(set_yaw);
+    camera.SetXRotation(set_pitch);
+    camera.SetZRotation(set_roll);
+
+    if(ofin_cut) {
+        // Twice: the old state is the new one, so the cut is not interpolated
+        camera.SetYRotation(set_yaw);
+        camera.SetXRotation(set_pitch);
+        camera.SetZRotation(set_roll);
+    }
+
     camera.CalcFacing();
 
-    if(enablePrototypeFirstPersonMode) {
-        SetIKChainElementInflate("head", 0, 0.0f);
-        SetIKChainElementInflate("head", 1, 0.0f);
+    // First person (the stock kFirstPerson block, on a toggle)
+    bool first_person = OcamFirstPerson(shared_cam);
 
-        SetIKChainInflate("leftear", 0.0f);
-        SetIKChainInflate("rightear", 0.0f);
-
+    if(first_person) {
         cam_distance = 0.0f;
-
-        RiggedObject@ rigged_object = this_mo.rigged_object();
-        Skeleton@ skeleton = rigged_object.skeleton();
-
-        int bone = skeleton.IKBoneStart("head");
-        BoneTransform transform = BoneTransform(skeleton.GetBoneTransform(bone));
-        vec3 head = transform * skeleton_bind_transforms[bone] * (skeleton.GetPointPos(skeleton.GetBonePoint(bone, 1)));
-
-        cam_pos = head;  // camera.GetFacing() * 0.1f;
+        cam_pos = OcamEyePos(ts, !ocam_fp_active);
     }
+
+    OcamFirstPersonBody(first_person && fin_w < 0.01f, cam_pos);
+    OcamFirstPersonItems(first_person && fin_w < 0.01f, cam_pos);
+    ocam_fp_active = first_person;
 
     if(water_id != -1 && water_depth > 0.01) {
         if(ObjectExists(water_id)) {
@@ -11250,10 +12412,30 @@ void ApplyCameraControls(const Timestep &in ts) {
         }
     }
 
-    float current_fov = GetAndUpdateCurrentFov();
+    float current_fov = min(170.0f, GetAndUpdateCurrentFov() + ocam_dyn_fov);
+    if(first_person) {
+        current_fov = ocam_fp_fov;
+    }
+
+    current_fov += ocam_dyn_kick_fov;
+    vec3 shown_pos = OcamDynamicPivot(cam_pos);
+    float shown_distance = cam_distance;
+
+    if(fin_w > 0.0f) {
+        current_fov = mix(current_fov, ofin_fov, fin_w);
+        shown_pos = mix(cam_pos, ofin_eye, fin_w);
+        shown_distance = mix(cam_distance, 0.0f, fin_w);
+    }
+
     camera.SetFOV(mix(current_fov, level_cam_fov, level_cam_weight));
-    camera.SetPos(mix(cam_pos, level_cam_pos, level_cam_weight));
-    camera.SetDistance(mix(cam_distance, 0.0f, level_cam_weight));
+    camera.SetPos(mix(shown_pos, level_cam_pos, level_cam_weight));
+    camera.SetDistance(mix(shown_distance, 0.0f, level_cam_weight));
+
+    if(ofin_cut) {
+        camera.SetPos(mix(shown_pos, level_cam_pos, level_cam_weight));
+        camera.SetDistance(mix(shown_distance, 0.0f, level_cam_weight));
+        ofin_cut = false;
+    }
 
     if(this_mo.focused_character) {
         UpdateListener(camera.GetPos(), vec3(0, 0, 0), camera.GetFacing(), camera.GetUpVector());
@@ -11448,6 +12630,8 @@ void CheckSpecies() {
 }
 
 void SwitchCharacter(string path) {
+    ++aio_fighter_epoch;
+    if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
     DropWeapon();
     this_mo.DetachAllItems();
     this_mo.char_path = path;
@@ -11468,6 +12652,8 @@ void SwitchCharacter(string path) {
 }
 
 bool Init(string character_path) {
+    // Local incarnation marker for observers. Never replicated or used for RNG.
+    aio_fighter_epoch = int(GetPerformanceCounter());
     Dispose();
     StartFootStance();
     this_mo.char_path = character_path;
@@ -11489,10 +12675,16 @@ bool Init(string character_path) {
 }
 
 void ScriptSwap() {
+    ++aio_fighter_epoch;
+    aio_ground_prepared = false;
+    if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
+    aio_bind_active = false;
+    aio_sees_items = false;
     last_col_pos = this_mo.position;
 }
 
 void Reset() {
+    ++aio_fighter_epoch;
     this_mo.visible = true;
     this_mo.StopVoice();
     Dispose();
@@ -13523,6 +14715,7 @@ void PreDrawCameraNoCull(float curr_game_time) {
             tint *= mix(1.0, (curr_game_time - dark_hit_flash_time) / kHitFlashDuration, opac);
         }
 
+        OcamFinisherTint(tint, vignette_tint);
         tint = tint * (1.0 - level_blackout);
         camera.SetVignetteTint(vignette_tint);
         camera.SetTint(tint);
@@ -13538,6 +14731,8 @@ void PreDrawCameraNoCull(float curr_game_time) {
 
             if(GetMenuPaused()) {
                 camera.SetDOF(0, 0, 0, 0.3, 0, 2);
+            } else {
+                OcamFinisherFocus();
             }
         }
 
@@ -15634,6 +16829,26 @@ void SetParameters() {
     params.AddFloatSlider("Weapon Catch Skill", 1.0, "min:0,max:1,step:0.1,text_mult:100");
     g_weapon_catch_skill = min(1.0f, max(0.0f, params.GetFloat("Weapon Catch Skill")));
 
+    // --- Overhaul parameters
+    params.AddIntCheckbox("AI - Overhaul", true);
+    p_aio_enabled = params.GetInt("AI - Overhaul") != 0;
+    params.AddFloatSlider("AI - Jump Kicks", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_jump_kicks = min(1.0f, max(0.0f, params.GetFloat("AI - Jump Kicks")));
+    params.AddFloatSlider("AI - Weapon Throwing", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_throwing = min(1.0f, max(0.0f, params.GetFloat("AI - Weapon Throwing")));
+    params.AddFloatSlider("AI - Feints", 0.3, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_feints = min(1.0f, max(0.0f, params.GetFloat("AI - Feints")));
+    params.AddFloatSlider("AI - Air Combat", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_air_combat = min(1.0f, max(0.0f, params.GetFloat("AI - Air Combat")));
+    params.AddIntCheckbox("AI - Group Tactics", true);
+    p_aio_group_tactics = params.GetInt("AI - Group Tactics") != 0;
+    params.AddIntCheckbox("AI - Team Tactics", true);
+    p_aio_team_tactics = params.GetInt("AI - Team Tactics") != 0;
+    params.AddString("AI - Style", "auto");  // auto, balanced, kicker, boxer, trickster, brawler, skirmisher
+    p_aio_style = params.GetString("AI - Style");
+    // --- End Overhaul parameters
+
+    OtrCaptureBase();
     ApplyBoneInflation();
 }
 

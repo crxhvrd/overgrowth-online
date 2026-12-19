@@ -65,9 +65,11 @@ class SteamworksMatchmaking {
     std::string presence_mod_list;   // (the mods by name, for the server browser)
     uint64_t last_presence_request_ms = 0;
 
-    // Server browser: our lobby is public (config "oo_public_game", on unless
-    // set off) and carries what the browser shows; the list we asked Steam for
+    // Server browser: our lobby is public (the camp's Access; outside a camp the
+    // last camp's, config "oo_camp_access") and carries what the browser shows;
+    // the list we asked Steam for
     bool lobby_public = false;
+    bool lobby_private = false;
     bool lobby_has_location = false;
     int browse_state = 0;  // 0 never asked, 1 asking, 2 ready, 3 failed
     std::vector<uint64_t> browse_lobbies;

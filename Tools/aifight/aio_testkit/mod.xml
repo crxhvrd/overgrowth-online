@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<Mod>
+    <Id>aio-testkit</Id>
+    <Name>AIO Testkit</Name>
+    <Category>Level Pack</Category>
+    <Thumbnail>Data/Images/aio_testkit/thumb.png</Thumbnail>
+    <PreviewImage>Data/Images/aio_testkit/full.png</PreviewImage>
+    <Description>Development only: an automated NPC-vs-NPC arena that logs fight statistics for the Overhaul mod.</Description>
+    <Version>0.1.0</Version>
+    <Author>crxhvrd</Author>
+    <Tag>Test</Tag>
+    <SupportedVersion>*</SupportedVersion>
+    <NeedsRestart>false</NeedsRestart>
+</Mod>

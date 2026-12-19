@@ -83,6 +83,8 @@
 #include <Online/Message/pong.h>
 #include <Online/Message/combat_messages.h>
 #include <Online/Message/script_message.h>
+#include <Online/Message/lobby_messages.h>
+#include <Online/lobby.h>
 #include <Online/Message/edit_messages.h>
 #include <Online/edit_sync.h>
 #include <set>
@@ -207,7 +209,10 @@ typedef OnlineMessageHandlerTemplate<
     BuildStateMessage,
     BuilderPresence,
     BuildRequest,
-    LevelFileChunk>
+    LevelFileChunk,
+    LobbyState,
+    LobbyRequest,
+    LobbyTransfer>
     OnlineMessageHandler;
 
 extern OnlineMessageHandler message_handler;
@@ -238,6 +243,14 @@ class Online {
     // garbage, 2 message type out of range up, 3 negative)
     void TestSendMalformed(int mode);
     uint64_t snapshot_non_finite = 0;        // records dropped for a NaN in them
+    // Loose items (host): the last transform sent each, sent again when it moves or a second on
+    struct ItemStreamState {
+        mat4 transform;
+        double sent_ms;
+    };
+    std::map<ObjectID, ItemStreamState> item_stream_sent;
+    std::atomic<uint64_t> item_updates_sent{0};
+    std::atomic<uint64_t> item_updates_idle_skipped{0};
     uint64_t snapshot_other_skeleton = 0;    // records of another body than this copy has (mid character switch)
     uint64_t net_malformed = 0;              // packages dropped unread
     uint64_t net_refused = 0;                // messages a guest may not send
@@ -772,7 +785,9 @@ class Online {
     void ApplyOwnCharacter(SceneGraph* sg);  // once per level, on our own character
     vector<std::pair<CommonObjectID, string> > pending_avatar_characters;
     string own_character_applied;  // "<level>|<character id>"
-    void RestoreOwnCharacter() { own_character_applied.clear(); }  // applied again (the arena randomizer ended)
+    string camp_spawn_character;
+    OGPalette camp_character_colors;  // current model before the player's colour overrides
+    void RestoreOwnCharacter() { own_character_applied.clear(); }  // camp picker or the arena randomizer ended
     // Host: what a script creates now goes to the clients (CreateEntity, kept
     // for late joiners): once the level has loaded, alone or not. (While it
     // loads the scripts of every machine make their own: Online_AnnounceObject.)
@@ -787,6 +802,7 @@ class Online {
     void SendRawChatMessage(const string& raw_chat_entry);
     void AddLocalChatMessage(string chat_message);
     void RemoveOldChatMessages(float threshold);
+    vector<ChatMessage> CopyChatMessages();
     const vector<ChatMessage>& GetChatMessages() const;
 
     void AddPeer(NetFrameworkConnectionStatusChanged* data);
@@ -845,20 +861,69 @@ class Online {
     void SendMessageObjects();
     void HandleConnectionsToBeClosed();
 
-    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush);
+    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
 
     struct DelayedSend {
         NetConnectionID conn_id;
         std::vector<char> data;
         bool reliable;
         double release_ms;
+        int lane;
     };
     std::deque<DelayedSend> net_sim_queue;  // network thread only
+
+    void UpdateLobby(SceneGraph* scenegraph);  // (LateUpdate)
+    void RememberCamp();                       // host: the card and access, for the next camp
+    std::mutex lobby_requests_lock;
+    std::vector<std::tuple<PeerID, std::string, std::string>> lobby_requests;
+    double lobby_sent_ms = -1e9;
     void FlushDelayedSends();
 
    public:
     // Transport-level round trip to a peer, ms (-1 if unknown)
     int GetPeerTransportPing(NetConnectionID conn_id);
+
+    // Overgrowth Online lobbies, "the camp" (lobby.h, docs_lobby_plan.md)
+    Lobby lobby;
+    bool camp_input = false;
+    double camp_input_due = 0;
+    bool camp_typing = false;
+    bool camp_panel = false;
+    // The dressing room ("Your character" from the menu): the camp level, offline, running
+    // camp/dressing_room.as (your character by the fire, the picker beside it). Set by the
+    // menu before it loads the level (and cleared when the Multiplayer menu opens again): every
+    // initialisation of that level offline takes it (Level::Initialize runs more than once)
+    std::string dressing_level;
+    bool dressing_room = false;  // this level is it
+    std::string CampAction(const std::string& action, int id, const std::string& value);
+    std::map<int, std::string> kick_reasons;
+
+    // Host transfer (phase 5, from the camp): the host picks a player; that player opens
+    // a new camp with the same card and settings, and everyone else reconnects to it with
+    // a one-time token. Kept across StopMultiplayer (the handover crosses sessions).
+    struct CampTransfer {
+        bool active = false;
+        bool become_host = false;
+        std::string token, name, address, camp, card, settings;
+        uint64_t steam = 0;
+        int port = 0;
+        double leave_at = 0, start_at = 0, next_try = 0, deadline = 0;
+        int tries = 0;
+        bool left = false;  // the old session is over (only then can the new one count)
+    };
+    std::mutex camp_transfer_lock;
+    CampTransfer camp_transfer;
+    std::string listen_address_override;  // ("[::]:port": the new host keeps the old host's port)
+    std::string MakeHost(int player);     // host, in the camp
+    void ReceiveTransfer(const CampTransfer& t);  // client (network thread)
+    bool Transferring();
+    void UpdateTransfer();  // LateUpdate, in or out of a session
+    void QueueLobbyRequest(PeerID from, const std::string& kind, const std::string& value);  // (network thread)
+    void SendLobbyRequest(const std::string& kind, const std::string& value);  // ours (the host's applies at once)
+    void SendLobbySnapshot();                       // host: to everyone
+    void SendLobbySnapshotTo(NetConnectionID conn);  // host: to one (a joiner, before its level)
+    bool InCamp() const;                             // this level is the lobby's camp
+    std::string LobbyPresence() const;               // "Camp · next: ..." for the browser and friends
 
    private:
     void SendStateMessages();

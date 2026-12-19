@@ -314,8 +314,6 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     if (config["rt_grass"].toNumber<bool>()) {
         const float range = std::max(0.0f, config["rt_grass_range"].toNumber<float>());
         const size_t most = (size_t)std::max(0, config["rt_grass_max"].toNumber<int>());
-        Camera* cam = ActiveCameras::Get();
-        const float fov_scale = cam ? std::min(3.0f, 90.0f / cam->GetFOV()) : 1.0f;
         size_t added = 0;
         auto add_surface = [&](DetailObjectSurface* dos) {
             const std::vector<mat4>& transforms = dos->DrawnTransforms();
@@ -324,7 +322,6 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             if (transforms.empty() || transforms.size() != instances.size() || !color.valid() || dos->DetailModelId() < 0 || added >= most) {
                 return;
             }
-            const float max_distance = std::max(0.01f, dos->ViewDist() * fov_scale);
             const float height = dos->BatchHeight();
             s.grass.clear();
             for (size_t i = 0; i < transforms.size() && added + s.grass.size() / 16 < most; ++i) {
@@ -334,7 +331,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 if (d > range) {
                     continue;
                 }
-                const float sink = std::max(instances[i].embed, d / max_distance) * height * instances[i].height_scale;
+                const float sink = std::max(instances[i].embed, dos->DistanceSink(d)) * height * instances[i].height_scale;  // (as the draw sinks it)
                 const size_t at = s.grass.size();
                 s.grass.insert(s.grass.end(), t.entries, t.entries + 16);
                 s.grass[at + 13] -= sink;

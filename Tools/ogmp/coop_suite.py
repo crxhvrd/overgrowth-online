@@ -498,18 +498,42 @@ def _revive_round(m, fails, tag, reviver, downed, reviver_inst_me, downed_inst_m
         return
     time.sleep(1.5)
     t0 = time.time()
-    while time.time() - t0 < 6.0:
+    near = 0
+    while time.time() - t0 < 10.0 and near < 4:  # (beside it for a while: a body rolls on down a slope)
         body = next(c["pos"] for c in reviver.bridge.state() if c["id"] == d_on_r)
-        if _face_and_go(reviver, r_me, body, 1.0):
-            break
+        near = near + 1 if _face_and_go(reviver, r_me, body, 1.0) else 0
         time.sleep(0.2)
     reviver.bridge.release_all()
     reviver.bridge.hold(steps=-1, crouch=1.0, grab=1.0)
+    # Into the body with the hand out until it has a hold, as a player does: a
+    # limb must be within 0.55 m, and the body rolls on down a slope
+    t0 = time.time()
+    while time.time() - t0 < 8.0:
+        # (a warning: info lines reach the log late, and it would drag the body on)
+        reviver.bridge.call("exec", target=r_me, code=f'if(tethered == _TETHERED_DRAGBODY && tether_id == {d_on_r}) {{ Log(warning, "[revive_hold] {tag}"); }}')
+        if f"[revive_hold] {tag}" in reviver.log():
+            break
+        body = next(c["pos"] for c in reviver.bridge.state() if c["id"] == d_on_r)
+        _face_and_go(reviver, r_me, body, 0.15)
+        time.sleep(0.1)
+    m[tag + "_reached_s"] = round(time.time() - t0, 1)
+    reviver.bridge.release("up")
     t0 = time.time()
     while time.time() - t0 < 10.0:
-        time.sleep(0.5)
+        if _down(downed, d_me):  # (it gets up where it lies by then: it rolls down a slope)
+            down_at = downed.bridge.me()["pos"]
+        time.sleep(0.25)
         if not _down(downed, d_me) and not _down(reviver, d_on_r):
             break
+    else:  # why the hand has no hold (the reviver's log, "[revive_why]")
+        reviver.bridge.call("exec", target=r_me, code=f"""{{ MovementObject@ b = ReadCharacterID({d_on_r}); string s = "";
+            array<string> parts = {{"head", "leftarm", "rightarm", "left_leg", "right_leg"}};
+            for(uint i = 0; i < parts.length(); ++i) {{ s += parts[i] + " " + distance(b.rigged_object().GetIKChainPos(parts[i], 0), this_mo.position) + " "; }}
+            Log(warning, "[revive_why] tethered " + tethered + " state " + state + " ground " + on_ground + " grab " + WantsToDragBody() + " knife " + knife_layer_id +
+                " threat " + GetClosestCharacterID(10.0, _TC_ENEMY | _TC_CONSCIOUS) + " body " + GetClosestCharacterID(2.0f, _TC_RAGDOLL | _TC_UNCONSCIOUS | _TC_NON_STATIC) +
+                " body state " + b.GetIntVar("state") + " ko " + b.GetIntVar("knocked_out") + " at " + distance(b.position, this_mo.position) + " m; " + s); }}""")
+        time.sleep(0.5)
+        m[tag + "_why"] = [l.split("[revive_why] ", 1)[1].strip() for l in reviver.log().splitlines() if "[revive_why] " in l][-1:]
     reviver.bridge.release_all()
     m[tag + "_revive_s"] = round(time.time() - t0, 1)
     time.sleep(3.0)
@@ -686,6 +710,7 @@ def weather_sync(ctx, profile="lan"):
             f'SetConfigValueBool("ow_time_runs", false); SetConfigValueInt("ow_kind", {kind}); SetConfigValueFloat("ow_amount", 1.0f);'))
         time.sleep(3.0)  # (the host sends every 2 s)
 
+    weather(False, 12.0, 0)  # (the config it starts from may have some set)
     own = values(host)
     m["own"] = [round(v, 3) for v in own]
     for tag, hour, kind in [("noon", 12.0, 0), ("dusk", 18.6, 0), ("night", 23.0, 0), ("rain", 15.0, 2), ("snow", 10.0, 4)]:
@@ -764,9 +789,9 @@ def objectives(ctx, profile="lan"):
     """Campaign objectives in the HUD (the mod), host and guest alike. Slaver
     Path (og_story 02): two optional fights, then "reach 0" leads (a marker);
     the checkpoint reached, "defeat 18 5456 5439" (3 to defeat). Then a Lugaru
-    level: every enemy. Read from each log's "[Overhaul] objective:" lines,
+    level: every enemy. Read from each log's "[Gameplay] objective:" lines,
     with shots of both screens."""
-    mod = "D:/OvergrowthAI/mod/overhaul"
+    mod = ""  # (part of the game)
     m, fails = {}, []
     host = ctx.instance("host", mods=[mod])
     host.bridge.call("net_sim", **PROFILES[profile])
@@ -815,7 +840,7 @@ def objectives(ctx, profile="lan"):
         fails.append(f"script errors: {errs[:4]}")
     for name, inst in (("host", host), ("client", client)):
         inst.stop()  # (the log is written out on exit)
-        lines = [l.split("objective: ", 1)[1].strip() for l in inst.log().splitlines() if "[Overhaul] objective:" in l]
+        lines = [l.split("objective: ", 1)[1].strip() for l in inst.log().splitlines() if "[Gameplay] objective:" in l]
         m[name] = lines
         wants = [("the checkpoint", lambda x: x.startswith("Go to the marker (marker)") and "optional" in x),
                  ("3 to defeat", lambda x: x.startswith("Defeat the enemies") and " 3 to defeat" in x),
@@ -824,3 +849,34 @@ def objectives(ctx, profile="lan"):
             if not any(ok(x) for x in lines):
                 fails.append(f"{name}: no objective for {what}")
     return {"passed": not fails, "metrics": m, "notes": fails}
+
+
+def _until(pred, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def coop_alone_restart(ctx):
+    """Alone in an online Lugaru level (hotspots/lugaru_level.as): when the host is down the level
+    starts over after 5 s, as offline (the co-op "everyone down" rule needs two players)."""
+    host = ctx.instance("host", width=1280, height=720)
+    host.bridge.call("host", level="load_campaign_level village", campaign="com-wolfire-lugaru-campaign")
+    wait_loaded(host)
+    host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what="level")
+    for _ in range(8):  # (the intro dialogue)
+        if not _in_dialogue(host):
+            break
+        host.bridge.hold(steps=10, skip_dialogue=1.0)
+        time.sleep(1.0)
+    me = host.bridge.me()["id"]
+    _ko(host)
+    assert _until(lambda: _down(host, me), 5), "not knocked out"
+    time.sleep(2.0)
+    ctx.shot(host, "down")
+    up = _until(lambda: not _down(host, me), 15)
+    assert up, "the level did not start over"
+    return {"passed": True, "metrics": {"restarted": True}, "notes": []}

@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/detailobjectsurface.h>
 #include "object.h"
 
 #include <Internal/common.h>
@@ -395,6 +396,9 @@ void Object::NotifyDeleted(Object *o) {
 }
 
 void Object::Moved(Object::MoveType type) {
+    if (GetType() == _decal_object) {
+        ++g_grass_occluders_version;  // (Overgrowth Online: a rug decal keeps grass off; re-placed around it)
+    }
     if (parent) {
         parent->ChildMoved(type);
     }

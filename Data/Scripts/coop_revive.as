@@ -18,6 +18,7 @@
 //-----------------------------------------------------------------------------
 
 const float kReviveSeconds = 3.0f;
+const float kReviveReach = 2.5f;  // to the body's middle: held by a foot it is well over a metre off (1.5 m lost good grips)
 const int kReviveDragBody = 3;  // aschar.as _TETHERED_DRAGBODY
 
 int revive_target = -1;       // the downed teammate we drag (ours)
@@ -104,9 +105,15 @@ void ReviveShare(const string &in what) {
     }
 }
 
+// The arena marks the level on every peer, including non-camp games.
+// Reject both the local timer and an older guest's completion request.
+bool ArenaNoRevive() {
+    return level.GetScriptParams().HasParam("Online Arena");
+}
+
 // level.as Update
 void CoopReviveUpdate() {
-    if(!Online_IsActive()) {
+    if(!Online_IsActive() || ArenaNoRevive()) {
         revive_target = -1;
         return;
     }
@@ -133,7 +140,7 @@ void CoopReviveUpdate() {
         if(target == -1 && revive_target != -1 && MovementObjectExists(revive_target) &&
                 mo.GetIntVar("knocked_out") == _awake && GetInputDown(mo.controller_id, "grab") &&
                 ReadCharacterID(revive_target).GetIntVar("knocked_out") != _awake &&
-                distance(mo.position, ReadCharacterID(revive_target).position) < 1.5f) {
+                distance(mo.position, ReadCharacterID(revive_target).position) < kReviveReach) {
             target = revive_target;
         }
     }
@@ -198,6 +205,7 @@ void CoopReviveUpdate() {
 
 // Host: stand the downed one up where it lies, tell everyone
 void ReviveDo(int reviver, int target) {
+    if(ArenaNoRevive()) return;
     if(!MovementObjectExists(target) || ReadCharacterID(target).GetIntVar("knocked_out") == _awake) {
         return;
     }
@@ -216,6 +224,7 @@ void ReviveDo(int reviver, int target) {
        !(MovementObjectExists(reviver) && Online_FindSafeSpot(ReadCharacterID(reviver).position, any_way, 1, spot))){
         spot = body.position + vec3(0.0f, 0.3f, 0.0f);
     }
+    if(Online_LobbyIsHost()) Online_LobbyStat(Online_GetCharacterPlayer(reviver), "revives", 1);
     Online_PlaceAvatar(target, spot, vec3(0.0f));
     level.SendMessage("ohl coop_revived #" + reviver + " #" + target);
 }
@@ -229,6 +238,7 @@ int ReviveId(const string &in tok) {
 
 // level.as ReceiveMessage: true if it was ours
 bool CoopReviveMessage(const string &in msg) {
+    if(ArenaNoRevive()) return false;
     if(msg.length() > 9 && msg.substr(0, 8) == "mp_role ") {  // "mp_role host|client #<me> ..." (theirs too)
         TokenIterator r;
         r.Init();

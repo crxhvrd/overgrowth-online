@@ -32,7 +32,10 @@ RUN_DIR = TEST_DIR + "/run"
 RESULTS = TEST_DIR + "/results"
 TOOLS = ROOT + "/tools"
 BASE_CONFIG = os.environ.get("OGMP_BASE_CONFIG", "D:/OvergrowthAI/test/writedir/Data/config.txt")  # known-good 1.4 settings
-BASE_PORT = 42710
+# The test bridges' ports (one per instance from here). A second checkout testing at the same
+# time (a git worktree, e.g. another agent's) sets its own: OGMP_BASE_PORT=43710, and its game
+# port with OGMP_KEYS="mp_port=26744"
+BASE_PORT = int(os.environ.get("OGMP_BASE_PORT", "42710"))
 
 STOCK_MODS = [("com-wolfire-arena", "0.0.1"), ("com-wolfire-drika", "1.0.0"), ("com-wolfire-lugaru-campaign", "1.0.0"),
               ("com-wolfire-machine-translations", "0.0.1"), ("com-wolfire-overgrowth-campaign", "1.0.0"),
@@ -88,7 +91,8 @@ def user_game_running():
         return True
     out = _powershell("-Command", f"Get-CimInstance Win32_Process -Filter \"{EXE_FILTER}\" | "
                                   "ForEach-Object { $_.CommandLine }").stdout
-    return any(line.strip() and TEST_DIR.lower() not in line.replace("\\", "/").lower() for line in out.splitlines())
+    # (a test instance of any checkout runs from its .../test/run/<name>/ write dir: not the user's)
+    return any(line.strip() and "/test/run/" not in line.replace("\\", "/").lower() for line in out.splitlines())
 
 
 class Instance:
@@ -108,7 +112,7 @@ class Instance:
             if "=" in kv:
                 k, v = kv.split("=", 1)
                 self.keys[k.strip()] = v.strip()
-        self.mods = mods or []
+        self.mods = [m for m in mods or [] if m]
         self.extra_args = extra_args
         self.pid = None
         self.bridge = None

@@ -78,8 +78,9 @@ void Update() {
 				ko_time = the_time;
 			}
 			if(ko_time < the_time - 1.0){
-				// (online the co-op rules restart the level once everyone is down)
-				if(!Online_IsActive() && params.GetInt("press_attack_to_restart") == 1 && (GetInputPressed(0, "attack") || ko_time < the_time - 5.0)){
+				// (online with others the co-op rules restart the level once everyone is down; alone
+				// in an online session it starts over as offline: nobody else would)
+				if(CoopAlone() && params.GetInt("press_attack_to_restart") == 1 && (GetInputPressed(0, "attack") || ko_time < the_time - 5.0)){
 	            	level.SendMessage("reset"); 				
                     level.SendMessage("skip_dialogue");                 
 				}
@@ -94,7 +95,7 @@ void Update() {
 
         bool use_keyboard = (max(last_mouse_event_time, last_keyboard_event_time) > last_controller_event_time);
         string respawn = params.GetString("death_message");
-        if(Online_IsActive()){
+        if(!CoopAlone()){
             respawn = "You are down. If everyone is down, the level starts over.";
             if(Online_Spectating() != ""){
                 respawn += "\nWatching " + Online_Spectating() + "  ($attack$: the next player)";

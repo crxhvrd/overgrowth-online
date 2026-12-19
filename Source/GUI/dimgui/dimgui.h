@@ -28,6 +28,13 @@
 
 #include <SDL.h>
 
+#include <string>
+
+// Overgrowth Online: player nicknames over characters, drawn with the game's font in
+// the overlay pass (queued while the scene draws; MovementObject::DrawNametag)
+void QueueGameNametag(int id, const vec3& pos, const std::string& text, float opacity);
+extern bool g_test_open_chat;  // test bridge "chat_open": the chat opens as Enter opens it
+
 class ImGuiTextEditCallbackData;
 
 extern bool show_test_window;

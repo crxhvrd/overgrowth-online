@@ -27,16 +27,20 @@
 #include <Online/online_utility.h>
 
 #include <Version/version.h>
+#include <Utility/binn_util.h>
 
 namespace OnlineMessages {
-PCSBuildVersionRequestMessage::PCSBuildVersionRequestMessage() : OnlineMessageBase(OnlineMessageCategory::TRANSIENT) {
+PCSBuildVersionRequestMessage::PCSBuildVersionRequestMessage(const std::string& nonce) : OnlineMessageBase(OnlineMessageCategory::TRANSIENT), nonce(nonce) {
 }
 
 binn* PCSBuildVersionRequestMessage::Serialize(void* object) {
-    return binn_object();
+    binn* l = binn_object();
+    binn_object_set_std_string(l, "nonce", static_cast<PCSBuildVersionRequestMessage*>(object)->nonce);
+    return l;
 }
 
 void PCSBuildVersionRequestMessage::Deserialize(void* object, binn* l) {
+    binn_object_get_std_string(l, "nonce", &static_cast<PCSBuildVersionRequestMessage*>(object)->nonce);
 }
 
 void PCSBuildVersionRequestMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
@@ -44,7 +48,12 @@ void PCSBuildVersionRequestMessage::Execute(const OnlineMessageRef& ref, void* o
     if (peer == nullptr) {
         return;  // (gone meanwhile)
     }
-    Online::Instance()->SendTo<OnlineMessages::PCSBuildVersionMessage>(peer->conn_id, GetBuildID(), OnlineUtility::GetOvergrowthOnlineVersion());
+    Online* online = Online::Instance();
+    if (!online->IsClient()) return;
+    auto proof = online->lobby.Answer(static_cast<PCSBuildVersionRequestMessage*>(object)->nonce);
+    if (proof != "prompt")
+        online->SendTo<PCSBuildVersionMessage>(peer->conn_id, GetBuildID(), OnlineUtility::GetOvergrowthOnlineVersion(),
+                                               proof, online->lobby.Access("ticket", 0, ""));
 }
 
 void* PCSBuildVersionRequestMessage::Construct(void* mem) {

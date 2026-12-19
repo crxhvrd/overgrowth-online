@@ -28,8 +28,8 @@
 #include <Online/online_utility.h>
 
 namespace OnlineMessages {
-ChatEntryMessage::ChatEntryMessage(const std::string& entry) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
-                                                               entry(entry) {
+ChatEntryMessage::ChatEntryMessage(const std::string& entry, int sender) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
+                                                               sender(sender), entry(entry) {
 }
 
 binn* ChatEntryMessage::Serialize(void* object) {
@@ -38,12 +38,14 @@ binn* ChatEntryMessage::Serialize(void* object) {
 
     binn_object_set_std_string(l, "entry", t->entry);
 
+    binn_object_set_int32(l, "sender", t->sender);
     return l;
 }
 
 void ChatEntryMessage::Deserialize(void* object, binn* l) {
     ChatEntryMessage* t = static_cast<ChatEntryMessage*>(object);
 
+    binn_object_get_int32(l, "sender", &t->sender);
     binn_object_get_std_string(l, "entry", &t->entry);
 }
 
@@ -66,13 +68,12 @@ void ChatEntryMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID
     // Hosts will prefix name of sender and send it to everyone, clients will simply apply it here.
     if (Online::Instance()->IsActive()) {
         if (Online::Instance()->IsHosting()) {
-            if (OnlineUtility::IsCommand(t->entry)) {
-                OnlineUtility::HandleCommand(from, t->entry);  // TODO We assume that peer_id == player_id here
-                Online::Instance()->Send<ChatEntryMessage>(Online::Instance()->online_session->player_states[from].playername + ": " + t->entry);
-            } else {
-                Online::Instance()->SendRawChatMessage(Online::Instance()->online_session->player_states[from].playername + ": " + t->entry);
-            }
-        } else {
+            Online* online = Online::Instance();
+            auto line = online->online_session->player_states[from].playername + ": " + t->entry;
+            online->Send<ChatEntryMessage>(line, (int)from);
+            if (OnlineUtility::IsCommand(t->entry)) OnlineUtility::HandleCommand(from, t->entry);
+            else if (!online->lobby.Muted(from)) online->AddLocalChatMessage(line);
+        } else if (!Online::Instance()->lobby.Muted(t->sender)) {
             Online::Instance()->AddLocalChatMessage(t->entry);
         }
     }

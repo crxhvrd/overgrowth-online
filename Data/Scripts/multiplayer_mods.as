@@ -1,6 +1,6 @@
 //-----------------------------------------------------------------------------
 //           Name: multiplayer_mods.as
-//    Script Type: Menu (included by multiplayer_browser.as, multiplayer_join_friend.as)
+//    Script Type: Menu (included by multiplayer_browser.as, multiplayer_menu.as)
 //    Description: Overgrowth Online: a listed game's mods and version, and what
 //                 stands between this player and joining it. Everyone in a game
 //                 needs the host's version and the same mods on.

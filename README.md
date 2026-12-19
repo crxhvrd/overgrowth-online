@@ -8,6 +8,52 @@ Only code is here. The game's data (art, levels, sounds) comes from your own cop
 
 Overgrowth Online is not affiliated with or endorsed by Wolfire Games.
 
+## What's in it
+
+- **Online play:** host a camp, gather your friends in it, and leave together for story co-op, arena matches or building a level.
+- **The Insane difficulty:** a fourth difficulty with a new AI.
+- **Cheats and weather** in the pause menu, and a **HUD** and **camera** with their own settings pages. All of them work offline too.
+- **A rebuilt renderer** on OpenGL 4.6 and Vulkan 1.3, with DLSS, FSR and ray tracing on Vulkan.
+
+## Playing online
+
+Multiplayer in the main menu has three choices: host a camp, join a game (public games, Steam friends or direct IP) and your character. It also lists the friends who are playing.
+
+### The camp
+
+A camp is a small level where everyone gathers as their own character. The host picks the next game on a card, sets its rules, and starts it when the players are ready. Afterwards everyone returns to the camp, with the results on its board.
+
+- **Who may join:** public, friends or invite only, with an optional password, "Ask to join", and spectators.
+- **The host can** kick, ban, or hand the camp over to another player with "Make host". Anyone can mute a player for themselves.
+- **Presets** save a whole card of rules to use again.
+
+### Story co-op
+
+Play the campaigns' levels together, at a difficulty the host picks. Players who go down can be revived by their teammates. Everyone plays as their own character, or as the hero the level was made for.
+
+### Arena
+
+- **Sides:** free for all, two to four sides, or a duel ladder, where the winner stays and the others queue and watch.
+- **Match:** first to a number of points, a number of rounds, or minutes.
+- **Bots** fill the match up to the number of fighters you choose, at any difficulty up to Insane.
+- **Weapons:** from the map, swords for everyone, one in the middle, or none. Shields and a randomizer are optional.
+
+## The Insane difficulty
+
+Casual, Hardcore and Expert keep the original AI. Insane uses a new one, tuned in Settings > Insane AI, where each of its habits can be switched off. Among other things it:
+
+- jumps, kicks and strikes when it works out that the blow will land before yours;
+- keeps count of its own and your health and guard, and retreats to heal when it has to;
+- picks up weapons it sees, and fights differently with and against blades;
+- looks at every enemy around it before it rolls, dodges or gets up;
+- works as a team when it outnumbers you: one holds your attention, one goes behind you, one cuts off your way out.
+
+It doesn't read your inputs. "Learn what you do next", which makes it remember your habits during a fight, is experimental and off by default.
+
+## Cheats and weather
+
+Cheats and Weather are in the pause menu. They include god mode, healing, teleporting, spawning fighters, rain, snow and the time of day. Online, the host decides who may use cheats, and the weather is the same for everyone.
+
 ## Rendering compared to the original game
 
 The renderer is being rebuilt under the original look. Every step is checked against screenshots of the build before it; the look changes in the table are deliberate.
@@ -17,16 +63,17 @@ The renderer is being rebuilt under the original look. Every step is checked aga
 | Graphics API | OpenGL 3.2 | OpenGL 4.6, or Vulkan 1.3 (Settings > Screen > Renderer). If Vulkan fails to start, the game goes back to OpenGL |
 | Platforms | Windows, macOS, Linux | Windows |
 | Graphics resources | One shared vertex array, filtering stored on each texture, hundreds of loose uniforms looked up by name | Direct state access, immutable textures, sampler objects, vertex layouts, uniform blocks with fixed bindings, per-frame data in one ring buffer |
-| Shaders | GLSL compiled by the driver; a variant missed at load time compiled during play | The same GLSL, also built to SPIR-V. On Vulkan the game's shaders ship precompiled, mods' shaders compile once and are cached, and pipelines are prepared during the menus and at level load |
+| Shaders | GLSL compiled by the driver; a variant missed at load time compiled during play | The same GLSL, also built to SPIR-V. On Vulkan the game's shaders ship precompiled, mods' shaders compile once and are cached, and pipelines are prepared during the menus and at level load. Compiled shaders are kept between launches |
 | Character skinning | On the CPU. The optional GPU path was slow on NVIDIA GPUs in big battles (10-12 ms a frame with 96 characters on an RTX 5070 Ti) | On the GPU, the bones read from a buffer filled each frame |
 | Depth buffer | 24-bit | Reversed-Z with 32-bit float depth: more precision in the distance |
 | Anti-aliasing | MSAA (2x to 8x) | MSAA, or TAA on either renderer, with a sharpness slider. Characters and items write their own motion vectors; the rest of the scene is reprojected from the camera |
 | Upscaling | None | On Vulkan: NVIDIA DLSS on GeForce RTX GPUs and AMD FSR 3.1 on any GPU, at native resolution as anti-aliasing (DLAA, FSR Native AA) or in Quality, Balanced, Performance and Ultra Performance modes. They use the same motion vectors as TAA |
+| Ray tracing | None | On Vulkan, on graphics cards that support it: sun shadows, lamp and fire shadows, ambient occlusion, reflections and global illumination, each with its own switch. Denoised by NVIDIA NRD, DLSS Ray Reconstruction or a built-in denoiser |
 | Bloom | Per colour channel: sunsets and backlit ears glowed pure red | Keeps each pixel's colour |
 | Noise (dithering, grain) | A sine-based hash that comes out differently on each GPU and driver | An integer hash (PCG2D): the same on every GPU, on OpenGL and Vulkan |
 | Errors | OpenGL errors hidden in release builds (an unused display list built for every item) | None on the test levels, checked with an OpenGL debug context and the Vulkan validation layer |
 
-Next: GPU culling with multi-draw indirect and compute particles, then Intel XeSS and ray tracing on Vulkan.
+Next: GPU culling with multi-draw indirect and compute particles, then Intel XeSS.
 
 ## Compared to Wolfire's multiplayer prototype
 
@@ -41,13 +88,13 @@ Wolfire's online prototype (2021) was left unfinished. Overgrowth Online started
 | Joining | Steam invites, or TCP by IP | Steam friends, a server browser, direct IP |
 | Weapons | Pick-ups not shared | Held, thrown, stuck in a body or left on the ground: the same on every machine, tested with guests on different pings |
 | Sounds | No footsteps from other players | Shared |
-| Game modes | Any level, without co-op or PvP rules | Story co-op, arena PvP with bots |
+| Game modes | Any level, without co-op or PvP rules | Story co-op, arena PvP with bots, building levels together |
 | Who may change what | Any connected player could delete, spawn or move any object and rewrite player states and settings | The host checks every message: a player can only affect their own character; hits and grabs must be in reach |
 | Malformed packets | Could crash the game | Dropped unread; tested with forged attacks |
 
 ## Build a level
 
-Several people can build one level together, live. Multiplayer > Build a level offers an empty level, your saved levels and autosaves, mods' levels and the campaigns' levels. The level you pick is hosted as a build session and opens in the editor. Friends join the usual way: Steam friends, the server browser or direct IP. Each player who is allowed to build opens their own editor with F1 and goes back to play with F1. The game keeps running for everyone meanwhile. A line at the top of the screen says what F1 and Ctrl+S do and whether time is running.
+Several people can build one level together, live. In a camp, the host picks Build a level as the next game: an empty level, the camp itself, your saved levels and autosaves, mods' levels or the campaigns' levels. Once it starts, the level is a build session. Friends join the usual way: Steam friends, the server browser or direct IP. Each player who is allowed to build opens their own editor with F1 and goes back to play with F1. The game keeps running for everyone meanwhile. A line at the top of the screen says what F1 and Ctrl+S do and whether time is running.
 
 The host controls the session from the Build session panel in the editor (top right), or from Windows > Multiplayer settings:
 
@@ -88,7 +135,7 @@ Other mods are not guaranteed to work online and have not been tested.
 - The Multiplayer menu opens only when every enabled mod declares online support (`<SupportsOnline>true</SupportsOnline>` in its `mod.xml`). Most Workshop mods don't, so they have to be disabled to play online. The declaration is the mod author's own claim; nothing checks it.
 - Everyone in a game needs the same mods enabled. Only the mod names are compared, not their versions: different versions of the same mod can still join each other and fall out of sync.
 - Mods that only add assets (characters, weapons, maps, textures) are the most likely to work. Mods that replace the character scripts (`aschar.as`, `enemycontrol.as`) break online play: the network code relies on hooks in those scripts.
-- The Overhaul mod that comes with Overgrowth Online (AI, HUD, camera, weather, trainer, Large Battles) is not required for multiplayer, but everyone must have it either on or off.
+- The Overhaul mod is no longer needed: its AI, HUD, camera, weather and cheats are part of the game, and Large Battles is gone. An old copy of the mod is ignored, and the installer removes it.
 
 ## License
 

@@ -37,7 +37,7 @@ ItemUpdate::ItemUpdate() : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSI
 
 ItemUpdate::ItemUpdate(ItemObject* object) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
                                              timestamp(game_timer.GetWallTime()),
-                                             transform(object->GetTransform()) {
+                                             transform(object->GetNetworkTransform()) {
     this->id = Online::Instance()->GetOriginalID(object->GetID());
 }
 

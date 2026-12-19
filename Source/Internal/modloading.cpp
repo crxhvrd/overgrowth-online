@@ -22,6 +22,8 @@
 //-----------------------------------------------------------------------------
 #include "modloading.h"
 
+#include <Compat/fileio.h>
+
 #include <Internal/filesystem.h>
 #include <Internal/config.h>
 #include <Internal/common.h>
@@ -2433,7 +2435,28 @@ std::vector<ModInstance*> ModLoading::GetAllMods() {
     return lmods;
 }
 
+// Overgrowth Online: the Overhaul mod (before 0.41.59), by its mod.xml's text: a ModInstance's
+// folder counts as game data from its making
+static bool IsOldOverhaul(const std::string& path) {
+    const bool is_file = path.size() > 4 && path.compare(path.size() - 4, 4, ".xml") == 0;
+    FILE* file = my_fopen((is_file ? path : path + "/mod.xml").c_str(), "rb");
+    if (file == NULL) {
+        return false;
+    }
+    char text[1024];
+    size_t size = fread(text, 1, sizeof(text) - 1, file);
+    fclose(file);
+    text[size] = '\0';
+    return strstr(text, "<Id>crxhvrd-overhaul</Id>") != NULL;
+}
+
 void ModLoading::AddMod(const std::string& path) {
+    // Overhaul is part of the game now: an old copy of the mod would put its character scripts
+    // over the game's
+    if (IsOldOverhaul(path)) {
+        LOGW << "The Overhaul mod is part of the game: " << path << " is left out" << std::endl;
+        return;
+    }
     std::vector<ModInstance*>::iterator modit = GetMod(path);
     LOGI << "Added mod: " << path << std::endl;
     if (modit == mods.end()) {

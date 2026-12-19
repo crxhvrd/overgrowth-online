@@ -116,6 +116,6 @@ class BasicNetFramework {
 
     string GetResultString(int result);
 
-    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush);
+    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
 };
 #endif

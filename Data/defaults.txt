@@ -78,7 +78,9 @@ use_raw_input:          true
 tet_mesh_lighting:      0
 light_volume_lighting:  false
 global_time_scale_mult: 1.0
+oo_spectator_limit:     4
 game_difficulty:        1.0
+insane_ai:              false
 tutorials:              true
 difficulty_set:         false
 volume_shadows:         false

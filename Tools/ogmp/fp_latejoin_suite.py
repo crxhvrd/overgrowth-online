@@ -15,7 +15,7 @@ import time
 
 from .scenarios import PROFILES, LEVEL, join, wait_loaded
 
-MOD = "D:/OvergrowthAI/mod/overhaul"
+MOD = ""  # (part of the game)
 SWITCHES = ["Data/Characters/rat.xml", "Data/Characters/male_cat.xml", "Data/Characters/turner.xml",
             "Data/Characters/female_rat.xml", "Data/Characters/cat.xml", "Data/Characters/lt_dog_big.xml"]
 

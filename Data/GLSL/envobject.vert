@@ -127,6 +127,10 @@ in vec2 tex_coord_attrib;
 
     uniform float height;
     uniform float max_distance;
+    uniform float near_distance;  // (Overgrowth Online: plants thin out past it, drawn wider)
+    // Overgrowth Online: characters part the grass (xyz = where, w = how far; none = 0)
+    uniform vec4 grass_pushers[8];
+    uniform int grass_pusher_count;
     uniform mat4 shadow_matrix[4];
     uniform mat4 projection_view_mat;
 #elif defined(ITEM)
@@ -283,6 +287,7 @@ out vec3 world_vert;
     out vec2 frag_tex_coords;
     out vec2 base_tex_coord;
     out mat3 tangent_to_world;
+    out float grass_dissolve;  // (Overgrowth Online: plants fade out in place, see below)
 
     #define TERRAIN_LIGHT_OFFSET vec2(0.0);//vec2(0.0005)+ws_light.xz*0.0005
 #elif defined(ITEM)
@@ -853,10 +858,57 @@ void main() {
 
         float embed = aux.z;
         float height_scale = aux.a;
-        transformed_vertex.y -= max(embed,length(transformed_vertex.xyz - cam_pos)/max_distance)*height*height_scale;
+        #ifdef PLANT
+            // Overgrowth Online: grass never sinks or grows with distance (user 12-16): it
+            // dissolves in place (the fragment shader's screen-door), over the last 20% before
+            // max_distance and, a blade the engine is thinning away, by its own amount (sent as
+            // a negative embedding). Past near_distance the blades left are drawn up to 2x wider
+            {
+                vec3 blade_root = obj2world[3].xyz;
+                float cam_dist = length(blade_root - cam_pos);
+                grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));
+                if(near_distance > 0.0) {
+                    float widen = clamp(cam_dist / near_distance, 1.0, 2.0);
+                    transformed_vertex.xz = blade_root.xz + (transformed_vertex.xz - blade_root.xz) * widen;
+                }
+                transformed_vertex.y -= max(embed, 0.0)*height*height_scale;
+            }
+        #else
+            grass_dissolve = 0.0;
+            transformed_vertex.y -= max(embed,length(transformed_vertex.xyz - cam_pos)/max_distance)*height*height_scale;
+        #endif
 
         #ifdef PLANT
             transformed_vertex += (obj2world * vec4(vertex_offset,0.0)).xyz;
+        #endif
+
+        // Overgrowth Online: blades near a character lean away from it and lie down, the more
+        // the closer and the higher up the blade (its root stays). Plants only: scattered
+        // stones are detail objects too (user 12-16: small rocks bent with the grass)
+        #ifdef PLANT
+        if(grass_pusher_count > 0) {
+            vec3 root = obj2world[3].xyz;
+            float up = max(0.0, vertex_attrib.y) * length(obj2world[1].xyz);
+            vec2 lean = vec2(0.0);
+            float flat_down = 0.0;
+            for(int i = 0; i < grass_pusher_count && i < 8; ++i) {
+                vec4 p = grass_pushers[i];
+                vec2 away = root.xz - p.xz;
+                float dist = length(away);
+                if(dist < p.w && abs(root.y - p.y) < 1.2) {
+                    float s = 1.0 - dist / p.w;
+                    s = s * s * (3.0 - 2.0 * s);
+                    lean += (dist > 0.001 ? away / dist : vec2(1.0, 0.0)) * s;
+                    flat_down = max(flat_down, s);
+                }
+            }
+            float lean_len = length(lean);
+            if(lean_len > 1.0) {
+                lean /= lean_len;
+            }
+            transformed_vertex.xz += lean * up * 0.9;
+            transformed_vertex.y -= flat_down * up * 0.65;
+        }
         #endif
 
         vec3 temp = transformed_vertex.xyz;

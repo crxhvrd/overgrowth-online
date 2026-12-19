@@ -51,6 +51,7 @@ class NetworkingMessage {
 };
 
 struct NetConnectionInfo {
+    std::string identity, detail;
     ConnectionClosedReason end_reason;
     NetFrameworkConnectionState connection_state;
 };
@@ -76,6 +77,7 @@ class GNSNetFramework {
     HSteamNetConnection Handle(NetConnectionID conn_id) const;
     static void OnStatusChangedStatic(SteamNetConnectionStatusChangedCallback_t* data);
     void OnStatusChanged(SteamNetConnectionStatusChangedCallback_t* data);
+    void ConfigureGameLanes(HSteamNetConnection connection);
 
    public:
     explicit GNSNetFramework(Online* online_callback);
@@ -101,10 +103,10 @@ class GNSNetFramework {
     NetListenSocketID CreateListenSocketIP(const std::string& local_address);
     void CloseListenSocket(NetListenSocketID listen_socket_id);
     void GetConnectionStatus(NetConnectionID conn_id, ConnectionStatus* status) const;
-    void CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason);
+    void CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason, const char* detail = nullptr);
     int ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* msg);
     bool AcceptConnection(NetConnectionID conn_id, int* result);
     std::string GetResultString(int result);
-    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush);
+    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
 };
 #endif

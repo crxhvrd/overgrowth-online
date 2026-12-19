@@ -131,6 +131,26 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
         LOGI << "Overgrowth Online: " << level_script << " -> online_arena.as" << std::endl;
         level_script = "online_arena.as";
     }
+    // Overgrowth Online: "Your character" from the menu: the camp level as a dressing room
+    Online* online = Online::Instance();
+    online->dressing_room = false;
+    auto file_name = [](std::string path) {
+        size_t slash = path.find_last_of("/\\");
+        path = slash == std::string::npos ? path : path.substr(slash + 1);
+        std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return path;
+    };
+    std::string here = scenegraph != nullptr ? scenegraph->level_path_.GetOriginalPath() : std::string();
+    if (!online->dressing_level.empty() && !online->IsActive() && file_name(here) == file_name(online->dressing_level)) {
+        online->dressing_room = true;
+        LOGI << "Overgrowth Online: " << (level_script.empty() ? "(none)" : level_script) << " -> camp/dressing_room.as" << std::endl;
+        level_script = "camp/dressing_room.as";
+    }
+    // Overgrowth Online lobbies: the camp's level runs the camp (docs_lobby_plan.md)
+    if (Online::Instance()->InCamp()) {
+        LOGI << "Overgrowth Online: " << (level_script.empty() ? "(none)" : level_script) << " -> camp/camp_level.as" << std::endl;
+        level_script = "camp/camp_level.as";
+    }
 
     if (!level_script.empty()) {
         Path level_specific_script_path = FindScript(level_script);
@@ -175,6 +195,19 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
             if (obj->GetNPCObjectScript().empty()) {
                 obj->ChangeControlScript(npc_script_);
             }
+        }
+    }
+
+    // Overgrowth Online: the game's own gameplay layer in every level: the HUD, finisher shots,
+    // weather, the trainer (it was the Overhaul mod's level hook)
+    {
+        HookedASContext hasc;
+        hasc.path = FindFilePath("Data/Scripts/gameplay/gameplay.as", kDataPaths | kModPaths);
+        hasc.context_name = "gameplay";
+        if (hasc.path.isValid()) {
+            as_contexts_.push_back(hasc);
+        } else {
+            LOGE << "Unable to find gameplay/gameplay.as" << std::endl;
         }
     }
 
@@ -521,6 +554,16 @@ void Level::Execute(std::string code) {
     if (as_contexts_.size() > 0) {
         as_contexts_[0].ctx->Execute(code);
     }
+}
+
+void Level::ExecuteIn(const std::string& context_name, const std::string& code) {
+    for (auto& hasc : as_contexts_) {
+        if (hasc.context_name == context_name && hasc.ctx) {
+            hasc.ctx->Execute(code);
+            return;
+        }
+    }
+    throw std::runtime_error("no level script context " + context_name);
 }
 
 // Overgrowth Online: "oo_sky <dome texture>" (or "oo_sky own": the level's

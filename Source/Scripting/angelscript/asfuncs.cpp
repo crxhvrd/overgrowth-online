@@ -71,6 +71,7 @@
 #include <Internal/varstring.h>
 
 #include <Online/online.h>
+#include <Online/clock_sync.h>
 #include <Online/online_utility.h>
 #include <Online/online_datastructures.h>
 
@@ -2625,6 +2626,10 @@ int ASGetNumPaletteColors(Object* obj) {
 
 vec3 GetPaletteColor(Object* obj, int which) {
     OGPalette* palette = obj->GetPalette();
+    // (Overgrowth Online: past the end it threw, and the calling script stopped there)
+    if (!palette || which < 0 || which >= (int)palette->size()) {
+        return vec3(0.0f);
+    }
     return palette->at(which).color;
 }
 
@@ -5680,6 +5685,12 @@ static std::string ASGetCurrLevelID() {
     return Engine::Instance()->GetCurrentLevelID();
 }
 
+// Overgrowth Online: the script of the menu this level was started from, where back_to_menu
+// goes (the pause menu names its button after it); "" none
+static std::string ASGetMenuBehindLevel() {
+    return Engine::Instance()->GetMenuBehindLevel();
+}
+
 static std::string ASGetCurrCampaignID() {
     ScriptableCampaign* sc = Engine::Instance()->GetCurrentCampaign();
     if (sc) {
@@ -5783,6 +5794,7 @@ void AttachEngine(ASContext* context) {
     context->RegisterGlobalFunction("string GetCurrLevelID()",
                                     asFUNCTION(ASGetCurrLevelID), asCALL_CDECL);
 
+    context->RegisterGlobalFunction("string GetMenuBehindLevel()", asFUNCTION(ASGetMenuBehindLevel), asCALL_CDECL);
     context->RegisterGlobalFunction("string GetCurrCampaignID()",
                                     asFUNCTION(ASGetCurrCampaignID), asCALL_CDECL);
 
@@ -5848,7 +5860,8 @@ static bool AS_Online_BuildMode() {
     return Online::Instance()->IsActive() && Online::Instance()->TimeFrozen();  // (level.as: no fades while time stands still)
 }
 
-// Overgrowth Online: Build a level (multiplayer_build_menu.as)
+// Overgrowth Online: Build a level: the next hosted level opens in build mode (the old menu's;
+// the camp's build card goes through the lobby now)
 static void AS_Online_BuildOnLoad() {
     Online::Instance()->BuildOnLoad();
 }
@@ -5988,6 +6001,122 @@ std::string AS_Online_PublicGames() {
 
 std::string AS_Online_GetVersion() {
     return OnlineUtility::GetOvergrowthOnlineVersion();
+}
+
+// ---- Overgrowth Online lobbies, "the camp" (Source/Online/lobby.h, docs_lobby_plan.md) ----
+static bool AS_Online_LobbyOpen(const std::string& camp_path, const std::string& card_json) {
+    Online* online = Online::Instance();
+    if (online->IsActive() || camp_path.empty()) {
+        return false;
+    }
+    online->lobby.Open(camp_path, card_json);
+    return true;
+}
+
+// "Your character": this level (the camp's), loaded offline, is the dressing room
+// (camp/dressing_room.as); "" none
+static void AS_Online_DressingRoom(const std::string& level) {
+    Online::Instance()->dressing_level = level;
+}
+
+// The camp, before Play again / Next: "" or why that expedition can't start (no opposition)
+static std::string AS_Online_LobbyOpposition() {
+    return Online::Instance()->lobby.Opposition();
+}
+
+static bool AS_Online_LobbyActive() {
+    return Online::Instance()->IsActive() && Online::Instance()->lobby.Active();
+}
+
+static bool AS_Online_LobbyIsHost() {
+    return Online::Instance()->IsHosting() && Online::Instance()->lobby.IsHost();
+}
+
+static bool AS_Online_LobbyInCamp() {
+    return Online::Instance()->InCamp();
+}
+
+static std::string AS_Online_LobbyJson() {
+    return AS_Online_LobbyActive() ? Online::Instance()->lobby.Snapshot() : std::string();
+}
+
+static std::string AS_Online_LobbyState() {
+    return AS_Online_LobbyActive() ? Lobby::StateName(Online::Instance()->lobby.GetState()) : std::string();
+}
+
+static float AS_Online_LobbyCountdown() {
+    return (float)(Online::Instance()->lobby.CountdownLeftMs(OnlineClockMs()) / 1000.0);
+}
+
+static std::string AS_Online_LobbyCampPath() {
+    return Online::Instance()->lobby.CampPath();
+}
+
+static std::string AS_Online_LobbyCard() {
+    return Online::Instance()->lobby.Card();
+}
+
+static void AS_Online_LobbyRequest(const std::string& kind, const std::string& value) {
+    Online::Instance()->SendLobbyRequest(kind, value);
+}
+
+static void AS_Online_LobbySetCard(const std::string& card_json) {
+    if (AS_Online_LobbyIsHost()) {
+        Online::Instance()->lobby.SetCard(card_json);
+    }
+}
+
+static void AS_Online_LobbySetSite(const std::string& key, const std::string& value) {
+    if (AS_Online_LobbyIsHost()) {
+        Online::Instance()->lobby.SetSite(key, value);
+    }
+}
+
+static std::string AS_Online_LobbyStart(bool force) {
+    std::string why;
+    if (!AS_Online_LobbyIsHost()) {
+        return "not the host";
+    }
+    return Online::Instance()->lobby.Start(force, OnlineClockMs(), &why) ? std::string() : why;
+}
+
+static void AS_Online_LobbyCancel() {
+    if (AS_Online_LobbyIsHost()) {
+        Online::Instance()->lobby.Cancel();
+    }
+}
+
+static std::string AS_Online_CampAction(const std::string& action, int id, const std::string& value) {
+    return Online::Instance()->CampAction(action, id, value);
+}
+
+static std::string AS_Online_LobbyPreset(const std::string& action, const std::string& name) {
+    return Online::Instance()->lobby.Preset(action, name);
+}
+
+static void AS_Online_LobbyStat(int player, const std::string& key, int value) {
+    if (AS_Online_LobbyIsHost()) Online::Instance()->lobby.Stat(player, key, value);
+}
+
+static void AS_Online_LobbyStatsPaused(bool paused) {
+    if (AS_Online_LobbyIsHost()) Online::Instance()->lobby.StatsPaused(paused);
+}
+
+// The arena's frozen result (online_arena.as FinishMatch), JSON: see Lobby::ArenaResult
+static void AS_Online_LobbyArenaResult(const std::string& json) {
+    if (AS_Online_LobbyIsHost()) Online::Instance()->lobby.ArenaResult(json, OnlineClockMs());
+}
+
+static void AS_Online_LobbyLaunched() {
+    if (AS_Online_LobbyIsHost()) {
+        Online::Instance()->lobby.Launched(OnlineClockMs());
+    }
+}
+
+static void AS_Online_LobbyBackToCamp() {
+    if (AS_Online_LobbyIsHost()) {
+        Online::Instance()->lobby.BackToCamp(OnlineClockMs());
+    }
 }
 
 bool AS_Online_JoinPublicGame(const std::string& lobby) {
@@ -6159,6 +6288,41 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("string Online_PublicGames()", asFUNCTION(AS_Online_PublicGames), asCALL_CDECL);
     context->RegisterGlobalFunction("string Online_GetVersion()", asFUNCTION(AS_Online_GetVersion), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_JoinPublicGame(const string &in lobby)", asFUNCTION(AS_Online_JoinPublicGame), asCALL_CDECL);
+    // Overgrowth Online lobbies, "the camp" (docs_lobby_plan.md)
+    context->RegisterGlobalFunction("bool Online_LobbyOpen(const string &in camp_path, const string &in card_json)", asFUNCTION(AS_Online_LobbyOpen), asCALL_CDECL,
+                                    "Overgrowth Online: before Online_Host: the session gathers in this camp level first");
+    context->RegisterGlobalFunction("bool Online_LobbyActive()", asFUNCTION(AS_Online_LobbyActive), asCALL_CDECL,
+                                    "Overgrowth Online: this session has a camp (a lobby)");
+    context->RegisterGlobalFunction("bool Online_LobbyIsHost()", asFUNCTION(AS_Online_LobbyIsHost), asCALL_CDECL,
+                                    "Overgrowth Online: this machine runs the camp");
+    context->RegisterGlobalFunction("bool Online_LobbyInCamp()", asFUNCTION(AS_Online_LobbyInCamp), asCALL_CDECL,
+                                    "Overgrowth Online: this level is the camp");
+    context->RegisterGlobalFunction("string Online_LobbyJson()", asFUNCTION(AS_Online_LobbyJson), asCALL_CDECL,
+                                    "Overgrowth Online: the whole lobby as JSON (state, roster, card, site)");
+    context->RegisterGlobalFunction("void Online_DressingRoom(const string &in level)", asFUNCTION(AS_Online_DressingRoom), asCALL_CDECL,
+                                    "Overgrowth Online: this level, loaded offline, opens as the dressing room (Your character); empty: none");
+    context->RegisterGlobalFunction("string Online_LobbyOpposition()", asFUNCTION(AS_Online_LobbyOpposition), asCALL_CDECL,
+                                    "Overgrowth Online: an arena card with nobody to face: why (else empty)");
+    context->RegisterGlobalFunction("string Online_LobbyState()", asFUNCTION(AS_Online_LobbyState), asCALL_CDECL,
+                                    "Overgrowth Online: camp, countdown, playing; empty without a camp");
+    context->RegisterGlobalFunction("float Online_LobbyCountdown()", asFUNCTION(AS_Online_LobbyCountdown), asCALL_CDECL,
+                                    "Overgrowth Online: seconds until the expedition leaves (0 outside a countdown)");
+    context->RegisterGlobalFunction("string Online_LobbyCampPath()", asFUNCTION(AS_Online_LobbyCampPath), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_LobbyCard()", asFUNCTION(AS_Online_LobbyCard), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyRequest(const string &in kind, const string &in value)", asFUNCTION(AS_Online_LobbyRequest), asCALL_CDECL,
+                                    "Overgrowth Online: ask the host (\"ready\" \"1\"/\"0\")");
+    context->RegisterGlobalFunction("void Online_LobbySetCard(const string &in card_json)", asFUNCTION(AS_Online_LobbySetCard), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbySetSite(const string &in key, const string &in value)", asFUNCTION(AS_Online_LobbySetSite), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_LobbyStart(bool force)", asFUNCTION(AS_Online_LobbyStart), asCALL_CDECL,
+                                    "Overgrowth Online: host: the countdown starts; empty, or why not");
+    context->RegisterGlobalFunction("void Online_LobbyCancel()", asFUNCTION(AS_Online_LobbyCancel), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_CampAction(const string &in, int, const string &in)", asFUNCTION(AS_Online_CampAction), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_LobbyPreset(const string &in, const string &in)", asFUNCTION(AS_Online_LobbyPreset), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyStat(int, const string &in, int)", asFUNCTION(AS_Online_LobbyStat), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyStatsPaused(bool)", asFUNCTION(AS_Online_LobbyStatsPaused), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyArenaResult(const string &in)", asFUNCTION(AS_Online_LobbyArenaResult), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyLaunched()", asFUNCTION(AS_Online_LobbyLaunched), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_LobbyBackToCamp()", asFUNCTION(AS_Online_LobbyBackToCamp), asCALL_CDECL);
     // Overgrowth Online: the script API for mods (Docs/Markdown/Overgrowth Online Script API.md)
     context->RegisterGlobalFunction("int Online_ApiVersion()", asFUNCTION(AS_Online_ApiVersion), asCALL_CDECL,
                                     "Overgrowth Online: the script API's version (1)");
@@ -6528,7 +6692,8 @@ std::string AS_GetConfigValueString(std::string string) {
     if (string == "overall") {
         return config.GetSettingsPreset();
     } else if (string == "difficulty_preset") {
-        return config.GetClosestDifficulty();
+        int d = Online::Instance()->lobby.Difficulty();
+        return d < 0 ? config.GetClosestDifficulty() : config.GetDifficultyPresets()[d];
     } else {
         return config[string].str();
     }
@@ -6582,6 +6747,10 @@ ParsedConfigValue& ParsedConfig(const std::string& key, const std::string& text)
 }  // namespace
 
 float AS_GetConfigValueFloat(const std::string& string) {
+    if (string == "game_difficulty") {
+        int d = Online::Instance()->lobby.Difficulty();
+        if (d >= 0) return std::min(1.0f, 0.5f * d);  // (Insane: Expert's, and its AI below)
+    }
     const StringVariant& variant = config[string];
     ParsedConfigValue& value = ParsedConfig(string, variant.raw());
     if (!value.have_number) {
@@ -6592,6 +6761,14 @@ float AS_GetConfigValueFloat(const std::string& string) {
 }
 
 bool AS_GetConfigValueBool(const std::string& string) {
+    if (string == "auto_ledge_grab" || string == "tutorials") {
+        int d = Online::Instance()->lobby.Difficulty();
+        if (d >= 0) return d < 2;
+    }
+    if (string == "insane_ai") {  // (a camp's game: its card's, story difficulty or bot skill)
+        int insane = Online::Instance()->lobby.InsaneAI();
+        if (insane >= 0) return insane != 0;
+    }
     const StringVariant& variant = config[string];
     ParsedConfigValue& value = ParsedConfig(string, variant.raw());
     if (!value.have_flag) {

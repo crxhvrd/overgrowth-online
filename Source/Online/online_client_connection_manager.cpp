@@ -33,7 +33,7 @@
 
 bool ClientConnectionManager::IsEveryClientLoaded() const {
     for (auto& it : connection_states) {
-        if (!it.second.actor.finished_loading) {
+        if (Online::Instance()->lobby.Admitted(it.first) && !it.second.actor.finished_loading) {
             return false;
         }
     }
@@ -75,13 +75,19 @@ void ClientConnectionManager::AddConnection(const PeerID peer_id, const NetConne
 }
 
 void ClientConnectionManager::ResetConnections() {
-    connection_states.clear();
+    // No second prompt for established players. A pending decision or
+    // password challenge survives the load, without a parallel level send.
     for (auto& peer : Online::Instance()->GetPeers()) {
+        if (!Online::Instance()->lobby.Admitted(peer.peer_id)) continue;
+        connection_states.erase(peer.peer_id);
         connection_states.emplace(std::piecewise_construct, std::make_tuple(peer.peer_id), std::make_tuple(new StateVersionCheck(), PendingConnection(peer.conn_id)));
     }
 }
 
 void ClientConnectionManager::ApplyPackage(const PeerID peer_id, PCSBuildVersionMessage* build_version) {
+    if (!HasConnection(peer_id) || connection_states.at(peer_id).actor.received_version) return;
+    connection_states[peer_id].actor.password_hash = build_version->password_hash.substr(0, 64);
+    connection_states[peer_id].actor.ticket = build_version->ticket.substr(0, 64);
     connection_states[peer_id].actor.received_version = true;
     connection_states[peer_id].actor.build_id = build_version->build_id;
     connection_states[peer_id].actor.oo_version = build_version->oo_version;
@@ -92,6 +98,7 @@ void ClientConnectionManager::ApplyPackage(const PeerID peer_id, PCSLoadingCompl
 }
 
 void ClientConnectionManager::ApplyPackage(const PeerID peer_id, PCSClientParametersMessage* client_parameters) {
+    if (!HasConnection(peer_id) || connection_states.at(peer_id).actor.received_client_params) return;
     connection_states[peer_id].actor.player_name = client_parameters->player_name;
     connection_states[peer_id].actor.active_mods_string = client_parameters->enabled_mods_string;
     connection_states[peer_id].actor.received_client_params = true;

@@ -25,6 +25,15 @@
 #include "aircontrols_params.as"
 #include "aschar.as"
 #include "situationawareness.as"
+#include "ai/brain.as"
+#include "ai/mind.as"
+#include "ai/combat.as"
+#include "ai/condition.as"
+#include "ai/exchange.as"
+#include "ai/blades.as"
+#include "ai/exits.as"
+#include "ai/habits.as"
+#include "ai/roles.as"
 // TODO: Switch to per-frame debug draw, and move path debug from enemycontroldebug.as to here?
 #include "enemycontroldebug.as"
 
@@ -176,6 +185,7 @@ float last_dodged_time = 0.0;
 
 void SetChaseTarget(int target) {
     if(chase_target_id != target) {
+        if(aio_bind_active) AIOClearTargetReads();
         chase_target_id = target;
         target_history.Initialize();
 
@@ -256,6 +266,7 @@ bool ActiveBlocking() {
 
 
 void AIMovementObjectDeleted(int id) {
+    if(aio_bind_active) AIOForgetFighter(id);
     situation.MovementObjectDeleted(id);
 
     if(ally_id == id) {
@@ -296,7 +307,7 @@ void AIMovementObjectDeleted(int id) {
 }
 
 int IsUnaware() {
-    return (goal == _patrol || (goal == _investigate && goal != _investigate_attack) || startled || always_unaware) ? 1 : 0;
+    return (goal == _patrol || (goal == _investigate && sub_goal != _investigate_attack) || startled || always_unaware) ? 1 : 0;
 }
 
 int IsAggro() {
@@ -316,7 +327,10 @@ void ResetMind() {
     situation.clear();
     got_hit_by_leg_cannon_count = 0;
     path_find_type = _pft_nav_mesh;
-    float awake_time = 0.0f;
+    if(aio_bind_active) {
+        awake_time = 0.0f;
+        AIOResetAttackMemory();
+    }
 }
 
 int IsIdle() {
@@ -788,6 +802,21 @@ void NotifySound(int created_by_id, vec3 pos, SoundType type) {
 
         if(ReadCharacterID(created_by_id).GetIntVar("knocked_out") != _awake) {
             ignore_sound = true;
+
+            // Overhaul: an ally's death cry is sent after it drops, so vanilla never heard it
+            if(aio_on && aio_ally_cries && type == _sound_type_voice && this_mo.OnSameTeam(ReadCharacterID(created_by_id))) {
+                if(goal == _patrol) {
+                    Startle();
+                    this_mo.PlaySoundGroupVoice("suspicious", 0.0f);
+                }
+
+                nav_target = pos;
+                SetGoal(_investigate);
+                SetSubGoal(_investigate_urgent);
+                investigate_target_id = created_by_id;
+                if(aio_log) AIOLog("heard_ally_down ally=" + created_by_id);
+                return;
+            }
         }
 
         if(goal != _patrol && int(type) == -1) {
@@ -848,14 +877,18 @@ void NotifySound(int created_by_id, vec3 pos, SoundType type) {
 }
 
 void HandleAIEvent(AIEvent event) {
+    AIOOnParkourEvent(event);
+
     switch(event) {
         case _ragdolled: {
             float max_roll_delay = mix(2.0f, 1.0f, game_difficulty);
             roll_after_ragdoll_delay = RangedRandomFloat(0.1f, max_roll_delay);
+            AIOOnRagdolled();
             break;
         }
         case _jumped:
             has_jump_target = false;
+            AIOOnJumped();
 
             if(trying_to_climb == _jump) {
                 trying_to_climb = _wallrun;
@@ -880,9 +913,12 @@ void HandleAIEvent(AIEvent event) {
             break;
         case _attacking:
             ground_punish_decision = -1;
+            AIOOnAttackStart();
+            AIOMindOnAttackStart();
             break;
         case _thrown:
             will_throw_counter = RangedRandomFloat(0.0f, 1.0f) < g_throw_counter_probability * (game_difficulty * game_difficulty);
+            AIOMindOnThrown();
             break;
         case _can_climb:
             trying_to_climb = _jump;
@@ -890,14 +926,18 @@ void HandleAIEvent(AIEvent event) {
         case _dodged:
             throw_after_active_block = true;
             last_dodged_time = time;
+            if(aio_log) AIOLog("dodged");
             break;
         case _attempted_throw:
             last_throw_attempt_time = time;
             break;
         case _attack_failed:
             dont_attack_before = time + RangedRandomFloat(0.0, 1.4);
+            AIOMindOnAttackFailed();  // Overhaul: remember the block, wait by personality
             break;
         case _activeblocked: {
+            AIOOnActiveBlocked();
+
             float temp_block_followup = p_block_followup;
 
             if(sub_goal == _provoke_attack) {
@@ -1020,6 +1060,12 @@ void MindReceiveMessage(string msg) {
         escort_id = id;
     } else if(token == "excuse_me") {
         move_delay = 1.0f;
+    } else if(token == "aio_jk_lesson") {
+        aio_jk_lessons = min(6.0f, aio_jk_lessons + 1.0f);  // an ally was hit by a jump kick
+    } else if(token == "aio_settings_changed") {
+        aio_settings_next = 0.0f;  // the in-game menu changed something: re-read now
+    } else if(token == "aio_jk_seen") {
+        aio_jk_lessons = min(6.0f, aio_jk_lessons + 0.25f);  // an ally saw a jump kick coming
     } else if(token == "jumping_to_attack_you") {
         token_iter.FindNextToken(msg);
         int id = atoi(token_iter.GetToken(msg));
@@ -1098,11 +1144,14 @@ AISubGoal PickAttackSubGoal() {
     AISubGoal target_goal = _defend;
     bool is_currently_agressive = false;
 
-    if(game_difficulty < 0.25 || species == _wolf) {
+    if(aio_judge_exchange && on_ground && chase_target_id != -1 && MovementObjectExists(chase_target_id) &&
+            AIOJudgingGround(ReadCharacterID(chase_target_id))) {
+        target_goal = AIOHasExchange() && aio_exchange.hold ? _defend : _rush_and_attack;
+    } else if(game_difficulty < 0.25 || species == _wolf) {
         target_goal = _rush_and_attack;
     } else {
         bool is_group_leader = group_leader == -1 && followers.size() > 0;
-        is_currently_agressive = RangedRandomFloat(0.0f, 1.0f) < (p_aggression + (is_group_leader ? 0.125 : 0.0));
+        is_currently_agressive = RangedRandomFloat(0.0f, 1.0f) < (p_aggression + (is_group_leader ? 0.125 : 0.0) + AIOAggressionBonus());
     }
 
     if(is_currently_agressive) {
@@ -1161,7 +1210,7 @@ AISubGoal PickAttackSubGoal() {
             target_on_ground_time = the_time;
 
             if(ground_punish_decision == -1) {
-                if((RangedRandomFloat(0.0f, 1.0f) < mix(0.0, p_ground_aggression, game_difficulty))) {
+                if((RangedRandomFloat(0.0f, 1.0f) < AIOGroundPunishChance())) {
                     ground_punish_decision = 1;
                 } else {
                     ground_punish_decision = 0;
@@ -1190,7 +1239,8 @@ AISubGoal PickAttackSubGoal() {
     }
 
     // If following a group leader, and already rushing in, don't attack
-    if(group_leader != -1 && (target_goal == _rush_and_attack || target_goal == _wait_and_attack)) {
+    // (Overhaul group tactics share attack turns instead, see AIOAdjustAttackSubGoal)
+    if(!(aio_on && aio_group) && group_leader != -1 && (target_goal == _rush_and_attack || target_goal == _wait_and_attack)) {
         target_goal = _provoke_attack;
     }
 
@@ -1199,13 +1249,14 @@ AISubGoal PickAttackSubGoal() {
         target_goal = _provoke_attack;
     }
 
-    return target_goal;
+    return AIOAdjustAttackSubGoal(target_goal);
 }
 
 bool instant_range_change = true;
 
 void SetSubGoal(AISubGoal sub_goal_) {
     if(sub_goal != sub_goal_) {
+        if(aio_bind_active) will_counter_jump_kick = false;
         sub_goal_pick_time = time + (game_difficulty >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
         instant_range_change = true;
 
@@ -1269,7 +1320,7 @@ int GetClosestKnownThreat() {
     return closest_enemy;
 }
 
-void CheckForNearbyWeapons() {
+void CheckForNearbyWeapons(const Timestep &in ts) {
     if(species != _wolf && get_weapon_time < kMaxGetWeaponTime) {
         bool wants_to_get_weapon = false;
 
@@ -1304,7 +1355,8 @@ void CheckForNearbyWeapons() {
                 }
             } */
 
-            int nearest_weapon = GetNearestPickupableWeapon(this_mo.position, 10.0);
+            int nearest_weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f) :
+                                 GetNearestPickupableWeapon(this_mo.position, aio_on ? 14.0 : 10.0);
 
             if(nearest_weapon != -1) {
                 ItemObject@ io = ReadItemID(nearest_weapon);
@@ -1323,11 +1375,12 @@ void CheckForNearbyWeapons() {
 
         if(wants_to_get_weapon) {
             if(get_weapon_delay >= 0.0f) {
-                get_weapon_delay -= time_step;
+                get_weapon_delay -= aio_blade_judge ? ts.step() : time_step;  // (stock: one tick for each of ours)
             } else {
                 old_goal = goal;
                 old_sub_goal = sub_goal;
                 SetGoal(_get_weapon);
+                if(aio_log) AIOLog("get_weapon item=" + weapon_target_id);
             }
         } else {
             get_weapon_delay = kGetWeaponDelay;
@@ -1790,7 +1843,7 @@ void UpdateBrain(const Timestep &in ts) {
                 }
             }
 
-            CheckForNearbyWeapons();
+            CheckForNearbyWeapons(ts);
 
             if(sub_goal_pick_time + 10.0 < time) {
                 SetGoal(_patrol);
@@ -1807,7 +1860,7 @@ void UpdateBrain(const Timestep &in ts) {
     }
     case _attack: {
         int old_chase_target_id = chase_target_id;
-        SetChaseTarget(GetClosestKnownThreat());
+        SetChaseTarget(AIOChooseTarget(GetClosestKnownThreat()));
 
         if(!hostile || chase_target_id == -1) {
             // Target defeated, victory
@@ -1908,14 +1961,17 @@ void UpdateBrain(const Timestep &in ts) {
 
         AISubGoal target_goal = _unknown;
 
-        if(sub_goal_pick_time < time) {
+        bool reconsider = aio_judge_exchange && AIOPlanExchange(target);
+        if(reconsider || sub_goal_pick_time < time) {
             switch(sub_goal) {
                 case _wait_and_attack:
                 case _rush_and_attack:
                 case _defend:
                 case _provoke_attack:
+                case _surround_target:
+                case _escape_surround:
                     target_goal = PickAttackSubGoal();
-                    sub_goal_pick_time = time + (game_difficulty >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
+                    if(!AIOHasExchange()) sub_goal_pick_time = time + (game_difficulty >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
                     break;
             }
          }
@@ -1939,6 +1995,7 @@ void UpdateBrain(const Timestep &in ts) {
 
         if(target_goal != _unknown) {
             SetSubGoal(target_goal);
+            if(AIOHasExchange()) sub_goal_pick_time = aio_exchange.until;
         }
 
         switch(sub_goal) {
@@ -1968,7 +2025,9 @@ void UpdateBrain(const Timestep &in ts) {
             ai_attacking = true;
             break;
         case _defend:
-            if(CheckRangeChange(ts)) {
+            if(AIOHasExchange() && aio_exchange.hold) {
+                target_attack_range = aio_exchange.tip;
+            } else if(CheckRangeChange(ts)) {
                 if(!combat_allowed) {
                     target_attack_range = RangedRandomFloat(3.0f, 5.0f);
                 } else {
@@ -1990,7 +2049,8 @@ void UpdateBrain(const Timestep &in ts) {
                 float cureved_game_difficulty = mix(0.1, 1.0, 1.0f - (game_difficulty - 1.0f) * (game_difficulty - 1.0f));
 
                 float temp_block_skill = p_block_skill * cureved_game_difficulty;
-                will_avoid_jump_kick = RangedRandomFloat(0.0f, 1.0f) < (temp_block_skill + got_hit_by_leg_cannon_count * 0.25);
+                float jump_kicks_seen = got_hit_by_leg_cannon_count + (aio_on ? aio_jk_lessons * 0.5f : 0.0f);
+                will_avoid_jump_kick = RangedRandomFloat(0.0f, 1.0f) < (temp_block_skill + jump_kicks_seen * 0.25);
 
                 float temp_aggression = p_aggression * cureved_game_difficulty;
                 will_counter_jump_kick = !will_avoid_jump_kick && RangedRandomFloat(0.0f, 1.0f) < temp_aggression;
@@ -2026,6 +2086,10 @@ void UpdateBrain(const Timestep &in ts) {
 
             ai_attacking = true;
 
+            break;
+        case _surround_target:  // Overhaul: circling to a flank, see AIOSurroundMovement
+        case _escape_surround:  // Overhaul: stepping out of a surround, see AIOEscapeMovement
+            ai_attacking = false;
             break;
         }
 
@@ -2067,7 +2131,7 @@ void UpdateBrain(const Timestep &in ts) {
             DebugText(this_mo.getID() + "Known allies: ", this_mo.getID() + " Known allies: " + allies, 0.5f);
         }
 
-        CheckForNearbyWeapons();
+        CheckForNearbyWeapons(ts);
 
         if(!omniscient && time - target_history.LastUpdated() > 2.0) {
             SetGoal(_investigate);
@@ -2089,7 +2153,7 @@ void UpdateBrain(const Timestep &in ts) {
             char.ReceiveScriptMessage("escort_me " + this_mo.getID());
         }
 
-        CheckForNearbyWeapons();
+        CheckForNearbyWeapons(ts);
         break;
     }
     case _get_weapon:
@@ -2097,7 +2161,7 @@ void UpdateBrain(const Timestep &in ts) {
                 !ItemExists(weapon_target_id) ||
                 !IsItemPickupable(ReadItemID(weapon_target_id)) ||
                 distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > 15.0 * 15.0 ||
-                get_weapon_time > kMaxGetWeaponTime) {
+                get_weapon_time > kMaxGetWeaponTime || (old_goal == _attack && !AIOFetchSafe(ReadItemID(weapon_target_id).GetPhysicsPosition(), true))) {
             SetGoal(old_goal);
             SetSubGoal(old_sub_goal);
         }
@@ -2161,6 +2225,7 @@ void UpdateBrain(const Timestep &in ts) {
         }
     }
 
+    AIOUpdate(ts);
     DebugDrawAIPath();
 }
 
@@ -2226,6 +2291,10 @@ bool struggle_crouch = false;
 float struggle_crouch_change_time = 0.0f;
 
 bool WantsToCrouch() {
+    if(AIOWantsDuck()) {
+        return true;
+    }
+
     if(goal == _struggle) {
         return struggle_crouch;
     }
@@ -2259,6 +2328,10 @@ void BrainSpeciesUpdate() {
 }
 
 bool WantsToThrowItem() {
+    if(aio_on) {
+        return AIOConsumeThrow();  // decided in AIOUpdateThrow; covers the cat and dog rules below
+    }
+
     int primary_weapon_id = weapon_slots[primary_weapon_slot];
     int secondary_weapon_id = weapon_slots[secondary_weapon_slot];
 
@@ -2300,7 +2373,7 @@ bool WantsToThrowEnemy() {
     if(last_throw_attempt_time > time - kThrowDelay) {
         return false;
      } else {
-        return throw_after_active_block;
+        return throw_after_active_block || AIOWantsThrowBlocker();
     }
 }
 
@@ -2315,7 +2388,7 @@ bool WantsToRoll() {
 }
 
 bool WantsToFeint() {
-    return false;
+    return AIOWantsToFeint();
 }
 
 vec3 GetTargetJumpVelocity() {
@@ -2330,13 +2403,21 @@ bool WantsToJump() {
     if(species == _wolf) {
         return false;
     } else {
-        return has_jump_target || trying_to_climb == _jump;
+        return has_jump_target || trying_to_climb == _jump || AIOWantsHop();
     }
 }
 
 bool WantsToAttack() {
     if(species == _wolf && block_stunned > 0.5) {
         return false;
+    }
+
+    if(AIOWantsAirAttack()) {
+        return true;
+    }
+
+    if(AIOTakeoffPending() || (aio_on && aio_air_judge && !on_ground)) {
+        return false;  // (in the air: only the flying kicks above)
     }
 
     if(ai_attacking && !startled && combat_allowed) {
@@ -2353,6 +2434,10 @@ bool WantsToRollFromRagdoll() {
 
     if(!CanRoll()) {
         roll_after_ragdoll_delay = max(ragdoll_time + 1.0, roll_after_ragdoll_delay);
+    }
+
+    if(AIOWantsRollUp()) {
+        return true;
     }
 
     if(ragdoll_time > roll_after_ragdoll_delay && combat_allowed && !startled && goal == _attack) {
@@ -2378,7 +2463,14 @@ bool ShouldDefend(BlockOrDodge bod) {
         return false;
     }
 
-    MovementObject @char = ReadCharacterID(chase_target_id);
+    aio_defend_id = AIODefendId();
+    MovementObject @char = ReadCharacterID(aio_defend_id);
+
+    // A blade we can't block (bare hands, a knife): the same moment is a dodge, as a player does
+    // it; it leaves the attacker open. No quicker, and it fails as often as a block does
+    if(AIOMustDodge(char)) {
+        return bod == DODGE;
+    }
 
     if((bod == BLOCK && char.GetIntVar("state") == _attack_state) ||
             (bod == DODGE && char.GetIntVar("knife_layer_id") != -1)) {
@@ -2425,7 +2517,7 @@ bool WantsToStartActiveBlock(const Timestep &in ts) {
     bool should_block = ShouldDefend(BLOCK);
 
     if(should_block && !going_to_block) {
-        MovementObject @char = ReadCharacterID(chase_target_id);
+        MovementObject @char = ReadCharacterID(aio_defend_id);
         block_delay = char.rigged_object().anim_client().GetTimeUntilEvent("blockprepare");
 
         if(block_delay != -1.0f) {
@@ -2471,7 +2563,7 @@ bool WantsToDodge(const Timestep &in ts) {
     bool should_block = ShouldDefend(DODGE);
 
     if(should_block && !going_to_dodge) {
-        MovementObject @char = ReadCharacterID(chase_target_id);
+        MovementObject @char = ReadCharacterID(aio_defend_id);
         dodge_delay = char.rigged_object().anim_client().GetTimeUntilEvent("blockprepare");
 
         if(dodge_delay != -1.0f) {
@@ -2510,19 +2602,19 @@ bool WantsToFlip() {
 }
 
 bool WantsToAccelerateJump() {
-    return trying_to_climb == _wallrun;
+    return trying_to_climb == _wallrun || AIOWantsHopBoost();
 }
 
 bool WantsToGrabLedge() {
-    return trying_to_climb == _wallrun || trying_to_climb == _climb_up;
+    return trying_to_climb == _wallrun || trying_to_climb == _climb_up || AIOWantsLedgeGrab();
 }
 
 bool WantsToJumpOffWall() {
-    return false;
+    return AIOWantsWallJump();
 }
 
 bool WantsToFlipOffWall() {
-    return false;
+    return AIOWantsWallFlip();
 }
 
 bool WantsToCancelAnimation() {
@@ -3035,7 +3127,7 @@ vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float 
                path_find_point = predict_path_output.start_pos;
                climb_dir = predict_path_output.normal;
                path_find_give_up_time = 2.0f;
-           } else if(predict_path_output.type == _ppt_drop) {
+           } else if(predict_path_output.type == _ppt_drop && AIOSafeDrop(predict_path_output.start_pos, predict_path_output.end_pos)) {
                path_find_type = _pft_drop;
                path_find_point = predict_path_output.start_pos;
                path_find_give_up_time = 2.0f;
@@ -3131,7 +3223,7 @@ vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float 
 
 vec3 GetDodgeDirection() {
     if(chase_target_id != -1) {
-        MovementObject @char = ReadCharacterID(chase_target_id);
+        MovementObject @char = ReadCharacterID(aio_exit_judge && aio_defend_id != -1 && MovementObjectExists(aio_defend_id) ? aio_defend_id : chase_target_id);
         return normalize(this_mo.position - char.position);
     } else {
         Log(error, "Trying to dodge non-existant chase target attack");
@@ -3140,7 +3232,7 @@ vec3 GetDodgeDirection() {
 }
 
 vec3 GetChaseTargetPosition(vec3 &out target_react_pos) {
-    float target_react_time = 0.1f;  // How slow AI is to react to changes
+    float target_react_time = aio_on ? mix(0.15f, 0.04f, game_difficulty) : 0.1f;  // How slow AI is to react to changes
     target_react_pos = target_history.GetPos(time - target_react_time);
     vec3 target_react_vel = target_history.GetVel(time - target_react_time);
 
@@ -3168,12 +3260,26 @@ vec3 GetChaseTargetPosition(vec3 &out target_react_pos) {
 }
 
 vec3 GetAttackMovement() {
+    vec3 aio_move;
+
+    if(AIOMovementOverride(aio_move)) {
+        return AIONoBackpedal(aio_move);
+    }
+
     if(combat_allowed || chase_allowed) {
         vec3 target_react_pos;
         vec3 target_point = GetChaseTargetPosition(target_react_pos);
 
         if(sub_goal == _knock_off_ledge && distance_squared(target_react_pos, this_mo.position) < 7.0) {
             return normalize(target_react_pos - this_mo.position);
+        }
+
+        if(aio_on && sub_goal == _surround_target) {
+            return AIOSurroundMovement(target_react_pos);
+        }
+
+        if(aio_on && sub_goal == _escape_surround) {
+            return AIONoBackpedal(AIOEscapeMovement());
         }
 
         vec3 ret = GetMovementToPoint(target_point, max(0.2f, 1.0f - target_attack_range), target_attack_range, strafe_vel);
@@ -3185,7 +3291,7 @@ vec3 GetAttackMovement() {
             char.ReceiveScriptMessage("jumping_to_attack_you " + this_mo.getID());
         }
 
-        return ret;
+        return AIONoBackpedal(AIOFootwork(ret));
     } else {
         return vec3(0.0f);
     }
@@ -3212,6 +3318,10 @@ vec3 struggle_dir;
 
 vec3 GetInvestigateTargetPos() {
     if(sub_goal == _investigate_attack) {
+        if(aio_on) {
+            return AIOPredictLostTarget();
+        }
+
         vec3 target_react_pos;
         return target_history.GetPos(time);  // GetChaseTargetPosition(target_react_pos);
     } else if(investigate_target_id == -1) {
@@ -3339,6 +3449,12 @@ vec3 GetRepulsorForce() {
 }
 
 vec3 GetTargetVelocity() {
+    vec3 aio_steer;
+
+    if(AIOHopEdgeSteer(aio_steer)) {
+        return aio_steer;  // Overhaul: mid-hop, keep the landing on walkable ground
+    }
+
     vec3 base_target_velocity = GetBaseTargetVelocity();
     vec3 target_vel = base_target_velocity;
 
@@ -3358,12 +3474,18 @@ void ChooseAttack(bool front, string &out attack_str) {
     attack_str = "";
 
     if(on_ground) {
-        int choice = rand() % 3;
+        bool judged = aio_judge_exchange && target_id != -1 && sub_goal != _knock_off_ledge &&
+            AIOJudgingGround(ReadCharacterID(target_id));
+        int choice = judged ? 0 : rand() % 3;
 
         if(sub_goal == _knock_off_ledge) {
             choice = 0;
         }
 
+        if(aio_bind_active && (sub_goal != _avoid_jump_kick || target_id != chase_target_id ||
+                target_id == -1 || ReadCharacterID(target_id).GetBoolVar("on_ground"))) {
+            will_counter_jump_kick = false;
+        }
         if(will_counter_jump_kick) {
             choice = 1;
         }
@@ -3374,6 +3496,24 @@ void ChooseAttack(bool front, string &out attack_str) {
             attack_str = "moving";
         } else {
             attack_str = "low";
+        }
+
+        if(sub_goal != _knock_off_ledge && !will_counter_jump_kick) {
+            if(judged) {
+                attack_str = AIOExchangeAttack(ReadCharacterID(target_id));
+            } else {
+                AIOSmartAttack(attack_str);  // by what lands (aio_combat.as)
+                AIOAdaptAttack(attack_str);
+                AIOVaryAttack(attack_str);
+            }
+        }
+
+        if(!judged && (aio_bind_active ? aio_force_low : AIOConsumeForceLow())) {
+            attack_str = "low";  // sweep after ducking under a high attack
+        }
+
+        if(sub_goal != _knock_off_ledge && !will_counter_jump_kick) {
+            AIOAttackVeto(attack_str);  // nothing high at a crouch, nothing low at a jump
         }
     } else {
         attack_str = "air";

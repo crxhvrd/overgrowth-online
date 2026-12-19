@@ -1,3 +1,4 @@
+#include "camp/chapter.as"
 #include "save/linear.as"
 // (Overgrowth Online: no campaign_common.as include: the file never shipped, every start logged it missing)
 
@@ -68,16 +69,16 @@ void ReceiveMessage(string msg) {
 
             if( IsLastLevel(curr_id) ) {
                 //We can roll credits here maybe.
-                SendLevelMessage("go_to_main_menu");		
+                if(!CampChapterEnd("")) SendLevelMessage("go_to_main_menu");
             } else {
                 string next_level_id = GetFollowingLevel(curr_id);
                 if(next_level_id != ""){
                     UnlockLevel(next_level_id); 
 
-                    LoadLevelID(next_level_id);
+                    if(!CampChapterEnd(next_level_id)) LoadLevelID(next_level_id);
                 } else {
                     Log(error, "unexpected error" );
-                    SendLevelMessage("go_to_main_menu");		
+                    if(!CampChapterEnd("")) SendLevelMessage("go_to_main_menu");
                 }
             }
         } else {
@@ -85,9 +86,9 @@ void ReceiveMessage(string msg) {
             string curr_id = GetCurrLevelID();
             if(IsLastLevel(curr_id) == false) {
                 string next_level_id = GetFollowingLevel(curr_id);
-                LoadLevelID(next_level_id);
+                if(!CampChapterEnd(next_level_id)) LoadLevelID(next_level_id);
             } else {
-                SendLevelMessage("go_to_main_menu");		
+                if(!CampChapterEnd("")) SendLevelMessage("go_to_main_menu");
             }
         }
     }

@@ -24,7 +24,7 @@ import time
 
 from .instance import TEST_DIR, TOOLS
 from .scenarios import PROFILES, join, wait_loaded
-from .render_suite import _scene_instance, _battle_keys, BATTLE_MAP
+from .render_suite import _scene_instance
 from .online_mod_suite import OVERHAUL
 
 REFS = TEST_DIR + "/references/perf_plan"
@@ -36,8 +36,7 @@ PER = {"char_update_ms": "_movement_object # update", "script_call_ms": "Angelsc
        "animation_ms": "RiggedObject Update()", "step_ms": "Timestep", "physics_step_ms": "Bullet world update",
        "bullet_solve_ms": "stepSimulation", "contact_scripts_ms": "Collision effects", "particles_step_ms": "Looping through all particles"}
 LEVELS = [("slaver_path", "Data/Levels/og_story/02_Slaver_Camp.xml", None),
-          ("raider_camp", "Data/Levels/LugaruStory/Raider_camp.xml", None),
-          ("battle_16", None, 2), ("battle_48", None, 6), ("battle_96", None, 12)]
+          ("raider_camp", "Data/Levels/LugaruStory/Raider_camp.xml", None)]
 
 
 def _frames(inst, windows):
@@ -125,9 +124,6 @@ def _scene(ctx, name, renderer, level, per_team, profile=False):
     keys = {"frame_timers": "1", "frame_timers_cpu": "0", "renderer": renderer}
     keys.update(PLAYER_KEYS)
     mods = []
-    if per_team is not None:
-        keys.update(_battle_keys(per_team=per_team))
-        level, mods = "Data/Levels/" + BATTLE_MAP, [OVERHAUL]
     inst = _scene_instance(ctx, f"perf_{renderer}_{name}", level, keys, mods=mods, width=SIZE[0], height=SIZE[1])
     try:
         # (warm up: streaming, shaders; a battle until its fighters are all in)

@@ -29,6 +29,8 @@ struct PendingConnection {
     NetConnectionID net_connection_id;
 
     // Request replies
+    std::string password_hash, ticket;
+    double expires = 0;
     int build_id = 0;
     std::string oo_version;  // Overgrowth Online: the client's package version
     bool received_version = false;

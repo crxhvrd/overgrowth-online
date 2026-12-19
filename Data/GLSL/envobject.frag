@@ -327,6 +327,7 @@ in vec3 world_vert;
     in vec2 frag_tex_coords;
     in vec2 base_tex_coord;
     in mat3 tangent_to_world;
+    in float grass_dissolve;
 #elif defined(ITEM)
     #if !defined(DEPTH_ONLY)
         #if !defined(NO_VELOCITY_BUF)
@@ -1667,9 +1668,12 @@ void main() {
             #if defined(PLANT)
                 colormap.a = pow(colormap.a, max(0.1,min(1.0,3.0/length(ws_vertex))));
 
-                #if !defined(TERRAIN)
-                    colormap.a -= max(0.0, -1.0 + (length(ws_vertex)/max_distance * (1.0+rand(gl_FragCoord.xy)*0.5))*2.0);
-                #endif
+                // (Overgrowth Online: the stock thinned every blade's alpha from a third of
+                // max_distance on, so far grass looked wispy and filled out as you came near;
+                // now it stays whole and dissolves in place, envobject.vert's grass_dissolve)
+                if(grass_dissolve > 0.0 && grass_dissolve > rand(gl_FragCoord.xy)) {
+                    discard;
+                }
 
                 #if !defined(ALPHA_TO_COVERAGE)
                     if(colormap.a < 0.5){
@@ -1750,8 +1754,8 @@ void main() {
                 // (Overgrowth Online RT: the sun's traced shadow of the blade itself, where it's
                 // in the prepass (rt_grass: Raytrace::GrassInPrepass), else of what's just behind
                 // it, its ground, where that's close behind (within a quarter of its distance).
-                // The sun's shadow and the AO: grass keeps the game's own ambient, no GI (it
-                // darkened every field)
+                // The sun's shadow, the AO and GI's sky and bounces, as the ground round it has
+                // them: on the game's own ambient, grass read dark on ground that GI lights)
                 float rt_grass_ao = 1.0;
                 #if defined(RT_LIGHTING)
                     vec4 rt_grass = texelFetch(tex21, ivec2(gl_FragCoord.xy), 0);
@@ -1781,6 +1785,14 @@ void main() {
 
                 diffuse_color += decal_diffuse_color;  // Is zero if decals aren't enabled
 
+                #if defined(RT_LIGHTING) && defined(RT_GI)
+                if (rt_grass_here) {
+                    // (resolved toward the sky, the way rt_gi traces a blade: a thin card's own
+                    // normal would turn half of it away from the light its ground gets)
+                    diffuse_color += RtGiResolve(texelFetch(tex22, ivec2(gl_FragCoord.xy), 0), texelFetch(tex23, ivec2(gl_FragCoord.xy), 0).xyz,
+                                                 vec3(0.0, 1.0, 0.0)) * GetAmbientContrib(1.0) * rt_grass_ao;
+                } else
+                #endif
                 if(!use_amb_cube){
                     diffuse_color += LookupCubemapSimpleLod(ws_normal, spec_cubemap, 5.0) * GetAmbientContrib(1.0) * ambient_mult * env_ambient_mult * rt_grass_ao;
                 } else {

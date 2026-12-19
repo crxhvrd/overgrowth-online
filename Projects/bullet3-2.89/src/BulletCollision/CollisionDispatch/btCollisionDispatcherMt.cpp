@@ -57,13 +57,17 @@ btPersistentManifold* btCollisionDispatcherMt::getNewManifold(const btCollisionO
 		}
 	}
 	btPersistentManifold* manifold = new (mem) btPersistentManifold(body0, body1, 0, contactBreakingThreshold, contactProcessingThreshold);
+	manifold->m_index1a = -1;  // (not in the array yet)
 	if (!m_batchUpdating)
 	{
 		// batch updater will update manifold pointers array after finishing, so
 		// only need to update array when not batch-updating
 		//btAssert( !btThreadsAreRunning() );
+		m_manifoldsMutex.lock();
 		manifold->m_index1a = m_manifoldsPtr.size();
 		m_manifoldsPtr.push_back(manifold);
+		m_outsideBatch.push_back(manifold);
+		m_manifoldsMutex.unlock();
 	}
 
 	return manifold;
@@ -73,16 +77,21 @@ void btCollisionDispatcherMt::releaseManifold(btPersistentManifold* manifold)
 {
 	clearManifold(manifold);
 	//btAssert( !btThreadsAreRunning() );
+	m_manifoldsMutex.lock();
 	if (!m_batchUpdating)
 	{
 		// batch updater will update manifold pointers array after finishing, so
 		// only need to update array when not batch-updating
 		int findIndex = manifold->m_index1a;
-		btAssert(findIndex < m_manifoldsPtr.size());
-		m_manifoldsPtr.swap(findIndex, m_manifoldsPtr.size() - 1);
-		m_manifoldsPtr[findIndex]->m_index1a = findIndex;
-		m_manifoldsPtr.pop_back();
+		if (findIndex >= 0 && findIndex < m_manifoldsPtr.size() && m_manifoldsPtr[findIndex] == manifold)
+		{
+			m_manifoldsPtr.swap(findIndex, m_manifoldsPtr.size() - 1);
+			m_manifoldsPtr[findIndex]->m_index1a = findIndex;
+			m_manifoldsPtr.pop_back();
+		}
 	}
+	m_outsideBatch.remove(manifold);  // (a handful at most; not in it: nothing)
+	m_manifoldsMutex.unlock();
 
 	manifold->~btPersistentManifold();
 	if (m_persistentManifoldPoolAllocator->validPtr(manifold))
@@ -136,6 +145,10 @@ void btCollisionDispatcherMt::dispatchAllCollisionPairs(btOverlappingPairCache* 
 	btParallelFor(0, pairCount, m_grainSize, updater);
 	m_batchUpdating = false;
 
+	for (int i = 0; i < m_outsideBatch.size(); ++i)
+	{
+		m_outsideBatch[i]->m_index1a = -1;
+	}
 	// reconstruct the manifolds array to ensure determinism
 	m_manifoldsPtr.resizeNoInitialize(0);
 
@@ -152,5 +165,14 @@ void btCollisionDispatcherMt::dispatchAllCollisionPairs(btOverlappingPairCache* 
 	for (int i = 0; i < m_manifoldsPtr.size(); ++i)
 	{
 		m_manifoldsPtr[i]->m_index1a = i;
+	}
+	// the ones no pair owns (this step's predictive contacts): solved too, as by btCollisionDispatcher
+	for (int i = 0; i < m_outsideBatch.size(); ++i)
+	{
+		if (m_outsideBatch[i]->m_index1a == -1)
+		{
+			m_outsideBatch[i]->m_index1a = m_manifoldsPtr.size();
+			m_manifoldsPtr.push_back(m_outsideBatch[i]);
+		}
 	}
 }

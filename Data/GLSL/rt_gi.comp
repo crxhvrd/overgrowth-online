@@ -228,6 +228,31 @@ int OwnFoliage(vec3 pos, float dist) {
     return -1;
 }
 
+// On a surface of the scene (grass aside), to within the depth's precision
+bool OnWorld(vec3 pos, float dist) {
+    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
+    float span = 0.02 + dist * 0.004;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x07u, pos - dir * span, 0.0, dir, span * 2.0);
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
+            rayQueryConfirmIntersectionEXT(q);
+        }
+    }
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+
+// A grass card about this point, its alpha aside
+bool NearGrass(vec3 pos, float dist) {
+    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
+    float span = max(0.3, dist * 0.02);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x10u, pos - dir * span, 0.0, dir, span * 2.0);
+    while (rayQueryProceedEXT(q)) {
+    }
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+
 // Whether the pixel shows a grass blade (instance mask 0x10), by the same short ray
 bool IsGrass(vec3 pos, float dist) {
     vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
@@ -596,10 +621,12 @@ void main() {
     if (dot(n, to_camera) < 0.0) {
         n = -n;
     }
-    // (a grass blade's light is the sky's above its ground, as the game lit it: the depth's
-    // normal across thin cards is noise, half its rays went into the ground)
+    // (a grass blade's light is what comes down to its ground: the depth's normal across thin
+    // cards is noise, half its rays went into the ground. The drawn blades sway and the RT
+    // scene's stand still, so a blade's pixel may miss its card: then it's a point on no
+    // surface of the scene with a grass card about it, as in rt_shadow)
     int own = OwnFoliage(pos, dist);
-    if (own >= 0 && IsGrass(pos, dist)) {
+    if (own >= 0 ? IsGrass(pos, dist) : !OnWorld(pos, dist) && NearGrass(pos, dist)) {
         n = vec3(0.0, 1.0, 0.0);
     }
     uint seed = Hash(uint(p.x) + uint(p.y) * 65536u) ^ Hash(pc.info.z * 7919u + 3u);

@@ -31,6 +31,13 @@ public:
 
 protected:
 	bool m_batchUpdating;
+	// Overgrowth Online: btDiscreteDynamicsWorldMt's createPredictiveContacts makes manifolds in a
+	// btParallelFor, outside dispatchAllCollisionPairs. The mutex guards both arrays there (two
+	// threads grew m_manifoldsPtr at once). m_outsideBatch holds those manifolds: no pair owns
+	// them, so the array rebuilt from the pairs has to add them again. Left out, their index was
+	// stale, and releasing one with few manifolds left wrote in front of the array
+	btSpinMutex m_manifoldsMutex;
+	btAlignedObjectArray<btPersistentManifold*> m_outsideBatch;
 	int m_grainSize;
 };
 

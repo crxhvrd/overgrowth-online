@@ -30,6 +30,7 @@
 #include <UserInput/keycommands.h>
 
 #include <Internal/config.h>
+#include <Online/online.h>
 #include <Internal/timer.h>
 #include <Internal/profiler.h>
 
@@ -311,6 +312,10 @@ void Input::SetGrabMouse(bool grab) {
 
 void Input::HandleEvent(const SDL_Event& event) {
     PROFILER_ZONE(g_profiler_ctx, "Input::HandleEvent");
+    if (event.type == SDL_KEYDOWN || event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEWHEEL ||
+        (event.type == SDL_MOUSEMOTION && (event.motion.xrel || event.motion.yrel)) ||
+        event.type == SDL_JOYBUTTONDOWN || (event.type == SDL_JOYAXISMOTION && std::abs((int)event.jaxis.value) > 12000))
+        Online::Instance()->camp_input = true;
     // Redirect input events to the controller
     switch (event.type) {
         case SDL_WINDOWEVENT:

@@ -78,18 +78,12 @@ void BuildUI(){
     horizontal_buttons_holder.append(buttons_holder);
     left_panel.append(horizontal_buttons_holder);
 
-    string last_campaign_id = GetGlobalSave().GetValue("last_campaign_played");
-    Campaign camp = GetCampaign(last_campaign_id);  
-    if(camp.GetRequiresOnline() == false && camp.GetLevels().size() > 0 && GetConfigValueInt("difficulty_preset_value") != 0) {
-        AddButton("Continue", buttons_holder, forward_chevron);
-    }
-
-    AddButton("Play", buttons_holder, play_icon);
-    AddButton("Multiplayer", buttons_holder, online_icon);
-    AddButton("Settings", buttons_holder, settings_icon);
-    AddButton("Mods",     buttons_holder, mods_icon);
-    AddButton("Credits",  buttons_holder, media_icon);  // Overgrowth Online: back (the roll credits NVIDIA DLSS, as its licence asks)
-    AddButton("Exit",     buttons_holder, exit_icon);
+    AddButton("Singleplayer", buttons_holder, play_icon, button_background_diamond, true, 580.0f);  // (Overgrowth Online: Continue and Play in one, play_menu.as)
+    AddButton("Multiplayer", buttons_holder, online_icon, button_background_diamond, true, 580.0f);
+    AddButton("Settings", buttons_holder, settings_icon, button_background_diamond, true, 580.0f);
+    AddButton("Mods",     buttons_holder, mods_icon, button_background_diamond, true, 580.0f);
+    AddButton("Credits",  buttons_holder, media_icon, button_background_diamond, true, 580.0f);  // Overgrowth Online: back (the roll credits NVIDIA DLSS, as its licence asks)
+    AddButton("Exit",     buttons_holder, exit_icon, button_background_diamond, true, 580.0f);
 
     // Align the contained element to the left
     imGUI.getMain().setAlignment( CALeft, CATop );
@@ -140,7 +134,7 @@ void Update() {
                 }
             }
         }
-        else if( message.name == "Play" ) 
+        else if( message.name == "Singleplayer" )
         {
             // Ugly way to make "back" work
             // When the continue button is pressed in the difficulty menu, "back" is called
@@ -149,14 +143,6 @@ void Update() {
                 this_ui.SendCallback( "difficulty_menu.as" );
             } else
                 this_ui.SendCallback( "play_menu.as" );
-        }
-        else if( message.name == "Continue" )
-        {
-            string campaign_id = GetGlobalSave().GetValue("last_campaign_played");
-            string level_id = GetGlobalSave().GetValue("last_level_played");
-
-            SetCampaignID(campaign_id);
-            LoadLevelID(level_id);
         }
         else if( message.name == "Exit" )
         {

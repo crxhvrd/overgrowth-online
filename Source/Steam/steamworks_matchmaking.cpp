@@ -121,13 +121,15 @@ void SteamworksMatchmaking::OpenToFriends(bool overlay) {
         LOGI << "Steam: creating our lobby (" << (lobby_public ? "public" : "friends only") << ")" << std::endl;
         creating = true;
         overlay_on_enter = overlay;
-        SteamMatchmaking()->CreateLobby(lobby_public ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly, 8);
+        lobby_private = Online::Instance()->lobby.Access("visibility", 0, "") == "invite";
+        SteamMatchmaking()->CreateLobby(lobby_private ? k_ELobbyTypePrivate : lobby_public ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly, 13);
     }
 }
 
 void SteamworksMatchmaking::SetHostPresence(const std::string &game, int players, const std::string &mods, const std::string &mod_list) {
     ISteamFriends *friends = SteamFriends();
-    std::string count = std::to_string(players);
+    auto& lobby_state = Online::Instance()->lobby;
+    std::string count = lobby_state.IsHost() ? lobby_state.Population() : std::to_string(players);
 
     if (friends == nullptr || lobbies.empty()) {
         return;
@@ -155,11 +157,16 @@ void SteamworksMatchmaking::SetHostPresence(const std::string &game, int players
         presence_mod_list = mod_list;
         LOGI << "Steam: our game's mods: \"" << mod_list << "\"" << (listed ? "" : " (Steam refused them)") << std::endl;
     }
-    if (WantPublic() != lobby_public) {
+    Lobby& camp = Online::Instance()->lobby;
+    bool invite = camp.Access("visibility", 0, "") == "invite";
+    SteamMatchmaking()->SetLobbyData(lobby, "oo_marks", camp.Access("marks", 0, "").c_str());
+    if (WantPublic() != lobby_public || invite != lobby_private) {
+        lobby_private = invite;
         lobby_public = WantPublic();
-        SteamMatchmaking()->SetLobbyType(lobby, lobby_public ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly);
+        SteamMatchmaking()->SetLobbyType(lobby, invite ? k_ELobbyTypePrivate : lobby_public ? k_ELobbyTypePublic : k_ELobbyTypeFriendsOnly);
         LOGI << "Steam: our game is now " << (lobby_public ? "public" : "friends only") << std::endl;
     }
+    SteamMatchmaking()->SetLobbyData(lobby, "oo_invite", camp.Access("ticket", 0, "").c_str());
     if (!lobby_has_location) {
         SetBrowserData(lobby);  // (the ping location comes once Steam's relays have answered)
     }
@@ -175,7 +182,10 @@ static std::string ModFields(const char *list, const std::vector<OnlineUtility::
 }
 
 bool SteamworksMatchmaking::WantPublic() {
-    return !config.HasKey("oo_public_game") || config["oo_public_game"].toNumber<bool>();
+    auto& camp = Online::Instance()->lobby;
+    if (camp.IsHost()) return camp.Access("visibility", 0, "") == "public";
+    // (hosting outside a camp, e.g. Large Battles: the last camp's access; public before any)
+    return !config.HasKey("oo_camp_access") || config["oo_camp_access"].str() == "public";
 }
 
 // What the server browser lists: our marker, who hosts, the version, where
@@ -248,7 +258,7 @@ std::string SteamworksMatchmaking::PublicGames(const std::string &mods) {
         rows += "\n" + std::to_string(id) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_host")) + "\t" +
                 FriendField(mm->GetLobbyData(lobby, "oo_game")) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_players")) + "\t" +
                 FriendField(mm->GetLobbyData(lobby, "oo_version")) + "\t" + (their_mods.empty() ? "" : (their_mods == mods ? "same" : "other")) +
-                "\t" + std::to_string(ping) + "\t" + ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine);
+                "\t" + std::to_string(ping) + "\t" + ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_marks"));
     }
     return rows;
 }
@@ -317,7 +327,7 @@ std::string SteamworksMatchmaking::FriendGames(const std::string &mods) {
             }
             version = FriendField(mm->GetLobbyData(lobby, "oo_version"));
             if (!version.empty()) {
-                mod_fields = ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine);
+                mod_fields = ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_marks"));
             }
         }
 
@@ -454,6 +464,7 @@ void SteamworksMatchmaking::OnLobbyEnter(LobbyEnter_t *data) {
 
         // Overgrowth Online: connect to the lobby's owner through Steam (P2P);
         // the session is that connection, the lobby is done
+        online->lobby.Access("join", 0, SteamMatchmaking()->GetLobbyData(data->m_ulSteamIDLobby, "oo_invite"));
         CSteamID lobbyHost = SteamMatchmaking()->GetLobbyOwner(data->m_ulSteamIDLobby);
         LOGI << "Steam: joining the session of " << lobbyHost.ConvertToUint64() << std::endl;
         LeaveLobby(data->m_ulSteamIDLobby);

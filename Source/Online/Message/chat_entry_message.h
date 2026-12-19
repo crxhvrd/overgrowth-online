@@ -27,10 +27,11 @@
 namespace OnlineMessages {
 class ChatEntryMessage : public OnlineMessageBase {
    private:
+    int sender = -1;
     std::string entry;
 
    public:
-    ChatEntryMessage(const std::string& path);
+    ChatEntryMessage(const std::string& path, int sender = -1);
 
     static binn* Serialize(void* object);
     static void Deserialize(void* object, binn* source);

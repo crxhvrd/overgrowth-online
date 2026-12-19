@@ -117,6 +117,7 @@ class Camera {
 
     vec3 GetCenterVel() const;
     const vec3& GetFacing() const;      ///< Accessor for facing
+    const int* GetViewport() const { return viewport; }  ///< x, y, width, height in pixels (worldToScreen's space)
     const vec3& GetFlatFacing() const;  ///< Accessor for flat_facing
     void SetFlatFacing(const vec3& v);  ///< Mutator for flat_facing
     void FixDiscontinuity();

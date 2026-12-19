@@ -59,6 +59,7 @@
 #include <Asset/Asset/actorfile.h>
 
 #include <Online/online.h>
+#include <GUI/dimgui/dimgui.h>
 #include <Online/online_utility.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Online/online_datastructures.h>
@@ -287,15 +288,9 @@ void MovementObject::DrawNametag() {
         float opacity = 1.0f - (distance_to_camera - fadeoutStart) / (fadeoutEnd - fadeoutStart);
         opacity = std::min(1.0f, std::max(0.0f, opacity));  // Clamp opacity to [0;1]
 
-        // Get Text color
-        vec4 color = vec4(  // Disco lights
-            std::cos(game_timer.game_time * 2 + 0.0f) * 0.5f + 0.5f,
-            std::cos(game_timer.game_time * 2 + 2.0f) * 0.5f + 0.5f,
-            std::cos(game_timer.game_time * 2 + 4.0f) * 0.5f + 0.5f,
-            opacity * 0.8f);
-
-        // Draw Text
-        DebugDraw::Instance()->AddText(nametag_last_position, nametag_string, 1.0f, LifespanFromInt(_delete_on_draw), _DD_SCREEN_SPACE, color);
+        // Overgrowth Online: drawn in the game's font with its shadow in the overlay pass
+        // (was debug text in cycling "disco" colours)
+        QueueGameNametag(GetID(), nametag_last_position, nametag_string, opacity * 0.95f);
     }
 }
 
@@ -1743,6 +1738,13 @@ void MovementObject::CreateRiggedObject() {
         (online->IsHosting() || online->IsLocalAvatar(GetID()))) {
         online->SendAvatarCharacter(GetID(), character_path);
     }
+    // (Overdone's fix) what's attached now goes over to the new rig: attachments made at run
+    // time (not editor links) aren't in env_object_attach_data, which is refreshed only on an
+    // editor change, so a character switch dropped them or brought back stale ones
+    std::vector<AttachedEnvObject> attachments;
+    if (rigged_object_) {
+        attachments = rigged_object_->children;
+    }
     rig_character_path = character_path;
 
     rigged_object_.reset(new RiggedObject());
@@ -1775,7 +1777,9 @@ void MovementObject::CreateRiggedObject() {
     rigged_object_->animated = true;
     rigged_object_->SetASContext(as_context.get());
     rigged_object_->ApplyPalette(palette);
-    if (!env_object_attach_data.empty()) {
+    if (!attachments.empty()) {
+        rigged_object_->children.swap(attachments);
+    } else if (!env_object_attach_data.empty()) {
         Deserialize(env_object_attach_data, rigged_object_->children);
     }
 }

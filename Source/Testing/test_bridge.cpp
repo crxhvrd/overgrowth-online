@@ -8,10 +8,22 @@
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
 #include "test_bridge.h"
+#include <GUI/dimgui/dimgui.h>
 #include <Editors/entity_type.h>
 #include <Editors/actors_editor.h>
 
 #include <Main/engine.h>
+#include <GUI/scriptable_ui.h>
+#include <Scripting/angelscript/ascontext.h>
+
+// The menu on screen's script (Engine's friend): {"cmd": "exec", "target": "menu", "code": ...}
+void TestBridgeExecMenu(const std::string& code) {
+    Engine* engine = Engine::Instance();
+    if (engine->scriptable_menu_ == nullptr || engine->scriptable_menu_->as_context == nullptr) {
+        throw std::runtime_error("no menu script");
+    }
+    engine->scriptable_menu_->as_context->Execute(code);
+}
 #include <Main/scenegraph.h>
 #include <Game/level.h>
 #include <Objects/movementobject.h>
@@ -288,6 +300,9 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["clock_ms"] = OnlineClockMs();  // this instance's online clock (clock sync checks)
         out["camera_pos"] = Vec(ActiveCameras::Get()->GetPos());  // the view on screen (camera jitter checks)
         out["level_loaded"] = loaded;
+        out["menu"] = engine->current_engine_state_.type == kEngineScriptableUIState
+                          ? engine->current_engine_state_.path.GetOriginalPathStr()
+                          : "";
         out["waiting_for_input"] = engine->waiting_for_input_;
         out["grab_mouse"] = Input::Instance()->GetGrabMouse();  // (the editor's cursor checks)
         out["cursor_visible"] = engine->CursorVisible();
@@ -318,6 +333,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         o["records_in"] = (Json::UInt64)online->snapshot_records_in.load();
         o["snapshot_bytes_out"] = (Json::UInt64)online->snapshot_bytes_out.load();
         o["idle_skips"] = (Json::UInt64)online->snapshot_idle_skips.load();
+        o["item_updates_sent"] = (Json::UInt64)online->item_updates_sent.load();
+        o["item_updates_idle_skipped"] = (Json::UInt64)online->item_updates_idle_skipped.load();
 #if ENABLE_STEAMWORKS
         {
             SteamworksMatchmaking* matchmaking = Steamworks::Instance()->GetMatchmaking();
@@ -447,6 +464,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 out["items"].append(it);
             }
         }
+    } else if (cmd == "exec" && req.get("target", "").asString() == "menu") {
+        TestBridgeExecMenu(req.get("code", "").asString());  // (the menu on screen: multiplayer_menu.as ...)
     } else if (cmd == "exec") {
         if (!loaded) {
             throw std::runtime_error("no level loaded");
@@ -457,6 +476,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
 
         if (target.isString() && target.asString() == "level") {
             sg->level->Execute(code);
+        } else if (target.isString() && target.asString() == "level_specific") {
+            sg->level->ExecuteIn("level_specific", code);  // (the level's own script: the camp's board)
         } else if (target.isInt()) {
             MovementObject* mo = FindCharacter(sg, target.asInt());
 
@@ -533,6 +554,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             config.GetRef("mp_port") = req["port"].asInt();
         }
 
+        if (req.isMember("password")) online->CampAction("answer", 0, req["password"].asString());
         online->ConnectByIPAddress(req.get("ip", "127.0.0.1").asString());
         out["active"] = online->IsActive();
     } else if (cmd == "disconnect") {
@@ -767,6 +789,64 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 SDL_PushEvent(&e);
             }
         }
+    } else if (cmd == "chat") {
+        // A chat line as this player sends it: {"text": "..."}
+        online->BroadcastChatMessage(req.get("text", "").asString());
+        out["ok"] = online->IsActive();
+    } else if (cmd == "lobby") {
+        // Lobbies ("the camp"): {"op": "get"} the snapshot; "open" {camp, card}: host a camp
+        // (as the Multiplayer menu does); "request" {kind, value}; "start" {force}; "cancel";
+        // "back" (host: back to the camp)
+        std::string op = req.get("op", "get").asString();
+        if (op == "open") {
+            Json::FastWriter writer;
+            out["opened"] = !online->IsActive();
+            if (!online->IsActive()) {
+                online->lobby.Open(req.get("camp", "").asString(), req.isMember("card") ? writer.write(req["card"]) : "");
+                online->StartHostingMultiplayer();
+                engine->ScriptableUICallback(req.get("camp", "").asString());
+            }
+        } else if (op == "idle" && online->lobby.IsHost()) {
+            // Backdate only the test peer's last input, then run the normal host update.
+            online->lobby.Request(req["player"].asInt(), "input", "", OnlineClockMs() - 120001.0);
+        } else if (op == "action") {
+            out["result"] = online->CampAction(req["kind"].asString(), req.get("player", 0).asInt(), req.get("value", "").asString());
+        } else if (op == "request") {
+            online->SendLobbyRequest(req.get("kind", "").asString(), req.get("value", "").asString());
+            out["ok"] = true;
+        } else if (op == "start") {
+            std::string why;
+            out["started"] = online->lobby.Start(req.get("force", false).asBool(), OnlineClockMs(), &why);
+            out["why"] = why;
+        } else if (op == "cancel") {
+            online->lobby.Cancel();
+        } else if (op == "back") {
+            online->lobby.BackToCamp(OnlineClockMs());
+            engine->ScriptableUICallback(online->lobby.CampPath());
+        }
+        out["watching"] = online->SpectateName();
+        out["own"] = online->OwnApiPlayerID();
+        out["actor"] = online->ApiPlayerCharacter(online->OwnApiPlayerID());
+        out["in_camp"] = online->InCamp();
+        out["state"] = Lobby::StateName(online->lobby.GetState());
+        Json::Reader reader;
+        Json::Value snapshot;
+        if (reader.parse(online->lobby.Snapshot(), snapshot)) {
+            out["snapshot"] = snapshot;
+        }
+    } else if (cmd == "chat_open") {
+        g_test_open_chat = true;  // (a key event's down and up land in one frame: Enter isn't seen held)
+        out["ok"] = true;
+    } else if (cmd == "type") {
+        // Text typed into whatever has the keyboard (SDL text input): {"text": "..."}
+        SDL_Event e;
+        SDL_zero(e);
+        e.type = SDL_TEXTINPUT;
+        e.text.windowID = SDL_GetWindowID(Graphics::Instance()->sdl_window_);
+        std::string text = req.get("text", "").asString().substr(0, sizeof(e.text.text) - 1);
+        memcpy(e.text.text, text.c_str(), text.size() + 1);
+        SDL_PushEvent(&e);
+        out["ok"] = true;
     } else if (cmd == "screenshot") {
         Graphics* g = Graphics::Instance();
         g->queued_screenshot_path = req.get("path", "").asString();

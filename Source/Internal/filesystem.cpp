@@ -508,7 +508,16 @@ void AddPath(const char* path, PathFlags type) {
     }
 }
 
+static void (*before_mod_paths_change)() = NULL;
+
+void SetBeforeModPathsChange(void (*before)()) {
+    before_mod_paths_change = before;
+}
+
 bool AddModPath(const char* path, ModID modid) {
+    if (before_mod_paths_change) {
+        before_mod_paths_change();
+    }
     return mod_paths.AddModPath(path, modid);
 }
 
@@ -518,6 +527,9 @@ void RemovePath(const char* path, PathFlags type) {
     }
 
     if (type & kModPaths) {
+        if (before_mod_paths_change) {
+            before_mod_paths_change();
+        }
         mod_paths.RemovePath(path);
     }
 }

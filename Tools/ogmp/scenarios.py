@@ -477,14 +477,14 @@ def client_camera(ctx, profile="lan"):
 
 
 def steam_open(ctx):
-    """Steam build: the Join a friend screen opens, and a host is open to its
+    """Steam build: Join a game's Friends tab opens, and a host is open to its
     friends once its level is up: its lobby (the "Join Game" presence) is made
     without Invite friends."""
     m, notes = {}, []
-    host = ctx.instance("host")
-    host.bridge.call("load_level", path="multiplayer_join_friend.as")
+    host = ctx.instance("host", keys={"oo_join_tab": "friends"})
+    host.bridge.call("load_level", path="multiplayer_browser.as")
     time.sleep(4.0)
-    ctx.shot(host, "join_a_friend")
+    ctx.shot(host, "join_friends")
     if not host.bridge.status()["online"].get("steam"):
         return {"passed": True, "metrics": {"lobby": "skipped"}, "notes": ["no Steam (test build, or Steam isn't running): the screen only"]}
     m["lobby_before_host"] = host.bridge.status()["online"]["steam_lobby"]
@@ -503,25 +503,19 @@ def steam_open(ctx):
 
 
 def version_check(ctx):
-    """Players need the same Overgrowth Online version (the mod's): a client
+    """Players need the same Overgrowth Online version (Data/version.txt): a client
     with an older one is turned away and told; the same version joins."""
-    mod = "D:/OvergrowthAI/mod/overhaul"
-    old = TEST_DIR + "/tmp_mods/old/overhaul"
-    shutil.rmtree(TEST_DIR + "/tmp_mods", ignore_errors=True)
-    shutil.copytree(mod, old)
-    xml = open(old + "/mod.xml", encoding="utf-8").read()
-    open(old + "/mod.xml", "w", encoding="utf-8").write(re.sub(r"<Version>[^<]+</Version>", "<Version>0.0.1</Version>", xml))
     m, notes = {}, []
-    host = ctx.instance("host", mods=[mod])
+    host = ctx.instance("host")
     host.bridge.call("host", level=LEVEL)
     wait_loaded(host)
-    stale = ctx.instance("client_old", mods=[old])
+    stale = ctx.instance("client_old", keys={"test_package_version": "0.0.1"})
     stale.bridge.call("connect", ip="127.0.0.1")
     time.sleep(15.0)
     m["old_client_in_level"] = stale.bridge.status()["level_loaded"]
     stale.stop()  # (the log is written out on exit)
     m["old_client_told"] = "older than the host" in stale.log()
-    same = ctx.instance("client_same", mods=[mod])
+    same = ctx.instance("client_same")
     try:
         join(ctx, host, same, timeout=120)
         m["same_version_joined"] = True
@@ -783,14 +777,6 @@ def _level_channel(ctx):
 SCENARIOS["level_channel"] = _level_channel
 
 
-def _pvp_battle(ctx):
-    from .online_mod_suite import pvp_battle
-    return pvp_battle(ctx)
-
-
-SCENARIOS["pvp_battle"] = _pvp_battle
-
-
 def _stress_8(ctx):
     from .stress_suite import stress_8
     return stress_8(ctx)
@@ -842,6 +828,14 @@ def _coop_gear(ctx):
 
 
 SCENARIOS["coop_gear"] = _coop_gear
+
+
+def _coop_alone_restart(ctx):
+    from .coop_suite import coop_alone_restart
+    return coop_alone_restart(ctx)
+
+
+SCENARIOS["coop_alone_restart"] = _coop_alone_restart
 
 
 def _coop_revive(ctx):
@@ -984,6 +978,8 @@ SCENARIOS["shader_check"] = _shaders("shader_check")
 SCENARIOS["vk_shader_check"] = _shaders("vk_shader_check")
 SCENARIOS["vk_shader_cache"] = _shaders("vk_shader_cache")
 SCENARIOS["vk_pipeline_seed"] = _shaders("vk_pipeline_seed")
+SCENARIOS["vk_relaunch"] = _shaders("vk_relaunch")
+SCENARIOS["vk_shader_folder"] = _shaders("vk_shader_folder")
 SCENARIOS["shader_glslang"] = _shaders("shader_glslang")
 SCENARIOS["shader_spirv"] = _shaders("shader_spirv")
 SCENARIOS["perf_baseline"] = _render("perf_baseline")
@@ -1004,6 +1000,14 @@ def _arena_pvp_stucco(ctx):
 
 
 SCENARIOS["arena_pvp_stucco"] = _arena_pvp_stucco
+
+
+def _lobby_flow(ctx):
+    from .lobby_suite import lobby_flow
+    return lobby_flow(ctx)
+
+
+SCENARIOS["lobby_flow"] = _lobby_flow
 
 
 def _arena_weapons(ctx):
@@ -1031,8 +1035,8 @@ SUITES = {
     "phase3": ["unit_tests", "move", "full_session"],
     # Combat across machines: hit requests, defender-side resolution, vitals
     "phase4": ["unit_tests", "move", "combat_session", "weapons_session", "full_session"],
-    # Overhaul online: the level channel, Large Battles, co-op story, 8 players
-    "phase5": ["unit_tests", "level_channel", "pvp_battle", "campaign_coop", "stress_8"],
+    # Overhaul online: the level channel, co-op story, 8 players
+    "phase5": ["unit_tests", "level_channel", "campaign_coop", "stress_8"],
     # Overgrowth Online is story co-op for now
     # The renderer (docs_gl46_plan.md): before and after every renderer change
     "renderer": ["shader_check", "render_check", "shader_spirv", "render_check_vk", "vk_errors", "vk_textures", "vk_shader_check", "vk_parity", "perf_baseline"],
@@ -1040,3 +1044,45 @@ SUITES = {
     "phase2_long": ["unit_tests", "connect", "connect_good", "connect_typical", "connect_bad", "clock_sync",
                     "late_join", "drop_rejoin", "clean_leave", "client_camera", "bot_duel"],
 }
+
+
+def _camp_scenario(name):
+    def run(ctx):
+        from . import lobby_suite
+        return getattr(lobby_suite, name)(ctx)
+    SCENARIOS[name] = run
+
+
+_camp_scenario("lobby_latejoin")
+_camp_scenario("lobby_arena_teams")
+_camp_scenario("lobby_results")
+_camp_scenario("lobby_access")
+_camp_scenario("lobby_spectators")
+_camp_scenario("lobby_build")
+_camp_scenario("lobby_transfer")
+_camp_scenario("menu_hub")
+_camp_scenario("join_tabs")
+_camp_scenario("menu_old_hosting")
+_camp_scenario("lobby_character")
+_camp_scenario("lobby_transfer_screen")
+_camp_scenario("dressing_room")
+_camp_scenario("lobby_hero")
+_camp_scenario("lobby_arena_opposition")
+_camp_scenario("lobby_arena_forfeit")
+_camp_scenario("lobby_arena_leaver")
+_camp_scenario("lobby_rules")
+_camp_scenario("lobby_arena_result")
+_camp_scenario("lobby_arena_starts")
+_camp_scenario("lobby_arena_cap")
+_camp_scenario("lobby_arena_minutes")
+_camp_scenario("lobby_arena_ladder")
+_camp_scenario("lobby_ladder_leavers")
+_camp_scenario("lobby_ladder_pair")
+_camp_scenario("lobby_ladder_full")
+_camp_scenario("lobby_arena_watch")
+_camp_scenario("lobby_arena_revive")
+_camp_scenario("lobby_arena_hud")
+_camp_scenario("lobby_arena_bots_wake")
+_camp_scenario("lobby_missing_picture")
+_camp_scenario("pause_menu")
+_camp_scenario("gameplay_native")

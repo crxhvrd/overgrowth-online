@@ -26,6 +26,7 @@
 #include "online.h"
 #include <Scripting/angelscript/ascontext.h>
 #include <algorithm>
+#include <cstdlib>
 
 #include <Game/level.h>
 #include <Game/connection_closed_reason.h>
@@ -50,6 +51,7 @@
 
 #include <Online/online_file_transfer_handler.h>
 #include <Online/online_utility.h>
+#include <Version/version.h>
 #include <Online/package_header.h>
 
 #include <Compat/compat.h>
@@ -178,6 +180,20 @@ bool Online::SendingRemovePackages() const {
 }
 
 void Online::RemoveObject(Object* o, ObjectID my_id) {
+    if (o->GetType() == _movement_object) {
+        // (Overdone's fix) what was streamed of a character goes with it: ids are reused,
+        // and a new character under this one's id was taken for unchanged and idle (never
+        // sent: invisible on guests, as later survival waves were)
+        const CommonObjectID id = GetOriginalID(my_id);
+        stream_latest.erase(id);
+        stream_owned.erase(id);
+        for (auto it = stream_sent.begin(); it != stream_sent.end();) {
+            it = it->first.second == id ? stream_sent.erase(it) : std::next(it);
+        }
+    } else if (o->GetType() == _item_object) {
+        item_stream_sent.erase(my_id);
+    }
+
     if (NetworkRemoveableType(o) && SendingRemovePackages()) {
         Send<OnlineMessages::RemoveObject>(my_id, o->GetType());
     }
@@ -201,6 +217,18 @@ void Online::ChangeLevel(const string& id) {
     campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(id);
     host_started_level = false;
     level_name = id;
+    if (lobby.IsHost()) {
+        if (lobby.GetState() == Lobby::State::kPlaying && lobby.Rules()["mode"] == "build") BuildOnLoad();
+        if (lobby.Difficulty() >= 0)
+            Engine::Instance()->FollowGameSpeed(lobby.Difficulty() == 0 ? 0.8f : 1.0f);
+        if (lobby.GetState() == Lobby::State::kResults) {
+            Engine::Instance()->FollowGameSpeed(config["global_time_scale_mult"].toNumber<float>());
+            SetBuildSession(false);
+            everyone_builds = false;
+            builders_.clear();
+            auto_builders_.clear();
+        }
+    }
 
     RemoveAllAvatarIds();
     loading = true;
@@ -233,6 +261,7 @@ void Online::ChangeLevel(const string& id) {
     // network thread sends it while we load); the handshake that follows
     // used to tell them only once we had finished
     SendLevelFile(0, level_name);  // (a level of the host's own: the file first)
+    SendLobbySnapshot();           // (the camp or not: known before the level loads)
     Send<OnlineMessages::PCSFileTransferMetadataMessage>(level_name, campaign_id, true);
 }
 
@@ -362,7 +391,11 @@ void Online::SendPlayerInputState() {
 }
 
 void Online::LateUpdate(SceneGraph* scenegraph) {
+    UpdateTransfer();  // (Overgrowth Online: a host transfer goes on between sessions too)
     UpdateScriptApi();  // (Overgrowth Online: the script API's sends, deliveries and player events)
+    if (IsActive()) {
+        UpdateLobby(scenegraph);  // (Overgrowth Online: the camp)
+    }
     UpdateEditing(scenegraph);  // (Overgrowth Online: building a level together)
 
     // Overgrowth Online: the session is over: the level scripts go back to
@@ -685,8 +718,28 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode) {
 
 void Online::StartHostingMultiplayer() {
     if (!IsActive()) {
+        if (lobby.IsHost() && config.HasKey("oo_spectator_limit"))
+            lobby.Access("spectators", std::max(0, std::min(4, config["oo_spectator_limit"].toNumber<int>())), "");
+        // The old menu's "Hosting: public/friends" (oo_public_game, before the camp's Access):
+        // taken over once as the remembered access, then gone
+        if (config.HasKey("oo_public_game")) {
+            if (!config.HasKey("oo_camp_access"))
+                config.GetRef("oo_camp_access") = config["oo_public_game"].toBool() ? "public" : "friends";
+            config.RemoveConfig("oo_public_game");
+            config.Save(GetConfigPath());
+        }
+        if (lobby.IsHost()) {
+            // The host's last camp's access (RememberCamp; never the password)
+            if (config.HasKey("oo_camp_access")) {
+                lobby.Access("access", 0, config["oo_camp_access"].str());
+                lobby.Access("ask", 0, config["oo_camp_ask"].toNumber<bool>() ? "1" : "0");
+                if (config.HasKey("oo_camp_limit")) lobby.Access("limit", config["oo_camp_limit"].toNumber<int>(), "");
+                if (config.HasKey("oo_camp_spectators"))
+                    lobby.Access("spectators", config["oo_camp_spectators"].toNumber<int>(), "");
+            }
+        }
         StartMultiplayer(MultiplayerMode::Host);
-        CreateListenSocketIP("");
+        CreateListenSocketIP(listen_address_override);
     }
 }
 
@@ -737,6 +790,14 @@ void Online::StopMultiplayer() {
     if (IsActive() || mode == MultiplayerMode::AwaitingShutdown) {
         mode = MultiplayerMode::CleanUp;
 
+        // (Overdone's fix) the network thread may be mid-pass (a receive, a send, a status
+        // callback): it ends its loop now that we're not active; wait for it BEFORE closing
+        // its connections and taking the session apart under it (a cancelled join did)
+        if (socket_thread.joinable()) {
+            socket_thread.join();
+        }
+        net_sim_queue.clear();  // (connection ids are reused: none of this session's for the next)
+
         {  // Immediately disconnect all clients
             lock_guard<mutex> guard(online_session->connected_peers_lock);
             for (auto& it : online_session->connected_peers) {
@@ -762,8 +823,9 @@ void Online::StopMultiplayer() {
 
             for (auto it : objects) {
                 if (it->created_on_the_fly) {
+                    const ObjectID id = it->GetID();  // (read before: RemoveObject deletes it; guests crashed as the host left)
                     graph->map_editor->RemoveObject(it, graph, true);
-                    DeRegisterHostClientIDTranslation(it->GetID());
+                    DeRegisterHostClientIDTranslation(id);
                 }
             }
         }
@@ -782,16 +844,24 @@ void Online::StopMultiplayer() {
         }
 #endif
 
-        if (socket_thread.joinable()) {
-            socket_thread.join();
-        }
-
         // Make sure we get booted into the main menu, if we aren't there already.
         if (Engine::Instance()->current_engine_state_.type != EngineStateType::kEngineScriptableUIState) {
             Engine::Instance()->ScriptableUICallback("back_to_main_menu");
+            // Unwind the old camp as usual, then show the transfer in the same
+            // state change. Back from Multiplayer must skip this temporary screen.
+            if (Transferring()) {
+                EngineState moving("camp_transfer", kEngineScriptableUIState,
+                                   FindFilePath("Data/Scripts/multiplayer_menu_connecting.as", kAnyPath));
+                moving.pop_past = true;
+                Engine::Instance()->QueueState(moving);
+            }
         }
 
         mode = MultiplayerMode::NoMultiplayer;
+        camp_panel = camp_typing = false;
+        lobby.Close();
+        kick_reasons.clear();
+        lobby_requests.clear();  // (Overgrowth Online: the camp ends with the session)
 
         delete online_session;
         online_session = nullptr;
@@ -880,6 +950,7 @@ bool Online::HostOnlyMessage(OnlineMessageType type) const {
     static const OnlineMessageType kHostOnly[] = {
         message_handler.GetMessageType<OnlineMessages::TestMessage>(),
         message_handler.GetMessageType<OnlineMessages::SetObjectEnabledMessage>(),
+        message_handler.GetMessageType<OnlineMessages::PCSBuildVersionRequestMessage>(),
         message_handler.GetMessageType<OnlineMessages::PCSSessionParametersMessage>(),
         message_handler.GetMessageType<OnlineMessages::PCSAssignPlayerID>(),
         message_handler.GetMessageType<OnlineMessages::PCSFileTransferMetadataMessage>(),
@@ -897,6 +968,7 @@ bool Online::HostOnlyMessage(OnlineMessageType type) const {
         message_handler.GetMessageType<OnlineMessages::BuildStateMessage>(),
         message_handler.GetMessageType<OnlineMessages::LevelFileChunk>(),
         message_handler.GetMessageType<OnlineMessages::ItemHit>(),
+        message_handler.GetMessageType<OnlineMessages::LobbyState>(),
         message_handler.GetMessageType<OnlineMessages::ItemDrop>(),
     };
     for (OnlineMessageType t : kHostOnly) {
@@ -975,6 +1047,7 @@ void Online::StreamCharacters(SceneGraph* sg) {
         stream_latest.clear();
         stream_sent.clear();
         stream_owned.clear();
+        item_stream_sent.clear();
         owner_overrides.clear();
         handed_back_ms.clear();
         return;
@@ -1721,14 +1794,19 @@ void Online::UpdateEditing(SceneGraph* sg) {
         // may build; the game runs
         if (build_on_load_ && sg->level != nullptr) {
             build_on_load_ = false;
-            everyone_builds = true;
+            everyone_builds = !lobby.IsHost() || !lobby.Rules()["chosen"].asBool();
             SetBuildSession(true);
+            if (lobby.IsHost()) {
+                SetTimeFrozen(lobby.Rules()["frozen"].asBool());
+                for (int player : ApiPlayerIDs())
+                    if (player > 0 && !everyone_builds && lobby.MayBuild(player)) SetBuilder(player, true);
+            }
             Engine::Instance()->SetEditorOpen(true);
             LOGI << "Overgrowth Online editing: building " << level_name << std::endl;
         }
         if (everyone_builds) {
             for (int player : ApiPlayerIDs()) {
-                if (player > 0 && auto_builders_.insert(player).second) {
+                if (player > 0 && !lobby.Watching(player) && auto_builders_.insert(player).second) {
                     SetBuilder(player, true);
                     std::string who = ApiPlayerName(player);
                     AddLocalChatMessage((who.empty() ? std::string("A player") : who) + " joined and can build");
@@ -1794,6 +1872,9 @@ void Online::UpdateEditing(SceneGraph* sg) {
 // ---- Building together: saving, chat lines, the navmesh, reflection captures ------------------
 
 void Online::NoteLevelLoaded(SceneGraph* sg) {
+    own_character_applied.clear();
+    camp_spawn_character.clear();
+    camp_character_colors.clear();
     saved_ms_ = autosaved_ms_ = -1.0;
     guest_saved_ago_ = guest_autosaved_ago_ = -1;
     guest_unsaved_ = 0;
@@ -1819,6 +1900,7 @@ void Online::NoteHostSaved(SceneGraph* sg) {
         campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
         LOGI << "Overgrowth Online editing: joiners now load " << level_name << std::endl;
     }
+    lobby.Saved(level_name);
     if (nav_current_unsaved_ && sg != nullptr && sg->GetNavMesh() != nullptr) {
         sg->SaveNavMesh();  // (rebuilt after the edits: it belongs with the file now)
         nav_current_unsaved_ = false;
@@ -1876,6 +1958,7 @@ void Online::TallyEdits(int player, const std::vector<EditSync::Entry>& entries)
     if (!IsHosting() || entries.empty()) {
         return;
     }
+    lobby.Stat(player, "edits", (int)entries.size());
     EditTally& t = edit_tallies_[player];
     if (t.first_ms <= 0.0) {
         t.first_ms = OnlineClockMs();
@@ -3027,6 +3110,15 @@ const vector<ChatMessage>& Online::GetChatMessages() const {
     return online_session->chat_messages;
 }
 
+// (the network thread adds to it: a copy taken under its lock)
+vector<ChatMessage> Online::CopyChatMessages() {
+    if (online_session == nullptr) {
+        return {};
+    }
+    lock_guard<mutex> guard(online_session->chat_messages_lock);
+    return online_session->chat_messages;
+}
+
 void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
     if (IsHosting()) {
         if (IsLobbyFull()) {
@@ -3035,6 +3127,8 @@ void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
         } else {
             Peer peer;
             peer.conn_id = data->conn_id;
+            while (!next_free_peer_id || next_free_peer_id == (PeerID)-1 || GetPeerFromID(next_free_peer_id))
+                ++next_free_peer_id;
             peer.peer_id = next_free_peer_id++;
             peer.m_info = data->conn_info;
             {
@@ -3074,7 +3168,9 @@ void Online::CloseConnection(NetConnectionID conn_id, ConnectionClosedReason rea
 void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedReason reason) {
     lock_guard<mutex> guard(online_session->connected_peers_lock);
 
-    net.CloseConnection(conn_id, reason);
+    auto detail = kick_reasons.find(conn_id);
+    net.CloseConnection(conn_id, reason, detail == kick_reasons.end() ? nullptr : detail->second.c_str());
+    if (detail != kick_reasons.end()) kick_reasons.erase(detail);
 
     vector<Peer>::iterator peer = GetPeerIt(conn_id);
     if (peer != online_session->connected_peers.end()) {
@@ -3115,6 +3211,7 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
             // TODO do we need to clean the camera and controller of the player?
         }
 
+        lobby.Depart(peer->peer_id);
         online_session->client_connection_manager.RemoveConnection(peer->peer_id);
         online_session->connected_peers.erase(peer);
     } else {
@@ -3139,6 +3236,20 @@ void Online::CheckPendingMessages() {
                          << (int)message_handler.GetMessageType(it.message) << "): refused" << std::endl;
                 }
                 continue;
+            }
+            if (IsHosting() && !lobby.Admitted(it.from)) {
+                auto type = message_handler.GetMessageType(it.message);
+                if (type != message_handler.GetMessageType<OnlineMessages::PCSBuildVersionMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::PCSClientParametersMessage>()) continue;
+            }
+            if (IsHosting() && lobby.Watching(it.from)) {
+                auto type = message_handler.GetMessageType(it.message);
+                if (type != message_handler.GetMessageType<OnlineMessages::PCSBuildVersionMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::PCSClientParametersMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::PCSLoadingCompletedMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::ChatEntryMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::Pong>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::Ping>()) continue;
             }
             message_handler.Execute(it.message, it.from);
 
@@ -3321,7 +3432,9 @@ void Online::BroadcastChatMessage(const string& chat_message) {
                 OnlineUtility::HandleCommand(online_session->local_player_id, chat_message);
                 AddLocalChatMessage(OnlineUtility::GetPlayerName() + ": " + chat_message);
             } else {
-                SendRawChatMessage(OnlineUtility::GetPlayerName() + ": " + chat_message);
+                auto line = OnlineUtility::GetPlayerName() + ": " + chat_message;
+                Send<OnlineMessages::ChatEntryMessage>(line, 0);
+                AddLocalChatMessage(line);
             }
         } else {
             SendRawChatMessage(chat_message);
@@ -3633,6 +3746,20 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
         if (!footing || GroundHazard(g)) {
             continue;
         }
+        // Guests can arrive in the same frame, before the camp seats them
+        // or the arena holds them. Coincident bodies can generate a NaN
+        // before the first script tick, including on joining machines.
+        if (index > 0 && (InCamp() || (sg->level && sg->level->script_params().HasParam("Online Arena")))) {
+            bool occupied = false;
+            for (ObjectID id : PlayerAvatarIDs()) {
+                Object* avatar = sg->GetObjectFromID(id);
+                if (avatar && length_squared(avatar->GetTranslation() - (g + up * above)) < 0.81f) {
+                    occupied = true;
+                    break;
+                }
+            }
+            if (occupied) continue;
+        }
         *spot = vec3(g.x(), g.y() + above, g.z());
         return true;
     }
@@ -3774,12 +3901,37 @@ void Online::ApplyOwnCharacter(SceneGraph* sg) {
     }
     own_character_applied = key;
 
+    // The card's Hero "Game default": in the expedition the host plays the level's own
+    // character (the story's hero, the arena's fighter), whatever it wears in the camp
+    if (IsHosting() && lobby.Active() && lobby.GetState() == Lobby::State::kPlaying &&
+        lobby.Rules().get("hero", "own").asString() == "game") {
+        LOGI << "Overgrowth Online: the hero as the game has it (card)" << std::endl;
+        return;
+    }
+
     // The character (stock aschar.as SwitchCharacter: drops weapons, rebuilds, random colours)
     string path = config["mp_character"].str();
+    // A camp edit happens on a live avatar. Empty settings must undo the last
+    // choice, including when the player keeps the model and clears just one dye.
+    const bool camp = InCamp();
+    if (camp && camp_spawn_character.empty()) {
+        camp_spawn_character = mo->character_path;
+    }
+    if (camp && path.empty() && OnlineUtility::IsSafeCharacterPath(camp_spawn_character)) {
+        path = camp_spawn_character;
+    }
     if (!path.empty() && path != mo->character_path && FileExists(path, kAnyPath) &&
         mo->HasFunction("void SwitchCharacter(string)")) {
         LOGI << "Overgrowth Online: playing as " << path << std::endl;
         mo->Execute("SwitchCharacter(\"" + path + "\");");
+        camp_character_colors.clear();
+    }
+    if (camp) {
+        if (camp_character_colors.empty()) {
+            camp_character_colors = *mo->GetPalette();
+        } else {
+            mo->ApplyPalette(camp_character_colors);
+        }
     }
 
     // The colours, by what each palette channel is (fur, cloth)
@@ -4026,7 +4178,8 @@ void Online::CoopZoneRespawn(SceneGraph* sg) {
 // characters aren't in it (hidden here; level.as holds a client's own one
 // still). When it ends, each guest stands up beside the host
 void Online::CoopCutsceneUpdate(SceneGraph* sg) {
-    bool cutscene = host_started_level && sg != nullptr && sg->level != nullptr && sg->level->DialogueCameraControl();
+    // (the camp holds the camera too, but everyone sits there: nobody hidden)
+    bool cutscene = host_started_level && sg != nullptr && sg->level != nullptr && !InCamp() && sg->level->DialogueCameraControl();
     ObjectID host = HostAvatarID();
 
     if (cutscene && host >= 0) {
@@ -4083,7 +4236,23 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
                 static_cast<MovementObject*>(mine)->ASGetIntVar("knocked_out") != 0;
 
     vector<ObjectID> up;
-    if (down && host_started_level && !coop_cutscene) {
+    bool watching = lobby.Watching(OwnApiPlayerID());
+    // The arena snapshot also knows bots, queued players and eliminations.
+    // Follow its single local choice here, after the character camera update,
+    // using the same smoothing and wall check as co-op.
+    const int* arena_watch = nullptr;
+    if (sg && sg->level && host_started_level && !coop_cutscene) {
+        for (const auto& script : sg->level->as_contexts_) {
+            if (script.context_name == "level_specific" && script.path.GetOriginalPathStr().find("online_arena.as") != string::npos) {
+                arena_watch = static_cast<const int*>(script.ctx->GetVarPtr("arena_watch"));
+                break;
+            }
+        }
+    }
+    if (arena_watch) {
+        Object* target = *arena_watch >= 0 ? sg->GetObjectFromID(*arena_watch) : nullptr;
+        if (target && target->GetType() == _movement_object) up.push_back(*arena_watch);
+    } else if ((down || watching) && sg && host_started_level && !coop_cutscene) {
         for (ObjectID id : PlayerAvatarIDs()) {
             if (id != me && AvatarUp(sg, id)) {
                 up.push_back(id);
@@ -4106,7 +4275,7 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
     if (at == up.end()) {
         float best = 1e30f;
         for (ObjectID id : up) {
-            float d = distance_squared(static_cast<MovementObject*>(sg->GetObjectFromID(id))->position,
+            float d = !mine ? 0.0f : distance_squared(static_cast<MovementObject*>(sg->GetObjectFromID(id))->position,
                                        static_cast<MovementObject*>(mine)->position);
             if (d < best) {
                 best = d;
@@ -4139,6 +4308,7 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
                 spectate_name = it.second.playername;
             }
         }
+        if (arena_watch && spectate_name.empty()) spectate_name = "Bot";
         LOGI << "Overgrowth Online: spectating " << spectate_name << " (character " << target << ")" << std::endl;
         spectate_center = center;  // (a cut, not a glide)
         spectate_distance = dist;
@@ -4288,6 +4458,10 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
 
     if (IsHosting()) {
         if (is_tick) {
+            for (auto it = item_stream_sent.begin(); it != item_stream_sent.end();) {
+                Object* item = scenegraph_->GetObjectFromID(it->first);
+                it = item == nullptr || item->GetType() != _item_object ? item_stream_sent.erase(it) : std::next(it);
+            }
             for (Object* o : scenegraph_->objects_) {
                 switch (o->GetType()) {
                     case _env_object:
@@ -4301,7 +4475,24 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
                     case _item_object: {
                         ItemObject* item = static_cast<ItemObject*>(o);
                         if (!item->IsHeld() && item->StuckInWhom() == -1) {  // those follow their character everywhere
-                            Send<OnlineMessages::ItemUpdate>(item);
+                            // (Overdone's fix) a loose item goes out when it moves, else once a
+                            // second: every loose item went out reliably on every tick, ~33 a
+                            // second each, a queue an arena full of weapons could fill
+                            const mat4 transform = item->GetNetworkTransform();
+                            auto previous = item_stream_sent.find(item->GetID());
+                            bool changed = previous == item_stream_sent.end();
+                            for (int k = 0; k < 16 && !changed; ++k) {
+                                changed = std::fabs(transform.entries[k] - previous->second.transform.entries[k]) > 0.0005f;
+                            }
+                            if (changed || OnlineClockMs() - previous->second.sent_ms >= 1000.0) {
+                                Send<OnlineMessages::ItemUpdate>(item);
+                                item_stream_sent[item->GetID()] = {transform, OnlineClockMs()};
+                                ++item_updates_sent;
+                            } else {
+                                ++item_updates_idle_skipped;
+                            }
+                        } else {
+                            item_stream_sent.erase(item->GetID());  // (sent again at once when let go)
                         }
                         break;
                     }
@@ -4358,6 +4549,7 @@ bool Online::IsLobbyFull() {
     }
     // Overgrowth Online: connections still joining count too (a flood of
     // half-open ones can't go past the limit; connection ids are 8 bits)
+    if (lobby.IsHost()) return peers >= 20;  // includes pending requests, seats are reserved at admission
     return GetPlayerLimit() <= std::max<size_t>(GetPlayerCount(), peers + 1);
 }
 
@@ -4399,6 +4591,13 @@ ObjectID Online::GetFreeAvatarID() {
 }
 
 void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
+    if (!IsActive()) {
+        // (Overdone's fix) a callback queued before the session ended (a cancel, a stop):
+        // it isn't a peer of any session now; touch no queues, just let the socket go
+        net.CloseConnection(data->conn_id, ConnectionClosedReason::DISCONNECTED);
+        return;
+    }
+
     switch (data->conn_info.connection_state) {
         case NetFrameworkConnectionState::Connecting: {
             if (IsHosting()) {
@@ -4429,8 +4628,10 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
             if (IsClient()) {
                 QueueStopMultiplayer();  // the main loop stops it (we may be on the network thread)
 
-                if (ConnectionClosedReasonUtil::IsUnusualReason(reason)) {
+                if (ConnectionClosedReasonUtil::IsUnusualReason(reason) && !Transferring()) {
                     string error = ConnectionClosedReasonUtil::GetErrorMessage(reason);
+                    if (reason == ConnectionClosedReason::KICKED && !data->conn_info.detail.empty())
+                        error += " " + data->conn_info.detail.substr(0, 80);
                     LOGI << "Connection closed by the host: " << error << std::endl;  // (what the player was told)
                     Engine::Instance()->QueueErrorMessage("Connection Closed", error);
                 }
@@ -4446,7 +4647,7 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
                 // Lost the host: leave the session (it used to stay half open)
                 QueueStopMultiplayer();
 
-                if (ConnectionClosedReasonUtil::IsUnusualReason(reason)) {
+                if (ConnectionClosedReasonUtil::IsUnusualReason(reason) && !Transferring()) {
                     string error = ConnectionClosedReasonUtil::GetErrorMessage(reason);
                     Engine::Instance()->QueueErrorMessage("Connection Lost", error);
                 }
@@ -4548,6 +4749,9 @@ void Online::UpdateFriendPresence(SceneGraph* scenegraph) {
     }
     if (game.empty() && scenegraph != nullptr) {
         game = scenegraph->level_name_;
+    }
+    if (!LobbyPresence().empty()) {
+        game = LobbyPresence();  // (in the camp: the next expedition)
     }
     matchmaking->SetHostPresence(game, GetPlayerCount(), OnlineUtility::GetActiveModsDigest(), OnlineUtility::GetActiveModsList());
 #endif
@@ -4690,6 +4894,48 @@ void Online::SendMessages() {
     }
 }
 
+namespace {
+// (Overdone's traffic lanes, see GNSNetFramework::ConfigureGameLanes) 1: state streams, a
+// newer one replaces what's lost; 2: one-shot sounds, sent unreliable (a lost sound beats a
+// late fight). Loops and everything else stay in 0, in order with creates/attaches/removes;
+// env object moves too (rare, and one overtaking its create would land on another object
+// through the id fallback)
+int MessageLane(OnlineMessageType type) {
+    static const std::vector<OnlineMessageType> state = {
+        message_handler.GetMessageType<OnlineMessages::CharacterSnapshots>(),
+        message_handler.GetMessageType<OnlineMessages::ItemUpdate>(),
+        message_handler.GetMessageType<OnlineMessages::MorphTargetUpdate>(),
+        message_handler.GetMessageType<OnlineMessages::CameraTransformMessage>()};
+    static const std::vector<OnlineMessageType> cosmetic = {
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupGainMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupRelativeMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupRelativeGainMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupVoiceMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlayGroupPriorityMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundLocationMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundImpactItemMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundMessage>(),
+        message_handler.GetMessageType<OnlineMessages::MaterialSoundEvent>(),
+        message_handler.GetMessageType<OnlineMessages::WhooshSoundMessage>()};
+    if (std::find(state.begin(), state.end(), type) != state.end()) {
+        return 1;
+    }
+    if (std::find(cosmetic.begin(), cosmetic.end(), type) != cosmetic.end()) {
+        return 2;
+    }
+    return 0;
+}
+
+// Combat and ownership go out at once, not batched with what follows
+bool ImmediateControl(OnlineMessageType type) {
+    return type == message_handler.GetMessageType<OnlineMessages::HitRequest>() ||
+           type == message_handler.GetMessageType<OnlineMessages::HitResult>() ||
+           type == message_handler.GetMessageType<OnlineMessages::OwnerOverride>() ||
+           type == message_handler.GetMessageType<OnlineMessages::ItemLaunch>();
+}
+}  // namespace
+
 void Online::SendMessageObjects() {
     online_session->connected_peers_lock.lock();
 
@@ -4698,7 +4944,7 @@ void Online::SendMessageObjects() {
     // First, send persistent packages, if we see there's a new client who isn't up to date.
     if (host_started_level && IsHosting()) {
         for (auto& peer : online_session->connected_peers) {
-            if (online_session->client_connection_manager.IsClientLoaded(peer.peer_id) && online_session->client_connection_manager.HasClientGottenPersistentQueue(peer.peer_id) == false) {
+            if (lobby.Admitted(peer.peer_id) && online_session->client_connection_manager.IsClientLoaded(peer.peer_id) && online_session->client_connection_manager.HasClientGottenPersistentQueue(peer.peer_id) == false) {
                 for (auto& persistent_outgoing_message : online_session->persistent_outgoing_messages) {
                     OnlineMessageBase* omb = static_cast<OnlineMessageBase*>(message_handler.GetMessageData(persistent_outgoing_message));
 
@@ -4741,7 +4987,14 @@ void Online::SendMessageObjects() {
 
             binn_free(l);
 
+            const OnlineMessageType type = message_handler.GetMessageType(outgoing_message.message);
+            const int lane = MessageLane(type);
+            const bool flush = ImmediateControl(type) || i + 1 == online_session->outgoing_messages.size();
+
             for (auto& peer : online_session->connected_peers) {
+                if (IsHosting() && !lobby.Admitted(peer.peer_id) &&
+                    type != message_handler.GetMessageType<OnlineMessages::PCSBuildVersionRequestMessage>() &&
+                    type != message_handler.GetMessageType<OnlineMessages::PCSSessionParametersMessage>()) continue;
                 bool send_message = true;
 
                 if (outgoing_message.broadcast == false && outgoing_message.target != peer.conn_id) {
@@ -4752,7 +5005,7 @@ void Online::SendMessageObjects() {
                 }
 
                 if (send_message) {
-                    SendMessageToConnection(peer.conn_id, compressed_serialization_buffer.data(), compressed_size, omb->reliable_delivery, i + 1 == online_session->outgoing_messages.size());
+                    SendMessageToConnection(peer.conn_id, compressed_serialization_buffer.data(), compressed_size, omb->reliable_delivery && lane != 2, flush, lane);
                 }
             }
 
@@ -4810,7 +5063,7 @@ static double NetSimNowMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush) {
+void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane) {
     int latency = net_sim_latency_ms.load() + net_sim_conn_latency_ms[conn_id].load();
     int jitter = net_sim_jitter_ms.load() + net_sim_conn_jitter_ms[conn_id].load();
     float loss = net_sim_loss.load();
@@ -4818,7 +5071,7 @@ void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint
     if (latency <= 0 && jitter <= 0 && loss <= 0.0f && net_sim_queue.empty()) {
         net_bytes_out += bytes;
         ++net_msgs_out;
-        net.SendMessageToConnection(conn_id, buffer, bytes, reliable, flush);
+        net.SendMessageToConnection(conn_id, buffer, bytes, reliable, flush, lane);
         return;
     }
 
@@ -4830,13 +5083,13 @@ void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint
     double release = NetSimNowMs() + latency + (jitter > 0 ? rand() % (jitter + 1) : 0);
 
     for (auto it = net_sim_queue.rbegin(); it != net_sim_queue.rend(); ++it) {
-        if (it->conn_id == conn_id) {
-            release = std::max(release, it->release_ms);  // keep order per connection
+        if (it->conn_id == conn_id && it->lane == lane) {
+            release = std::max(release, it->release_ms);  // keep order per connection and lane
             break;
         }
     }
 
-    net_sim_queue.push_back({conn_id, std::vector<char>(buffer, buffer + bytes), reliable, release});
+    net_sim_queue.push_back({conn_id, std::vector<char>(buffer, buffer + bytes), reliable, release, lane});
 }
 
 void Online::FlushDelayedSends() {
@@ -4862,7 +5115,7 @@ void Online::FlushDelayedSends() {
         if (connected) {
             net_bytes_out += it->data.size();
             ++net_msgs_out;
-            net.SendMessageToConnection(it->conn_id, it->data.data(), (uint32_t)it->data.size(), it->reliable, true);
+            net.SendMessageToConnection(it->conn_id, it->data.data(), (uint32_t)it->data.size(), it->reliable, true, it->lane);
         }
 
         it = net_sim_queue.erase(it);
@@ -4937,6 +5190,310 @@ int Online::CheckNewMessages() {
     }
 
     return received;
+}
+
+// ---- Overgrowth Online lobbies: "the camp" (lobby.h) -----------------------------------------
+
+std::string Online::CampAction(const std::string& action, int id, const std::string& value) {
+    if (action == "panel") camp_panel = id != 0;
+    if (action == "typing") return camp_typing ? "yes" : "";
+    if (action == "ticket" || action == "join") return "";
+    if (action == "make_host") return MakeHost(id);
+    if (action == "transfer") {  // (the camp and the menus: who we're moving to, "" none)
+        lock_guard<mutex> guard(camp_transfer_lock);
+        return camp_transfer.active ? camp_transfer.name : "";
+    }
+    if (action == "transfer_try") {
+        lock_guard<mutex> guard(camp_transfer_lock);
+        if (!camp_transfer.active) return "";
+        if (camp_transfer.become_host) return "host";
+        // Include the wait for the first connection in try 1.
+        return std::to_string(std::max(1, camp_transfer.tries));
+    }
+    if (action == "cancel_transfer") {
+        Engine* engine = Engine::Instance();
+        if (!Transferring() || engine->current_engine_state_.id != "camp_transfer" || engine->IsStateQueued()) return "";
+        // Keep transfer error suppression until the socket thread has stopped.
+        // Never hold the transfer lock while joining that thread.
+        StopMultiplayer();
+        {
+            lock_guard<mutex> guard(camp_transfer_lock);
+            camp_transfer = CampTransfer();
+        }
+        LOGI << "Host transfer: cancelled" << std::endl;
+        engine->ScriptableUICallback("multiplayer_menu.as");
+        return "ok";
+    }
+    if ((action == "kick" || action == "ban") && lobby.IsHost() && id > 0 && id < 255) {
+        for (auto& peer : GetPeers()) {
+            if (peer.peer_id != id || !lobby.Admitted(id)) continue;
+            if (action == "ban") lobby.Access("ban", id, "");
+            else if (!value.empty()) kick_reasons[peer.conn_id] = value.substr(0, 80);
+            CloseConnection(peer.conn_id, action == "ban" ? ConnectionClosedReason::CLIENT_BANNED : ConnectionClosedReason::KICKED);
+            return "ok";
+        }
+        return "";
+    }
+    std::string result = lobby.Access(action, id, value);
+    if (action == "answer" && IsClient() && !result.empty() && !value.empty()) {
+        auto proof = lobby.Answer(result);
+        Send<OnlineMessages::PCSBuildVersionMessage>(GetBuildID(), OnlineUtility::GetOvergrowthOnlineVersion(),
+                                                     proof, lobby.Access("ticket", 0, ""));
+        return "ok";
+    }
+    return result;
+}
+
+// ---- Host transfer (phase 5): only from the camp, by a reconnect with a one-time token ----
+
+namespace {
+int ListenPort() {
+    int port = config["mp_port"].toNumber<int>();
+    return (port > 0 && port < 65536) ? port : 25744;  // (GNSNetFramework::DefaultPort)
+}
+}  // namespace
+
+std::string Online::MakeHost(int player) {
+    if (!IsHosting() || !lobby.IsHost() || lobby.GetState() != Lobby::State::kCamp || player <= 0 || Transferring()) {
+        return "";
+    }
+    std::vector<Peer> peers = GetPeers();
+    auto target = std::find_if(peers.begin(), peers.end(), [&](const Peer& p) { return ApiPlayerID(p.peer_id) == player; });
+    if (target == peers.end() || !lobby.Admitted(player)) return "";
+    std::string token = Lobby::RandomKey();
+    if (token.size() != 32) return "";
+    // Where the others find the new host: its Steam id (P2P), else its address and our port
+    const std::string& identity = target->m_info.identity;
+    std::string steam, address;
+    if (identity.compare(0, 6, "steam:") == 0) steam = identity.substr(6);
+    else address = identity;
+    const int port = ListenPort();
+    const std::string name = ApiPlayerName(player), camp = lobby.CampPath(), card = lobby.Card();
+    SendTo<OnlineMessages::LobbyTransfer>(target->conn_id, "host", token, name, "", "", port, camp, card, lobby.TransferSettings());
+    for (const Peer& p : peers) {
+        if (p.conn_id != target->conn_id && lobby.Admitted(ApiPlayerID(p.peer_id)))
+            SendTo<OnlineMessages::LobbyTransfer>(p.conn_id, "join", token, name, address, steam, port, camp, card, "");
+    }
+    SendRawChatMessage(name + " is the new host: everyone moves to their camp");
+    LOGI << "Host transfer: to player " << player << " (" << (steam.empty() ? address : identity) << ")" << std::endl;
+    CampTransfer t;
+    t.token = token;
+    t.name = name;
+    t.address = address;
+    t.steam = steam.empty() ? 0 : std::strtoull(steam.c_str(), nullptr, 10);
+    t.port = port;
+    t.active = true;
+    t.leave_at = OnlineClockMs() + 800.0;  // (the messages go out first)
+    t.next_try = t.leave_at + 3500.0;
+    t.deadline = t.leave_at + 60000.0;
+    lock_guard<mutex> guard(camp_transfer_lock);
+    camp_transfer = t;
+    return "ok";
+}
+
+void Online::ReceiveTransfer(const CampTransfer& received) {
+    double now = OnlineClockMs();
+    {
+        lock_guard<mutex> guard(camp_transfer_lock);
+        if (camp_transfer.active) return;
+        camp_transfer = received;
+        camp_transfer.active = true;
+        camp_transfer.start_at = now + 2500.0;  // (the old host has let go of its port by then)
+        camp_transfer.next_try = now + 4000.0;
+        camp_transfer.deadline = now + 60000.0;
+    }
+    LOGI << "Host transfer: " << (received.become_host ? "we are the new host" : "moving to " + received.name + "'s camp") << std::endl;
+    QueueStopMultiplayer();  // (the main loop leaves this session)
+}
+
+bool Online::Transferring() {
+    lock_guard<mutex> guard(camp_transfer_lock);
+    return camp_transfer.active;
+}
+
+void Online::UpdateTransfer() {
+    CampTransfer t;
+    {
+        lock_guard<mutex> guard(camp_transfer_lock);
+        if (!camp_transfer.active) return;
+        t = camp_transfer;
+    }
+    const double now = OnlineClockMs();
+    auto finish = [&](const std::string& error) {
+        lock_guard<mutex> guard(camp_transfer_lock);
+        camp_transfer = CampTransfer();
+        if (!error.empty()) {
+            LOGW << "Host transfer: " << error << std::endl;
+            Engine::Instance()->QueueErrorMessage("Host transfer", error);
+        }
+    };
+    if (t.leave_at > 0.0 && IsHosting()) {  // the old host: tell, then go
+        if (now >= t.leave_at) StopMultiplayer();
+        return;
+    }
+    if (!t.left) {
+        if (IsActive() || IsAwaitingShutdown()) return;
+        lock_guard<mutex> guard(camp_transfer_lock);
+        camp_transfer.left = true;
+        return;
+    }
+    if (t.become_host) {
+        if (IsActive() || now < t.start_at) return;
+        listen_address_override = "[::]:" + std::to_string(t.port);
+        lobby.Open(t.camp, t.card);
+        StartHostingMultiplayer();
+        listen_address_override.clear();
+        lobby.ApplyTransfer(t.settings, t.token);  // (after hosting's own defaults)
+        Engine::Instance()->ScriptableUICallback(t.camp);
+        LOGI << "Host transfer: hosting " << t.camp << std::endl;
+        finish("");
+        return;
+    }
+    if (IsClient() && lobby.Active() && Engine::Instance()->current_engine_state_.type != EngineStateType::kEngineScriptableUIState) {  // in: the new host's camp has spoken
+        LOGI << "Host transfer: joined " << t.name << "'s camp" << std::endl;
+        finish("");
+        return;
+    }
+    if (now > t.deadline) {
+        if (IsActive()) StopMultiplayer();
+        finish("Could not reach " + t.name + "'s camp.");
+        return;
+    }
+    if (IsActive() || now < t.next_try) return;
+    {
+        lock_guard<mutex> guard(camp_transfer_lock);
+        camp_transfer.next_try = now + 8000.0;
+        ++camp_transfer.tries;
+    }
+    lobby.JoinTransfer(t.token);
+    if (t.steam != 0) {
+        LOGI << "Host transfer: connecting to " << t.name << " (Steam), try " << t.tries + 1 << std::endl;
+        ConnectP2P(t.steam);
+    } else {
+        std::string host = t.address.find(':') != std::string::npos ? "[" + t.address + "]" : t.address;
+        LOGI << "Host transfer: connecting to " << host << ":" << t.port << ", try " << t.tries + 1 << std::endl;
+        ConnectByIPAddress(host + ":" + std::to_string(t.port));
+    }
+    if (IsActive()) lobby.JoinTransfer(t.token);  // (StartMultiplayer may have reset the lobby)
+}
+
+void Online::QueueLobbyRequest(PeerID from, const std::string& kind, const std::string& value) {
+    lock_guard<mutex> guard(lobby_requests_lock);
+    if (lobby_requests.size() < 256) {
+        lobby_requests.emplace_back(from, kind, value);
+    }
+}
+
+void Online::SendLobbyRequest(const std::string& kind, const std::string& value) {
+    if (IsHosting()) {
+        lobby.Request(0, kind, value, OnlineClockMs());
+    } else if (IsClient()) {
+        Send<OnlineMessages::LobbyRequest>(kind, value);
+    }
+}
+
+void Online::SendLobbySnapshot() {
+    if (IsHosting() && lobby.IsHost()) {
+        lobby.RebuildSnapshot(OnlineClockMs());
+        Send<OnlineMessages::LobbyState>(lobby.Snapshot());
+        lobby_sent_ms = OnlineClockMs();
+    }
+}
+
+void Online::SendLobbySnapshotTo(NetConnectionID conn) {
+    if (IsHosting() && lobby.IsHost()) {
+        lobby.RebuildSnapshot(OnlineClockMs());
+        SendTo<OnlineMessages::LobbyState>(conn, lobby.Snapshot());
+    }
+}
+
+bool Online::InCamp() const {
+    return IsActive() && lobby.IsCampLevel(level_name);
+}
+
+std::string Online::LobbyPresence() const {
+    if (!lobby.Active() || lobby.GetState() == Lobby::State::kPlaying) {
+        return std::string();
+    }
+    Json::Reader reader;
+    Json::Value card;
+    std::string next;
+    if (reader.parse(lobby.Card(), card) && card.isObject()) {
+        next = card.get("title", "").asString();
+    }
+    return next.empty() ? "Camp" : "Camp \xC2\xB7 next: " + next;
+}
+
+// Host, main thread: guests' requests, the roster from the session, the snapshot out
+// on a change and once a second (a joiner gets it right away: StateSync)
+void Online::UpdateLobby(SceneGraph* scenegraph) {
+    (void)scenegraph;
+    if (lobby.GetState() == Lobby::State::kCamp && camp_input && OnlineClockMs() >= camp_input_due) {
+        SendLobbyRequest("input", "");
+        camp_input_due = OnlineClockMs() + 1000.0;
+        camp_input = false;
+    }
+    if (!IsHosting() || !lobby.IsHost()) {
+        return;
+    }
+    double now = OnlineClockMs();
+    std::vector<std::tuple<PeerID, std::string, std::string>> todo;
+    {
+        lock_guard<mutex> guard(lobby_requests_lock);
+        todo.swap(lobby_requests);
+    }
+    for (const auto& r : todo) {
+        lobby.Request(ApiPlayerID(std::get<0>(r)), std::get<1>(r), std::get<2>(r), now);
+    }
+
+    std::map<int, int> pings;
+    {
+        lock_guard<mutex> guard(online_session->connected_peers_lock);
+        for (const auto& peer : online_session->connected_peers) {
+            pings[ApiPlayerID(peer.peer_id)] = GetPeerTransportPing(peer.conn_id);
+        }
+    }
+    std::vector<Lobby::Member> present;
+    for (int id : ApiPlayerIDs()) {
+        Lobby::Member m;
+        m.player = id;
+        m.name = ApiPlayerName(id);
+        m.ping = id == 0 ? 0 : (pings.count(id) ? pings[id] : -1);
+        present.push_back(m);
+    }
+    bool changed = lobby.UpdateHost(present, now);
+    if (changed) RememberCamp();
+    if (changed || now - lobby_sent_ms > 1000.0) {
+        Send<OnlineMessages::LobbyState>(lobby.Snapshot());
+        lobby_sent_ms = now;
+    }
+}
+
+// Host: the camp's card and access, for the next camp this player opens (the Multiplayer
+// menu's Host a camp: oo_last_card; StartHostingMultiplayer: the access). Saved at once
+// (a crash or a closed window would lose them otherwise); only when something changed.
+void Online::RememberCamp() {
+    Json::Value card, access;
+    Json::Reader reader;
+    bool saved_any = false;
+    auto keep = [&](const char* key, const std::string& value) {
+        if (!config.HasKey(key) || config[key].str() != value) {
+            config.GetRef(key) = value;
+            saved_any = true;
+        }
+    };
+    std::string card_json = lobby.Card();
+    if (lobby.GetState() == Lobby::State::kCamp && reader.parse(card_json, card) && card.isObject() &&
+        !card.get("mode", "").asString().empty() && !card.get("level", "").asString().empty()) {
+        keep("oo_last_card", card_json);
+    }
+    if (reader.parse(lobby.TransferSettings(), access) && access.isObject()) {  // (its password stays out)
+        keep("oo_camp_access", access.get("visibility", "public").asString());
+        keep("oo_camp_ask", access.get("ask", false).asBool() ? "true" : "false");
+        keep("oo_camp_limit", std::to_string(access.get("limit", 8).asInt()));
+        keep("oo_camp_spectators", std::to_string(access.get("spectator_limit", 4).asInt()));
+    }
+    if (saved_any) config.Save(GetConfigPath());
 }
 
 int Online::GetPeerTransportPing(NetConnectionID conn_id) {

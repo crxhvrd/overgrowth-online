@@ -24,6 +24,7 @@
 #include <Main/engine.h>
 #include <Internal/config.h>
 #include <Internal/filesystem.h>
+#include <Compat/fileio.h>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -241,15 +242,33 @@ OnlineUtility::ModDifference OnlineUtility::CompareMods(const std::string& list,
     return difference;
 }
 
-// Overgrowth Online: the version of the package, which every package gives
-// its mod (mod.xml); players must have the same
+// Overgrowth Online: the version of the package, Data/version.txt (scripts and data may change
+// without the exe); players must have the same
 std::string OnlineUtility::GetOvergrowthOnlineVersion() {
-    for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
-        if (mod->IsActive() && mod->id.str() == "crxhvrd-overhaul") {
-            return mod->version.str();
-        }
+    const std::string& test = config["test_package_version"].str();  // (the version check's test)
+    if (!test.empty()) {
+        return test;
     }
-    return "";
+    static const std::string version = [] {
+        std::string text;
+        Path path = FindFilePath("Data/version.txt", kDataPaths, false);
+        if (path.isValid()) {
+            if (FILE* file = my_fopen(path.GetFullPath(), "rb")) {
+                char buffer[32];
+                size_t size = fread(buffer, 1, sizeof(buffer) - 1, file);
+                fclose(file);
+                buffer[size] = 0;
+                for (const char* c = buffer; isdigit((unsigned char)*c) || *c == '.'; ++c) {
+                    text += *c;
+                }
+            }
+        }
+        if (text.empty()) {
+            LOGE << "No version in Data/version.txt: online play needs the same one as the others" << std::endl;
+        }
+        return text;
+    }();
+    return version;
 }
 
 // "0.34.10" after "0.34.9"; "" (no version) before any

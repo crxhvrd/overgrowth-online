@@ -289,7 +289,7 @@ string SteamNetFramework::GetResultString(int result) {
     return string(GetEResultString(r));
 }
 
-void SteamNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush) {
+void SteamNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int /*lane: one stream here*/) {
     int send_flags = k_nSteamNetworkingSend_UseCurrentThread | k_nSteamNetworkingSend_AutoRestartBrokenSession;
 
     if (reliable) {

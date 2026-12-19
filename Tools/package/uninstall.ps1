@@ -34,4 +34,10 @@ foreach ($name in "OvergrowthOnline", "OverhaulOnline") {
         Write-Host "  removed $name\"
     }
 }
+# (the shaders it compiled for this PC)
+$shaders = Join-Path $env:LOCALAPPDATA "OvergrowthOnline\VulkanShaders"
+if ($env:LOCALAPPDATA -and (Test-Path $shaders)) {
+    Remove-Item $shaders -Recurse -Force
+    Write-Host "  removed the compiled shaders"
+}
 Write-Host "Done." -ForegroundColor Green

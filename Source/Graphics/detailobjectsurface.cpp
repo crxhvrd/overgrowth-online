@@ -39,6 +39,10 @@
 #include <Math/vec3math.h>
 
 #include <Main/scenegraph.h>
+#include <Internal/config.h>
+#include <Objects/envobject.h>
+#include <Objects/movementobject.h>
+#include <Physics/bulletobject.h>
 #include <Main/engine.h>
 
 #include <Timing/timingevent.h>
@@ -50,6 +54,7 @@
 #include <Logging/logdata.h>
 
 #include <random>
+#include <unordered_map>
 
 #include <algorithm>
 
@@ -275,6 +280,7 @@ void DetailObjectSurface::GetTrisInPatches(mat4 transform) {
 void DetailObjectSurface::LoadDetailModel(const std::string& path) {
     ofr = Engine::Instance()->GetAssetManager()->LoadSync<ObjectFile>(path);
     double_sided = ofr->double_sided;
+    is_plant = ofr->shader_name.find("plant") != std::string::npos || ofr->shader_name.find("PLANT") != std::string::npos;
     if (Graphics::Instance()->config_.detail_object_lowres()) {
         std::string model_name = ofr->model_name.substr(0, ofr->model_name.rfind('.')) + "_low" + ofr->model_name.substr(ofr->model_name.rfind('.'));
         if (FindFilePath(model_name, kAnyPath, false).isValid())
@@ -317,6 +323,242 @@ static vec4 Mat4Vec4SimdMul(const mat4& lhsMat, const vec4& rhsVec) {
 }
 #endif
 
+// Overgrowth Online (user 12-16): no grass growing through props. A blade whose root has a
+// prop on top of it (a short ray down onto that prop's collision; its box when it has none)
+// isn't placed. Props = the level's objects that aren't plants, ground pieces carrying grass
+// of their own, or big (rocks, ruins: over 12 m). A prop made, moved or removed (the editor)
+// re-places the grass of the tiles around it alone, at most 4 times a second (re-placing all
+// of it on every object move cost 200 ms spikes 4 times a second on Slaver Camp, 12-16)
+int g_grass_occluders_version = 1;
+namespace {
+struct GrassOccluder {
+    Object* obj;
+    EnvObject* env;  // (a prop: its collision is tested; null for a rug, a decal: its box alone)
+    mat4 to_local;
+    vec3 lo, hi;  // (its model's box, a little bigger, in its own space)
+    vec3 core_lo, core_hi;  // (the box itself)
+    vec3 center;
+    float radius;
+    float top;  // (world: the ray starts here)
+};
+std::vector<GrassOccluder> g_grass_occluders;
+int g_grass_occluders_built = 0;
+int g_grass_occluders_generation = 0;
+std::vector<vec4> g_grass_dirty;  // (where props changed since the last re-placement: sphere xyz, radius)
+struct GrassDirtyStep {
+    int generation;
+    std::vector<vec4> spheres;
+};
+std::vector<GrassDirtyStep> g_grass_history;  // (the last few re-placements, for surfaces drawn less often)
+const size_t kGrassHistory = 32;
+float g_grass_occluders_time = -100.0f;
+const float kGrassOccluderMaxSize = 12.0f;
+const float kGrassOccluderMargin = 0.08f;
+
+bool SameOccluder(const GrassOccluder& a, const GrassOccluder& b) {
+    if (distance_squared(a.center, b.center) > 1e-6f || fabsf(a.radius - b.radius) > 1e-4f) {
+        return false;
+    }
+    for (int i = 0; i < 16; ++i) {
+        if (fabsf(a.to_local.entries[i] - b.to_local.entries[i]) > 1e-4f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void RebuildGrassOccluders() {
+    std::vector<GrassOccluder> before;
+    before.swap(g_grass_occluders);
+    SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+    if (!sg) {
+        return;
+    }
+    for (Object* obj : sg->objects_) {
+        if (!obj) {
+            continue;
+        }
+        EnvObject* eo = nullptr;
+        vec3 lo_model, hi_model;
+        float margin = kGrassOccluderMargin, below = 0.3f;
+        if (obj->GetType() == _env_object) {
+            eo = static_cast<EnvObject*>(obj);
+            // (gear worn by a character moves with it every frame: not a prop)
+            if (eo->placeholder_ || eo->attached_ || eo->HasDetailObjectSurfaces() || !eo->ofr.valid() || eo->model_id_ < 0) {
+                continue;
+            }
+            const std::string& shader = eo->ofr->shader_name;
+            if (shader.find("plant") != std::string::npos || shader.find("PLANT") != std::string::npos) {
+                continue;
+            }
+            const Model& model = Models::Instance()->GetModel(eo->model_id_);
+            lo_model = model.min_coords;
+            hi_model = model.max_coords;
+        } else if (obj->GetType() == _decal_object && obj->obj_file.find("/rugs/") != std::string::npos) {
+            // (a rug is a decal: its box, the unit cube, lies on the ground; no margin, the
+            // rug's picture may not reach its box's edge)
+            lo_model = vec3(-0.5f);
+            hi_model = vec3(0.5f);
+            margin = 0.0f;
+            below = 0.0f;
+        } else {
+            continue;
+        }
+        const mat4& t = obj->GetTransform();
+        vec3 axis(length(t.GetRotatedvec3(vec3(1.0f, 0.0f, 0.0f))), length(t.GetRotatedvec3(vec3(0.0f, 1.0f, 0.0f))),
+                  length(t.GetRotatedvec3(vec3(0.0f, 0.0f, 1.0f))));
+        if (axis[0] < 1e-4f || axis[1] < 1e-4f || axis[2] < 1e-4f) {
+            continue;
+        }
+        vec3 extent = (hi_model - lo_model) * axis;
+        if (max(extent[0], max(extent[1], extent[2])) > kGrassOccluderMaxSize) {
+            continue;
+        }
+        GrassOccluder o;
+        o.obj = obj;
+        o.env = eo;
+        o.to_local = invert(t);
+        for (int i = 0; i < 3; ++i) {
+            o.lo[i] = lo_model[i] - margin / axis[i];
+            o.hi[i] = hi_model[i] + margin / axis[i];
+            o.core_lo[i] = lo_model[i];
+            o.core_hi[i] = hi_model[i];
+        }
+        o.lo[1] = lo_model[1] - below / axis[1];  // (a prop resting a little above the ground)
+        o.center = t * ((lo_model + hi_model) * 0.5f);
+        o.radius = length(extent) * 0.5f + margin;
+        o.top = o.center[1] + o.radius + 0.05f;
+        g_grass_occluders.push_back(o);
+    }
+    // (what changed: made, moved or removed props, where they were and are)
+    std::unordered_map<const Object*, const GrassOccluder*> was;
+    for (const GrassOccluder& o : before) {
+        was[o.obj] = &o;
+    }
+    for (const GrassOccluder& o : g_grass_occluders) {
+        auto it = was.find(o.obj);
+        if (it != was.end() && SameOccluder(*it->second, o)) {
+            was.erase(it);
+            continue;
+        }
+        g_grass_dirty.push_back(vec4(o.center, o.radius));
+        if (it != was.end()) {
+            g_grass_dirty.push_back(vec4(it->second->center, it->second->radius));
+            was.erase(it);
+        }
+    }
+    for (auto& gone : was) {
+        g_grass_dirty.push_back(vec4(gone.second->center, gone.second->radius));
+    }
+}
+
+// (the list always current: it holds the objects themselves, so never one removed since)
+void EnsureGrassOccluders() {
+    if (g_grass_occluders_built != g_grass_occluders_version) {
+        g_grass_occluders_built = g_grass_occluders_version;
+        RebuildGrassOccluders();
+    }
+}
+
+// (the props close_by this patch's ground: its triangles' box)
+void GrassOccludersNear(const std::vector<vec3>& verts, std::vector<const GrassOccluder*>& close_by) {
+    close_by.clear();
+    EnsureGrassOccluders();
+    if (verts.empty() || g_grass_occluders.empty()) {
+        return;
+    }
+    vec3 lo = verts[0], hi = verts[0];
+    for (const vec3& v : verts) {
+        for (int i = 0; i < 3; ++i) {
+            lo[i] = min(lo[i], v[i]);
+            hi[i] = max(hi[i], v[i]);
+        }
+    }
+    for (const GrassOccluder& o : g_grass_occluders) {
+        bool apart = false;
+        for (int i = 0; i < 3; ++i) {
+            if (o.center[i] + o.radius < lo[i] - 0.5f || o.center[i] - o.radius > hi[i] + 0.5f) {
+                apart = true;
+            }
+        }
+        if (!apart) {
+            close_by.push_back(&o);
+        }
+    }
+}
+
+bool GrassCovered(const vec3& pos, const std::vector<const GrassOccluder*>& close_by) {
+    for (const GrassOccluder* o : close_by) {
+        if (distance_squared(pos, o->center) > o->radius * o->radius) {
+            continue;
+        }
+        vec3 local = o->to_local * pos;
+        if (local[0] < o->lo[0] || local[0] > o->hi[0] || local[1] < o->lo[1] || local[1] > o->hi[1] ||
+            local[2] < o->lo[2] || local[2] > o->hi[2]) {
+            continue;
+        }
+        BulletObject* body = o->env ? o->env->bullet_object_ : nullptr;
+        SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+        if (!body || !body->body || !sg || !sg->bullet_world_) {
+            return true;  // (no collision: its box)
+        }
+        // (one ray: at the root when it's under the box itself, else from the margin's edge, a
+        // little toward the prop: the ground under a rug's edge too)
+        vec3 at = pos;
+        if (local[0] < o->core_lo[0] || local[0] > o->core_hi[0] || local[2] < o->core_lo[2] || local[2] > o->core_hi[2]) {
+            vec3 in = o->center - pos;
+            in[1] = 0.0f;
+            float len = length(in);
+            if (len > 1e-4f) {
+                at += in * (kGrassOccluderMargin / len);
+            }
+        }
+        if (sg->bullet_world_->CheckRayCollisionObj(vec3(at[0], o->top, at[2]), vec3(at[0], pos[1] - 0.05f, at[2]), *body, NULL, NULL) != -1) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+// Overgrowth Online (user 12-16: "grass grows when you get close"): stock grass sank into the
+// ground with distance, half sunk at half its view distance. Plants now draw full out to the
+// level's distance (near), then thin with distance out to grass_distance x that (far, config,
+// default 3): a blade stays while its rank (its own random number) is under (near / d)^2,
+// sinking away as the line passes it; the rest are drawn wider (the shader) so the ground still
+// reads grassy. Far tiles are made with only the blades they show. Only the last 20% before far
+// sinks, softly. Other detail objects (stones) as before
+float GrassDistanceMult() {
+    static float mult = -1.0f;
+    static int frame = -1;
+    if (frame != (int)game_timer.game_time) {  // (read about once a second)
+        frame = (int)game_timer.game_time;
+        float m = config["grass_distance"].toNumber<float>();
+        mult = m < 1.0f ? 3.0f : min(m, 6.0f);
+    }
+    return mult;
+}
+
+static float GrassKeep(float d, float near_dist) {
+    return d <= near_dist ? 1.0f : square(near_dist / d);
+}
+
+void DetailObjectSurface::DrawDistances(float& near_dist, float& far_dist) const {
+    Camera* cam = ActiveCameras::Get();
+    const float fov_scale = cam ? min(3.0f, 90.0f / cam->GetFOV()) : 1.0f;
+    near_dist = view_dist * fov_scale;
+    far_dist = is_plant ? near_dist * GrassDistanceMult() : near_dist;
+}
+
+float DetailObjectSurface::DistanceSink(float d) const {
+    float near_dist, far_dist;
+    DrawDistances(near_dist, far_dist);
+    if (!is_plant) {
+        return d / max(0.01f, far_dist);
+    }
+    return 0.0f;  // (plants never sink: they dissolve in place, envobject.vert)
+}
+
 void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
     if (g_debug_runtime_disable_detail_object_surface_pre_draw) {
         return;
@@ -326,12 +568,59 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
     draw_detail_instance_transforms.clear();
 
     Camera* cam = ActiveCameras::Get();
-    float temp_view_dist = view_dist * min(3.0f, 90.0f / cam->GetFOV());
+    float near_dist, temp_view_dist;
+    DrawDistances(near_dist, temp_view_dist);  // (temp_view_dist: how far it's drawn, far)
     const int _tile_radius = (int)ceilf((temp_view_dist) / _tile_size);  // How many tiles are visible in each direction
     vec3 cam_pos = cam->GetPos();
 
     TriInt cam_ti = GetTriInt(cam_pos);
     TriInt test_ti(0, 0, 0);
+
+    // (props made, moved or removed: the grass around placed again; once for all surfaces)
+    EnsureGrassOccluders();
+    if (!g_grass_dirty.empty() &&
+        (game_timer.wall_time - g_grass_occluders_time > 0.25f || game_timer.wall_time < g_grass_occluders_time)) {
+        g_grass_occluders_time = game_timer.wall_time;
+        GrassDirtyStep step;
+        step.generation = ++g_grass_occluders_generation;
+        step.spheres.swap(g_grass_dirty);
+        LOGD << "Grass: placed again near " << step.spheres.size() << " props (" << step.generation << ")" << std::endl;
+        g_grass_history.push_back(step);
+        if (g_grass_history.size() > kGrassHistory) {
+            g_grass_history.erase(g_grass_history.begin());
+        }
+    }
+    if (occluder_generation != g_grass_occluders_generation) {
+        // (the tiles near what changed placed again when next seen; all of them when this
+        // surface wasn't drawn for longer than the history goes back)
+        bool all = g_grass_history.empty() || g_grass_history.front().generation > occluder_generation + 1;
+        for (const CalculatedPatch& cp : calculated_patches) {
+            const TriInt& c = cp.coords;
+            bool hit = all;
+            for (size_t h = 0; h < g_grass_history.size() && !hit; ++h) {
+                if (g_grass_history[h].generation <= occluder_generation) {
+                    continue;
+                }
+                for (const vec4& d : g_grass_history[h].spheres) {
+                    bool apart = false;
+                    for (int i = 0; i < 3; ++i) {
+                        float hi = c.val[i] * _tile_size, lo = hi - _tile_size;
+                        if (d[i] + d[3] < lo - 0.5f || d[i] - d[3] > hi + 0.5f) {
+                            apart = true;
+                        }
+                    }
+                    if (!apart) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit) {
+                patches[c].calculated = false;
+            }
+        }
+        occluder_generation = g_grass_occluders_generation;
+    }
 
     const Model& model = Models::Instance()->GetModel(detail_model_id);
     float cull_dist_squared = square(temp_view_dist + model.bounding_sphere_radius);
@@ -358,7 +647,13 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
                     test_ti.val[2] = k;
                     iter = patches.find(test_ti);
                     if (iter != patches.end()) {
-                        if (!iter->second.calculated || g_detail_objects_reduced_dirty) {
+                        // (the share of blades this tile needs: by its nearest point; made with
+                        // a margin, so walking closer remakes it seldom)
+                        const vec3 tile_center((i - 0.5f) * _tile_size, (j - 0.5f) * _tile_size, (k - 0.5f) * _tile_size);
+                        const float tile_near = max(0.0f, distance(tile_center, cam_pos) - _tile_size * 0.87f);
+                        const float need = GrassKeep(tile_near, near_dist);
+                        if (!iter->second.calculated || g_detail_objects_reduced_dirty || need > iter->second.keep) {
+                            iter->second.keep = min(1.0f, need * 1.6f);
                             CalcPatchInstances(iter->first, iter->second, transform);
                         }
                         DOPatch& patch = iter->second;
@@ -369,20 +664,40 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
                                 if (in_frustum == 2 && square_patch_dist > square(temp_view_dist - patch.sphere_radius)) {
                                     in_frustum = 1;
                                 }
+                                // (wholly within near: every blade; else thinned blade by blade)
+                                const bool thin = is_plant && sqrtf(square_patch_dist) + patch.sphere_radius > near_dist;
+                                if (in_frustum == 2 && thin) {
+                                    in_frustum = 1;
+                                }
                                 if (in_frustum == 1) {
                                     static std::vector<uint32_t> is_visible;
                                     is_visible.clear();
                                     is_visible.resize(patch.detail_instances.size());
                                     cam->checkSpheresInFrustum(patch.detail_instances.size(), &patch.detail_instance_origins_x[0], &patch.detail_instance_origins_y[0], &patch.detail_instance_origins_z[0], model.bounding_sphere_radius, cull_dist_squared, &is_visible[0]);
                                     for (int l = 0, len = patch.detail_instances.size(); l < len; ++l) {
-                                        if (is_visible[l]) {
+                                        if (!is_visible[l]) {
+                                            continue;
+                                        }
+                                        if (!thin) {
                                             draw_detail_instances.push_back(patch.detail_instances[l]);
-                                        }
-                                    }
-                                    for (int l = 0, len = patch.detail_instance_transforms.size(); l < len; ++l) {
-                                        if (is_visible[l]) {
                                             draw_detail_instance_transforms.push_back(patch.detail_instance_transforms[l]);
+                                            continue;
                                         }
+                                        const float d = sqrtf(square(patch.detail_instance_origins_x[l] - cam_pos[0]) +
+                                                              square(patch.detail_instance_origins_y[l] - cam_pos[1]) +
+                                                              square(patch.detail_instance_origins_z[l] - cam_pos[2]));
+                                        const float keep = GrassKeep(d, near_dist);
+                                        const float rank = patch.detail_instance_rank[l];
+                                        if (rank >= keep) {
+                                            continue;
+                                        }
+                                        DetailInstance di = patch.detail_instances[l];
+                                        const float fade = min(1.0f, (keep - rank) / (0.3f * keep));  // (dissolves as the line nears)
+                                        if (fade < 1.0f) {
+                                            di.embed = -(1.0f - fade);  // (envobject.vert: a negative embedding = how far dissolved)
+                                        }
+                                        draw_detail_instances.push_back(di);
+                                        draw_detail_instance_transforms.push_back(patch.detail_instance_transforms[l]);
                                     }
                                 } else if (in_frustum == 2) {
                                     draw_detail_instances.insert(draw_detail_instances.end(), patch.detail_instances.begin(), patch.detail_instances.end());
@@ -420,6 +735,34 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
     }
 }
 
+// Overgrowth Online (user 12-16): characters part the grass. The 8 nearest the camera, each
+// where it stands (a little below its middle) and how far it reaches; the shader leans and
+// flattens the blades around them (envobject.vert, grass_pushers)
+static const int kGrassPushers = 8;
+static void GrassPushers(SceneGraph* sg, const vec3& cam_pos, std::vector<vec4>& pushers) {
+    pushers.clear();
+    if (!sg) {
+        return;
+    }
+    std::vector<std::pair<float, vec4> > found;
+    for (Object* obj : sg->movement_objects_) {
+        if (!obj) {
+            continue;
+        }
+        const vec3& at = static_cast<MovementObject*>(obj)->position;  // (where it is now: the translation is where it was placed)
+        float d2 = distance_squared(at, cam_pos);
+        if (d2 > 60.0f * 60.0f) {
+            continue;
+        }
+        float reach = 0.65f * max(0.5f, min(2.0f, obj->GetScale()[1]));
+        found.push_back(std::make_pair(d2, vec4(at[0], at[1] - 0.5f, at[2], reach)));
+    }
+    std::sort(found.begin(), found.end(), [](const std::pair<float, vec4>& a, const std::pair<float, vec4>& b) { return a.first < b.first; });
+    for (size_t i = 0; i < found.size() && i < (size_t)kGrassPushers; ++i) {
+        pushers.push_back(found[i].second);
+    }
+}
+
 void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType shader_type, vec3 color_tint, const TextureRef& light_cube, LightProbeCollection* light_probe_collection, SceneGraph* scenegraph_, bool depth_only) {
     if (g_debug_runtime_disable_detail_object_surface_draw) {
         return;
@@ -442,7 +785,12 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
 
     batch.AddUniformFloat("fade", 0.0f);
     batch.AddUniformFloat("height", bm.height);
-    batch.AddUniformFloat("max_distance", view_dist * min(3.0f, 90.0f / cam->GetFOV()));
+    {
+        float near_dist, far_dist;
+        DrawDistances(near_dist, far_dist);
+        batch.AddUniformFloat("max_distance", far_dist);
+        batch.AddUniformFloat("near_distance", near_dist);  // (plants: thinned, drawn wider past it)
+    }
     batch.AddUniformFloat("overbright", overbright);
     batch.AddUniformVec3("color_tint", color_tint);
     batch.AddUniformFloat("haze_mult", scenegraph_->haze_mult);
@@ -552,6 +900,15 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     }
     shaders->SetUniformMat4("projection_view_mat", cam->GetProjMatrix() * cam->GetViewMatrix());
     shaders->SetUniformMat4Array("shadow_matrix", shadow_matrix);
+    {
+        static std::vector<vec4> pushers;
+        GrassPushers(scenegraph_, cam->GetPos(), pushers);
+        shaders->SetUniformInt("grass_pusher_count", (int)pushers.size());
+        if (!pushers.empty()) {
+            pushers.resize(kGrassPushers, vec4(0.0f));
+            shaders->SetUniformVec4Array("grass_pushers", pushers);
+        }
+    }
 
     static const int kNumAttribs = 5;
     static const char* attrib_labels[] = {
@@ -741,6 +1098,7 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
     patch.detail_instance_origins_x.clear();
     patch.detail_instance_origins_y.clear();
     patch.detail_instance_origins_z.clear();
+    patch.detail_instance_rank.clear();
     const Model& model = Models::Instance()->GetModel(detail_model_id);
     const vec4 modelBoundingSphereOrigin = vec4(model.bounding_sphere_origin);
     // int face_index;
@@ -749,6 +1107,8 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
     vec3 normals[3];
     vec2 tex_coords[3];
     vec2 tex_coords2[3];
+    static std::vector<const GrassOccluder*> near_props;
+    GrassOccludersNear(patch.verts, near_props);
     for (unsigned i = 0; i < patch.tris.size(); ++i) {
         double int_part;
         float float_part = (float)modf(triangle_area[patch.tris[i]] * density, &int_part);
@@ -780,20 +1140,29 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
                 coord[0] = Random(0.0f, 1.0f);
                 coord[1] = Random(0.0f, 1.0f);
             }
+            // (Overgrowth Online: all of a blade's random numbers first, so a tile made with a
+            // share of its blades has the same ones as when made whole)
+            const float grass_val = Random(0.0f, 1.0f);
+            const vec3 rand_angles(Random(-jitter_degrees, jitter_degrees), Random(0.0f, 360.0f), Random(-jitter_degrees, jitter_degrees));
+            const float scale_val = Random(min_scale, max_scale);
+            const float embed_val = Random(min_embed, max_embed);
+            const float rank = Random(0.0f, 1.0f);
+            if (rank >= patch.keep) {
+                continue;
+            }
             vec2 tex_coord;
             tex_coord = (tex_coords[0] + (tex_coords[1] - tex_coords[0]) * coord[0] + (tex_coords[2] - tex_coords[0]) * coord[1]);
             vec4 color = weight_map->GetInterpolatedColorUV(tex_coord[0], tex_coord[1]);
-            float grass_val = Random(0.0f, 1.0f);
             if (color[0] <= grass_val) {
                 continue;
             }
             vec3 pos = (verts[0] + (verts[1] - verts[0]) * coord[0] + (verts[2] - verts[0]) * coord[1]);  /// 3.0f;
             vec3 normal = (normals[0] + (normals[1] - normals[0]) * coord[0] + (normals[2] - normals[0]) * coord[1]);
+            if (!near_props.empty() && GrassCovered(pos, near_props)) {
+                continue;
+            }
             // pos[1] -= (1.0f - normal[1]) * bm.height;
-            quaternion rand_rot(true,
-                                vec3(Random(-jitter_degrees, jitter_degrees),
-                                     Random(0.0f, 360.0f),
-                                     Random(-jitter_degrees, jitter_degrees)));
+            quaternion rand_rot(true, rand_angles);
             mat4 matrix = Mat4FromQuaternion(rand_rot);
             if (normal_conform > 0.0f) {
                 mat4 normal_conform_mat;
@@ -807,14 +1176,13 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
                 normal_conform_mat = Mat4FromQuaternion(normal_conform_quat);
                 matrix = normal_conform_mat * matrix;
             }
-            float scale_val = Random(min_scale, max_scale);
             mat4 scale_matrix;
             scale_matrix.SetUniformScale(scale_val);
             matrix = scale_matrix * matrix;
             matrix.SetTranslationPart(pos);
             // vec2 tex_coord2 = (tex_coords2[0] + (tex_coords2[1]-tex_coords2[0])*coord[0] + (tex_coords2[2]-tex_coords2[0])*coord[1]);  // Not setting this because it's currently not used in drawing
             DetailInstance di;
-            di.embed = Random(min_embed, max_embed);
+            di.embed = embed_val;
             di.tex_coord0 = tex_coord;
             di.height_scale = scale_val;
             TriInt ti = GetTriInt(pos);
@@ -831,6 +1199,7 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
                 current_patch.detail_instance_origins_x.push_back(center.x());
                 current_patch.detail_instance_origins_y.push_back(center.y());
                 current_patch.detail_instance_origins_z.push_back(center.z());
+                current_patch.detail_instance_rank.push_back(rank);
             }
         }
     }
@@ -863,7 +1232,9 @@ void DetailObjectSurface::ClearPatch(DOPatch& patch) {
     patch.detail_instance_origins_x.clear();
     patch.detail_instance_origins_y.clear();
     patch.detail_instance_origins_z.clear();
+    patch.detail_instance_rank.clear();
     patch.calculated = false;
+    patch.keep = 0.0f;
 }
 
 void DetailObjectSurface::SetDensity(float _density) {

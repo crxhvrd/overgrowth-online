@@ -207,6 +207,7 @@ const MaterialEvent& EnvObject::GetMaterialEvent(const std::string& the_event, c
 }
 
 EnvObject::~EnvObject() {
+    ++g_grass_occluders_version;
     RemovePhysicsShape();
     for (auto& detail_object_surface : detail_object_surfaces) {
         delete detail_object_surface;
@@ -1106,6 +1107,7 @@ void EnvObject::RemovePhysicsShape() {
 }
 
 bool EnvObject::Initialize() {
+    ++g_grass_occluders_version;
     // int test_shader_id = Shaders::Instance()->returnProgram(ofr->shader_name);
     // transparent = Shaders::Instance()->IsProgramTransparent(test_shader_id);
     transparent = false;
@@ -1207,6 +1209,9 @@ int EnvObject::lineCheck(const vec3& start, const vec3& end, vec3* point, vec3* 
 
 void EnvObject::Moved(Object::MoveType type) {
     Object::Moved(type);
+    if (!attached_) {
+        ++g_grass_occluders_version;  // (Overgrowth Online: grass re-placed around it; not gear worn by a character)
+    }
     if (type & Object::kScale) {
         UpdateDetailScale();
     }

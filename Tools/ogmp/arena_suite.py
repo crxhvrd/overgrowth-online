@@ -8,6 +8,7 @@ the Overhaul mod:
       points; the next round (or match) gets both up again.
 """
 
+import json
 import math
 import os
 import time
@@ -29,10 +30,27 @@ class Log:
         self.lines += self.inst.bridge.call("level_messages", prefix="ohl arena")["messages"]
         return self.lines
 
+    def snapshots(self):
+        for line in self.drain():
+            if line.startswith("ohl arena state 1 "):
+                header, body = line.split("{", 1)
+                yield [int(i[1:]) for i in header.split()[5:]], json.loads("{" + body)
+
     def texts(self):
+        banners = []
+        for _, state in self.snapshots():
+            if not banners or state["banner"] != banners[-1]:
+                banners.append(state["banner"])
+        if banners:
+            return banners
         return [l[len("ohl arena text "):] for l in self.drain() if l.startswith("ohl arena text")]
 
     def scores(self):
+        scores = [f"ohl arena score {s['limit']}" + "".join(
+            f" #{i} {row['points']}" for i, row in zip(ids, s.get("fighters") or []))
+            for ids, s in self.snapshots()]
+        if scores:
+            return scores
         return [l for l in self.drain() if l.startswith("ohl arena score")]
 
 

@@ -11,6 +11,7 @@
 #include <Logging/logdata.h>
 #include <Online/online.h>
 
+#include <cstring>
 #include <vector>
 
 extern Config config;
@@ -154,7 +155,9 @@ void GNSNetFramework::Dispose() {
 
     if (isns != nullptr) {
         for (auto& it : connection_id_map) {
-            isns->CloseConnection(it.second, 0, "shutdown", false);
+            if (it.second != k_HSteamNetConnection_Invalid) {  // (one the peer ended: freed already)
+                isns->CloseConnection(it.second, 0, "shutdown", false);
+            }
         }
 
         for (auto& it : listen_socket_map) {
@@ -242,16 +245,19 @@ void GNSNetFramework::CloseListenSocket(NetListenSocketID listen_socket_id) {
     }
 }
 
-void GNSNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason) {
+void GNSNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason, const char* detail) {
     std::lock_guard<std::recursive_mutex> guard(maps_lock);
     auto it = connection_id_map.find(conn_id);
 
     if (it != connection_id_map.end()) {
-        if (isns != nullptr) {
-            isns->CloseConnection(it->second, static_cast<int>(reason), nullptr, false);
+        if (it->second != k_HSteamNetConnection_Invalid) {  // (one the peer ended: freed already)
+            if (isns != nullptr) {
+                isns->CloseConnection(it->second, static_cast<int>(reason), detail, false);
+            }
+
+            connection_id_map_reverse.erase(it->second);
         }
 
-        connection_id_map_reverse.erase(it->second);
         connection_id_map.erase(it);
     }
 }
@@ -264,9 +270,10 @@ void GNSNetFramework::GetConnectionStatus(NetConnectionID conn_id, ConnectionSta
         return;
     }
 
-    SteamNetConnectionRealTimeStatus_t s;
+    SteamNetConnectionRealTimeStatus_t s{};
+    SteamNetConnectionRealTimeLaneStatus_t control{};
 
-    if (isns->GetConnectionRealTimeStatus(handle, &s, 0, nullptr) != k_EResultOK) {
+    if (isns->GetConnectionRealTimeStatus(handle, &s, 1, &control) != k_EResultOK) {
         return;
     }
 
@@ -281,7 +288,9 @@ void GNSNetFramework::GetConnectionStatus(NetConnectionID conn_id, ConnectionSta
     status->pending_unreliable = s.m_cbPendingUnreliable;
     status->pending_reliable = s.m_cbPendingReliable;
     status->sent_unacked_reliable = s.m_cbSentUnackedReliable;
-    status->usec_queue_time = s.m_usecQueueTime;
+    // (with lanes the connection's own queue time is undefined: the control lane's, where
+    // the game's ordered events wait; the pending byte totals cover every lane)
+    status->usec_queue_time = control.m_usecQueueTime;
 }
 
 void GNSNetFramework::OnStatusChangedStatic(SteamNetConnectionStatusChangedCallback_t* data) {
@@ -304,8 +313,17 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
         std::lock_guard<std::recursive_mutex> guard(maps_lock);
 
         if (data->m_info.m_eState == k_ESteamNetworkingConnectionState_Connecting &&
+            data->m_info.m_hListenSocket != k_HSteamListenSocket_Invalid &&
             connection_id_map_reverse.find(data->m_hConn) == connection_id_map_reverse.end()) {
-            // An incoming connection on our listen socket
+            // An incoming connection on our listen socket, if it's still ours (a queued
+            // callback can outlive the session that listened)
+            bool ours = false;
+            for (auto& l : listen_socket_map) {
+                ours = ours || l.second == data->m_info.m_hListenSocket;
+            }
+            if (!ours) {
+                return;
+            }
             NetConnectionID connection_id = GetFreeConnectionID();
             connection_id_map[connection_id] = data->m_hConn;
             connection_id_map_reverse[data->m_hConn] = connection_id;
@@ -318,8 +336,26 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
         }
 
         changed.conn_id = it->second;
+
+        if (data->m_info.m_eState == k_ESteamNetworkingConnectionState_ClosedByPeer ||
+            data->m_info.m_eState == k_ESteamNetworkingConnectionState_ProblemDetectedLocally) {
+            // (Overdone's fix) our id stays taken until the session retires the peer on the
+            // main thread, but nothing may send or receive on the ended socket any more: a
+            // host goes on after one guest leaves
+            connection_id_map[changed.conn_id] = k_HSteamNetConnection_Invalid;
+            connection_id_map_reverse.erase(it);
+        }
     }
 
+    if (isns != nullptr && data->m_info.m_eState == k_ESteamNetworkingConnectionState_Connected) {
+        ConfigureGameLanes(data->m_hConn);
+    }
+
+    char ip[128] = {};
+    data->m_info.m_addrRemote.ToString(ip, sizeof(ip), false);
+    auto steam_id = data->m_info.m_identityRemote.GetSteamID64();
+    changed.conn_info.identity = steam_id ? "steam:" + std::to_string(steam_id) : std::string(ip);
+    changed.conn_info.detail = data->m_info.m_szEndDebug;
     changed.conn_info.end_reason = static_cast<ConnectionClosedReason>(data->m_info.m_eEndReason);
     changed.conn_info.connection_state = MapState(data->m_info.m_eState);
     LOGI << "GNS: connection " << (int)changed.conn_id << " -> " << changed.conn_info.connection_state
@@ -334,11 +370,29 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
     }
 }
 
-int GNSNetFramework::ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* networking_message) {
-    HSteamNetConnection handle = Handle(conn_id);
+void GNSNetFramework::ConfigureGameLanes(HSteamNetConnection connection) {
+    // (Overdone's lanes) 0 = the game's ordered events (reliable), 1 = state streams (poses,
+    // loose items, cameras), 2 = one-shot sounds: neither stream can hold up lane 0's order.
+    // Same priority, bandwidth shared 64:32:1 only while lanes compete
+    const int priorities[] = {0, 0, 0};
+    const uint16 weights[] = {64, 32, 1};
+    EResult r = isns->ConfigureConnectionLanes(connection, 3, priorities, weights);
+    if (r != k_EResultOK) {
+        LOGE << "GNS: could not set up the traffic lanes: EResult " << (int)r << std::endl;
+    }
+}
 
-    if (isns == nullptr || handle == k_HSteamNetConnection_Invalid) {
+int GNSNetFramework::ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* networking_message) {
+    std::lock_guard<std::recursive_mutex> guard(maps_lock);
+    auto connection = connection_id_map.find(conn_id);
+
+    if (isns == nullptr || connection == connection_id_map.end()) {
         return -1;
+    }
+
+    HSteamNetConnection handle = connection->second;
+    if (handle == k_HSteamNetConnection_Invalid) {
+        return 0;  // the peer ended it; the session retires it on the main thread
     }
 
     SteamNetworkingMessage_t* msg = nullptr;
@@ -409,7 +463,9 @@ std::string GNSNetFramework::GetResultString(int result) {
     return "EResult " + std::to_string(result);
 }
 
-void GNSNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush) {
+void GNSNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane) {
+    // (held through the send: the Steam build delivers status callbacks on the main thread too)
+    std::lock_guard<std::recursive_mutex> guard(maps_lock);
     HSteamNetConnection handle = Handle(conn_id);
 
     if (isns == nullptr || handle == k_HSteamNetConnection_Invalid) {
@@ -423,7 +479,29 @@ void GNSNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buf
         flags |= k_nSteamNetworkingSend_NoNagle;
     }
 
-    EResult result = isns->SendMessageToConnection(handle, buffer, bytes, flags, nullptr);
+    EResult result;
+
+    if (lane == 0) {
+        result = isns->SendMessageToConnection(handle, buffer, bytes, flags, nullptr);
+    } else {
+        SteamNetworkingMessage_t* message = utils->AllocateMessage(bytes);
+
+        if (message == nullptr) {
+            return;
+        }
+
+        memcpy(message->m_pData, buffer, bytes);
+        message->m_conn = handle;
+        message->m_nFlags = flags;
+        message->m_idxLane = (uint16)lane;
+        int64 number = 0;
+#if defined(OVERHAUL_STEAM_SOCKETS)
+        isns->SendMessages(1, &message, &number, true);  // (Steam's: takes the message, failed or not, when asked)
+#else
+        isns->SendMessages(1, &message, &number);  // takes the message, failed or not
+#endif
+        result = number >= 0 ? k_EResultOK : static_cast<EResult>(-number);
+    }
 
     // NoConnection: the peer just dropped; the close is on its way (no spam)
     if (result != k_EResultOK && result != k_EResultIgnored && result != k_EResultNoConnection) {

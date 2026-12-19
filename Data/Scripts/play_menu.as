@@ -28,8 +28,18 @@
 
 MusicLoad ml("Data/Music/menu.xml");
 
-const int item_per_screen = 4;
+// Overgrowth Online: the Singleplayer screen, the main menu's Continue and Play in one: where you
+// left off on the left (none yet: the campaigns alone), everything to play on the right
+int item_per_screen = 4;  // (three beside Continue)
 const int rows_per_screen = 3;
+const float kGridWidth = 2000.0f;
+const float kGridWidthBeside = 1290.0f;
+const float kGridHeight = 900.0f;
+const float kContinueWidth = 660.0f;
+
+FontSetup continue_title_font("edosz", 60, HexColor("#E6E6E6"), true);
+FontSetup continue_text_font("Cella", 40, HexColor("#C8C8C8"), false);
+FontSetup continue_hint_font("Cella", 32, HexColor("#8A8A8A"), false);
 
 IMGUI@ imGUI;
 array<LevelInfo@> play_menu = {};
@@ -54,7 +64,6 @@ void Initialize() {
     SetPlayMenuList();
     BuildUI();
 	setBackGround();
-	AddVerticalBar();
 }
 
 array<string> hard_order = {"com-wolfire-overgrowth-campaign","com-wolfire-lugaru-campaign","com-wolfire-timbles-therium","com-wolfire-drika"};
@@ -135,12 +144,107 @@ void SetPlayMenuList() {
     }
 }
 
+// ---- Continue ------------------------------------------------------------------------------
+
+// The level played last, while its campaign still has it ("" none)
+bool LastPlayed(string &out campaign_id, string &out level_id) {
+    campaign_id = GetGlobalSave().GetValue("last_campaign_played");
+    level_id = GetGlobalSave().GetValue("last_level_played");
+    if(campaign_id == "" || level_id == "" || GetConfigValueInt("difficulty_preset_value") == 0) return false;
+    Campaign camp = GetCampaign(campaign_id);
+    if(camp.GetRequiresOnline()) return false;
+    array<ModLevel>@ camp_levels = camp.GetLevels();
+    for(uint i = 0; i < camp_levels.length(); ++i) {
+        if(camp_levels[i].GetID() == level_id) return true;
+    }
+    return false;
+}
+
+string CutText(const string &in text, uint most) {
+    if(text.length() <= most) return text;
+    uint end = most - 2;
+    while(end > 0 && (text[end] & 0xC0) == 0x80) --end;  // (not inside a UTF-8 letter)
+    return text.substr(0, end) + "..";
+}
+
+FontSetup FontFor(const string &in text, FontSetup base) {
+    for(uint i = 0; i < text.length(); ++i) {
+        if(text[i] >= 128) return FontSetup("Lato-Regular", base.size, base.color, true);  // (no Cyrillic in the game's)
+    }
+    return base;
+}
+
+void AddContinue(IMDivider@ parent, const string &in campaign_id_in, const string &in level_id) {
+    string campaign_id = campaign_id_in;  // (GetCampaign takes a string it may change)
+    Campaign camp = GetCampaign(campaign_id);
+    array<ModLevel>@ camp_levels = camp.GetLevels();
+    uint at = 0;
+    int done = 0, total = 0;
+    for(uint i = 0; i < camp_levels.length(); ++i) {
+        if(camp_levels[i].GetID() == level_id) at = i;
+        if(camp_levels[i].CompletionOptional()) continue;
+        ++total;
+        if(GetHighestDifficultyFinished(campaign_id, camp_levels[i].GetID()) != 0) ++done;
+    }
+    IMDivider column("continue", DOVertical);
+    column.setAlignment(CACenter, CACenter);
+
+    // Its picture: a click continues too
+    float picture_height = 360.0f;
+    IMContainer frame(kContinueWidth, picture_height + 20.0f);
+    frame.sendMouseOverToChildren(true);
+    IMImage back(white_background);
+    back.setSize(vec2(kContinueWidth, picture_height + 20.0f));
+    back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.85f));
+    back.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+    frame.addFloatingElement(back, "back", vec2(0.0f), 1);
+    string thumb = camp_levels[at].GetThumbnail();
+    if(thumb == "" || !FileExists("Data/" + thumb)) thumb = camp.GetThumbnail();
+    if(thumb != "" && FileExists("Data/" + thumb)) {
+        IMImage picture(thumb);
+        picture.setSize(vec2(kContinueWidth - 20.0f, picture_height));
+        frame.addFloatingElement(picture, "picture", vec2(10.0f), 3);
+    }
+    frame.addLeftMouseClickBehavior(IMFixedMessageOnClick("continue_last"), "");
+    frame.addLeftMouseClickBehavior(button_press_sound, "");
+    frame.addMouseOverBehavior(button_hover_sound, "");
+    column.append(frame);
+
+    // (a dark backing: the menu's backgrounds can be bright snow)
+    IMContainer words(kContinueWidth, 190.0f);
+    words.setAlignment(CALeft, CATop);
+    IMImage backing(white_background);
+    backing.setSize(vec2(kContinueWidth, 190.0f));
+    backing.setColor(vec4(0.03f, 0.03f, 0.03f, 0.72f));
+    words.addFloatingElement(backing, "backing", vec2(0.0f), 1);
+    array<string> lines = {CutText(camp_levels[at].GetTitle(), 26), CutText(camp.GetTitle(), 34),
+        (total > 0 ? done + " of " + total + " finished, " : "") + GetConfigValueString("difficulty_preset")};
+    array<float> line_at = {12.0f, 86.0f, 140.0f};
+    for(uint i = 0; i < lines.length(); ++i) {
+        IMText text(lines[i], FontFor(lines[i], i == 0 ? continue_title_font : i == 1 ? continue_text_font : continue_hint_font));
+        words.addFloatingElement(text, "line" + i, vec2(25.0f, line_at[i]), 4);
+    }
+    column.append(words);
+    AddButton("Continue", column, forward_chevron, button_background_diamond, true, kContinueWidth - 60.0f, text_trailing_space,
+              move_button_background, IMMessage("continue_last"));
+    parent.append(column);
+}
+
 void BuildUI(){
     IMDivider mainDiv( "mainDiv", DOHorizontal );
 	IMDivider header_divider( "header_div", DOHorizontal );
 	header_divider.setAlignment(CACenter, CACenter);
-	AddTitleHeader("Play", header_divider);
+	AddTitleHeader("Singleplayer", header_divider);
 	imGUI.getHeader().setElement(header_divider);
+
+    string last_campaign, last_level;
+    bool can_continue = LastPlayed(last_campaign, last_level);
+    item_per_screen = can_continue ? 3 : 4;
+    if(can_continue) {
+        mainDiv.setAlignment(CACenter, CACenter);
+        mainDiv.appendSpacer(40.0f);
+        AddContinue(mainDiv, last_campaign, last_level);
+    }
 
     int initial_offset = 0;
     if( StorageHasInt32("play_menu-shift_offset") ) {
@@ -153,7 +257,9 @@ void BuildUI(){
             break;
         }
     }
-	CreateMenu(mainDiv, play_menu, "play_menu", initial_offset, item_per_screen, rows_per_screen, false, false, menu_width, menu_height, false,false,false,true);
+    initial_offset -= initial_offset % (item_per_screen * rows_per_screen);  // (a page's start, also when the page got smaller)
+	CreateMenu(mainDiv, play_menu, "play_menu", initial_offset, item_per_screen, rows_per_screen, false, false,
+               can_continue ? kGridWidthBeside : kGridWidth, kGridHeight, false,false,false,true);
     // Add it to the main panel of the GUI
     imGUI.getMain().setElement( @mainDiv );
 	AddBackButton(true, true);
@@ -181,7 +287,15 @@ void Update() {
     while( imGUI.getMessageQueueSize() > 0 ) {
         IMMessage@ message = imGUI.getNextMessage();
 
-        if( message.name == "run_file" )
+        if( message.name == "continue_last" )
+        {
+            string campaign_id, level_id;
+            if(LastPlayed(campaign_id, level_id)) {
+                SetCampaignID(campaign_id);
+                LoadLevelID(level_id);
+            }
+        }
+        else if( message.name == "run_file" )
         {
 			string campaign_id = play_menu[message.getInt(0)].campaign_id;
 			if(campaign_id != "") {
@@ -251,7 +365,6 @@ void Update() {
 void Resize() {
     imGUI.doScreenResize(); // This must be called first
 	setBackGround();
-	AddVerticalBar();
 }
 
 void ScriptReloaded() {
