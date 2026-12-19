@@ -308,6 +308,7 @@ class RiggedObject : public Object {
     LipSyncFileReader lipsync_reader;
     std::vector<vec3> palette_colors;
     std::vector<vec3> palette_colors_srgb;
+    float palette_cloth[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};  // (Overgrowth Online: which channels are clothes, 1 or darker; 0: fur, skin)
     int char_id;
     std::map<std::string, std::vector<Decal *> > last_decal;
     int lod_level;

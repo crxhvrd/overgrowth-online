@@ -354,6 +354,7 @@ in vec3 world_vert;
 
     in vec4 frag_tex_coords;
 #elif defined(CHARACTER)
+    uniform vec4 team_look;  // (Overgrowth Online: an arena team's light on the edges: colour, strength)
     in vec2 fur_tex_coord;
 
     #if defined(TANGENT)
@@ -3758,6 +3759,12 @@ void main() {
                     float rim_lit = max(0.0,(1.0-dot(view,ws_normal)));
                     rim_lit *= pow((dot(ws_light,ws_normal)+1.0)*0.5,0.5);
                     color += vec3(back_lit*rim_lit) * (1.0 - blood_amount) * normalmap.a * primary_light_color.xyz * primary_light_color.a * shadow_tex.r * mix(vec3(1.0), colormap.xyz, 0.8);
+
+                    // (an arena team's: a little light of its own for dark places, more where there's light)
+                    if(team_look.a > 0.0) {
+                        float team_edge = pow(1.0 - max(0.0, dot(view, ws_normal)), 2.5);
+                        color += team_look.rgb * team_look.rgb * (team_look.a * team_edge * (0.06 + 0.5 * dot(diffuse_color, vec3(0.2126, 0.7152, 0.0722))));
+                    }
                 #endif
 
                 //CALC_HAZE

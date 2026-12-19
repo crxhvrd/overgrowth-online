@@ -1927,7 +1927,17 @@ void DrawGameNametags() {
         ImVec2 text_size = GameTextSize(font, size, tag.text.c_str());
         at.x -= text_size.x * 0.5f;
         at.y -= text_size.y;
-        GameText(list, font, size, at, IM_COL32(255, 236, 190, (int)(255 * tag.opacity)), tag.text.c_str());
+        // (an arena team's: in its colour)
+        ImU32 ink = IM_COL32(255, 236, 190, (int)(255 * tag.opacity));
+        SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+        Object* owner = sg != nullptr ? sg->GetObjectFromID(entry.first) : nullptr;
+        if (owner != nullptr && owner->GetType() == _movement_object) {
+            const MovementObject* mo = static_cast<const MovementObject*>(owner);
+            if (mo->team_cloth > 0.0f || mo->team_glow > 0.0f) {
+                ink = IM_COL32((int)(255 * mo->team_ink[0]), (int)(255 * mo->team_ink[1]), (int)(255 * mo->team_ink[2]), (int)(255 * tag.opacity));
+            }
+        }
+        GameText(list, font, size, at, ink, tag.text.c_str());
     }
     g_nametags.clear();
 }

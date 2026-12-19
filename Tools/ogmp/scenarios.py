@@ -1055,6 +1055,7 @@ def _camp_scenario(name):
 
 _camp_scenario("lobby_latejoin")
 _camp_scenario("lobby_arena_teams")
+_camp_scenario("lobby_team_look")
 _camp_scenario("lobby_results")
 _camp_scenario("lobby_access")
 _camp_scenario("lobby_spectators")

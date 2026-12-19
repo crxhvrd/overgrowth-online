@@ -108,6 +108,7 @@ bool Normalize(Json::Value& card) {
         if (!v.isString() || (v.asString() != second && v.asString() != third)) v = first;
     };
     choice("match", "points", "rounds", "minutes");
+    choice("look", "both", "clothes", "off");  // (how teams are told apart: dyed clothes and an edge light)
     {  // (center: one sword in the middle of the arena)
         auto& w = card["weapons"];
         if (!w.isString() || (w != "none" && w != "fixed" && w != "center")) w = "map";

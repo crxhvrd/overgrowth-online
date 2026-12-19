@@ -920,7 +920,30 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
                 ambient_cube_color_vec.push_back(i);
             }
             shaders->SetUniformVec3Array("ambient_cube_color", ambient_cube_color_vec);
-            shaders->SetUniformVec3Array("tint_palette", palette_colors_srgb);
+            {
+                // Overgrowth Online: an arena team's look (MovementObject::team_dye)
+                const std::vector<vec3>* tint = &palette_colors_srgb;
+                static std::vector<vec3> dyed;
+                vec4 edge(0.0f);
+                Object* owner = scenegraph_->GetObjectFromID(char_id);
+                if (owner != nullptr && owner->GetType() == _movement_object) {
+                    const MovementObject* mo = static_cast<const MovementObject*>(owner);
+                    if (mo->team_cloth > 0.0f || mo->team_glow > 0.0f) {
+                        bool clothes = false;
+                        dyed = palette_colors_srgb;
+                        for (int i = 0; i < max_palette_elements; ++i) {
+                            if (palette_cloth[i] > 0.0f) {
+                                clothes = true;
+                                dyed[i] = mix(dyed[i], mo->team_dye * palette_cloth[i], mo->team_cloth);
+                            }
+                        }
+                        tint = &dyed;
+                        edge = vec4(mo->team_ink, mo->team_glow * (clothes ? 1.0f : 1.8f));  // (nothing to dye, a wolf: more light)
+                    }
+                }
+                shaders->SetUniformVec3Array("tint_palette", *tint);
+                shaders->SetUniformVec4("team_look", edge);
+            }
             if (scenegraph_->light_probe_collection.probe_lighting_enabled && scenegraph_->light_probe_collection.light_probe_texture_buffer.valid()) {
                 shaders->SetUniformInt("num_tetrahedra", scenegraph_->light_probe_collection.ShaderNumTetrahedra());
                 shaders->SetUniformInt("num_light_probes", scenegraph_->light_probe_collection.ShaderNumLightProbes());
@@ -1741,6 +1764,33 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
                 lc.channel = i;
                 lc.color = vec3(1.0f);
                 palette.push_back(lc);
+            }
+        }
+        // Overgrowth Online: the clothes among them, for a team's colour (their names are free
+        // text): the top whole, trousers and ropes darker; leather and armour for who has no more
+        auto has = [this](int i, const char* part) {
+            std::string label = ofc->palette_label[i];
+            for (char& c : label) {
+                c = (char)tolower((unsigned char)c);
+            }
+            return label.find(part) != std::string::npos;
+        };
+        bool top = false, any = false;
+        for (int i = 0; i < max_palette_elements; ++i) {
+            if (has(i, "cloth") || has(i, "shirt") || has(i, "suit") || has(i, "pelt")) {
+                palette_cloth[i] = 1.0f;
+                top = any = true;
+            }
+        }
+        for (int i = 0; i < max_palette_elements; ++i) {
+            if (palette_cloth[i] == 0.0f && (has(i, "pants") || has(i, "rope"))) {
+                palette_cloth[i] = top ? 0.45f : 1.0f;
+                any = true;
+            }
+        }
+        for (int i = 0; i < max_palette_elements && !any; ++i) {
+            if (has(i, "leather") || has(i, "armor")) {
+                palette_cloth[i] = 1.0f;
             }
         }
     }

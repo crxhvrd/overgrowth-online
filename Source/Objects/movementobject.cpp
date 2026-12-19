@@ -1924,6 +1924,10 @@ void DefineMovementObjectTypePublic(ASContext* as_context) {
     as_context->RegisterObjectProperty("MovementObject", "bool remote", asOFFSET(MovementObject, remote));
     as_context->RegisterObjectProperty("MovementObject", "bool network_proxy", asOFFSET(MovementObject, network_proxy));  // Overgrowth Online
     as_context->RegisterObjectProperty("MovementObject", "bool is_player", asOFFSET(MovementObject, is_player));
+    as_context->RegisterObjectProperty("MovementObject", "vec3 team_dye", asOFFSET(MovementObject, team_dye));  // Overgrowth Online: the arena's team look
+    as_context->RegisterObjectProperty("MovementObject", "vec3 team_ink", asOFFSET(MovementObject, team_ink));
+    as_context->RegisterObjectProperty("MovementObject", "float team_cloth", asOFFSET(MovementObject, team_cloth));
+    as_context->RegisterObjectProperty("MovementObject", "float team_glow", asOFFSET(MovementObject, team_glow));
     as_context->RegisterObjectProperty("MovementObject", "bool static_char", asOFFSET(MovementObject, static_char));
     as_context->RegisterObjectProperty("MovementObject", "int controller_id", asOFFSET(MovementObject, controller_id));
     as_context->RegisterObjectProperty("MovementObject", "int update_script_counter", asOFFSET(MovementObject, update_script_counter));

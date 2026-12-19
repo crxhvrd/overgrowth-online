@@ -162,6 +162,14 @@ class MovementObject : public Object {
     vec3 position;
     vec3 velocity;
 
+    // Overgrowth Online: an arena team's look (Data/Scripts/arena), drawn over this character on
+    // this machine only: its own colours stay as they are and nothing is sent. How much of its
+    // clothes' colour is the team's, and how strong the light on its edges (0: none)
+    vec3 team_dye = vec3(1.0f);
+    vec3 team_ink = vec3(1.0f);
+    float team_cloth = 0.0f;
+    float team_glow = 0.0f;
+
     double delta = 0.0;
     bool needs_predraw_update;
     float reset_time;

@@ -12,8 +12,7 @@ int arena_label = 0;
 const vec4 arena_ink(0.045f, 0.04f, 0.038f, 0.88f);
 const vec4 arena_paper = HexColor("#FFF4DA");
 const vec4 arena_gold = HexColor("#FFD370");
-const array<vec4> side_ink = {arena_paper, HexColor("#79CAFF"), HexColor("#FF9277"),
-                              HexColor("#A4E58A"), HexColor("#E4A6FF")};
+#include "arena/side_colors.as"
 
 void SetWindowDimensions(int w, int h) {
     imGUI.doScreenResize();

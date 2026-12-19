@@ -179,6 +179,10 @@ int HudWeaponOf(MovementObject@ char) {
 
 // Enemy red, ally green
 vec3 HudColorOf(MovementObject@ char, MovementObject@ player) {
+    if(char.team_cloth > 0.0f || char.team_glow > 0.0f) {
+        return char.team_ink;  // (an arena team's colour, as on its clothes)
+    }
+
     if(player is null) {
         return kHudGrey;
     }

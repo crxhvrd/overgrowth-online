@@ -790,6 +790,62 @@ def _ko_own(inst):
                      code=f'ReadCharacterID({me}).Execute("SetKnockedOut(_unconscious); Ragdoll(_RGDL_LIMP);");')
 
 
+def _looks(inst, tag):
+    """{character: (side, clothes, glow)} as this machine draws them, from its arena script."""
+    _exec(inst, 'for(int i = 0; i < GetNumCharacters(); ++i) { MovementObject@ c = ReadCharacter(i); int k = arena_ids.find(c.GetID()); '
+                f'Log(warning, "LOOK {tag} " + c.GetID() + " " + (k < 0 ? -1 : arena_state["fighters"][k]["side"].asInt()) + " " + c.team_cloth + " " + c.team_glow); }} Log(warning, "LOOK {tag} end");')
+    assert _wait(lambda: f"LOOK {tag} end" in inst.log(), 5)
+    found = {}
+    for line in inst.log().splitlines():
+        if f"LOOK {tag} " in line and f"LOOK {tag} end" not in line:
+            who, side, cloth, glow = line.split(f"LOOK {tag} ")[1].split()[:4]
+            found[int(who)] = (int(side), float(cloth), float(glow))
+    return found
+
+
+def lobby_team_look(ctx):
+    """A team match's fighters wear their side: dyed clothes and a light on their edges, the same on
+    the host and a guest, by the card's Team look (clothes and glow, clothes, off)."""
+    host = _camp(ctx, dict(ARENA_CARD, teams=3, bots=8, random=True, shields=5), 1920)
+    guest = ctx.instance("client1", width=1280, height=720)
+    join(ctx, host, guest)
+    assert _wait(lambda: len(_snap(guest)["roster"]) == 2, 10)
+    assert _snap(host)["card"]["look"] == "both", _snap(host)["card"]
+    _request(guest, "team", 2)
+    _panel(ctx, host, "rules", "rules")
+    _exec(host, 'HandleMessage(IMMessage("rule look"));')
+    assert _wait(lambda: _snap(guest)["card"]["look"] == "clothes", 5)
+    for want in ("off", "both"):
+        _exec(host, 'HandleMessage(IMMessage("rule look"));')
+        assert _wait(lambda: _snap(guest)["card"]["look"] == want, 5)
+    _exec(host, 'picker = ""; ui_dirty = true;')
+    texts = _ArenaText(host)
+    _launch(host, guest)
+    assert _wait(lambda: texts.seen("Fight!"), 40), texts.all()[-5:]
+    time.sleep(1)
+    here, there = _looks(host, "both"), _looks(guest, "both")
+    fighters = {c: v for c, v in here.items() if v[0] >= 0}
+    assert len(fighters) == 8 and {v[0] for v in fighters.values()} == {1, 2, 3}, here
+    assert all(v[1] == 1.0 and v[2] > 0.0 for v in fighters.values()), here
+    assert {c: v[:2] for c, v in there.items()} == {c: v[:2] for c, v in here.items()}, (here, there)
+    ctx.shot(host, "match")
+    ctx.shot(guest, "match_guest")
+    for n, c in enumerate(sorted(host.bridge.state(), key=lambda c: c["id"])):
+        if c["id"] in fighters:
+            x, y, z = c["pos"]
+            host.bridge.call("view", pos=[x + 1.6, y + 0.6, z + 1.6], target=[x, y - 0.1, z], fov=60)
+            time.sleep(0.5)
+            ctx.shot(host, f"close_{n}_side{fighters[c['id']][0]}")
+    host.bridge.call("view", clear=True)
+    for look, cloth, glow in (("clothes", 1.0, False), ("off", 0.0, False)):
+        _exec(host, f'arena_card["look"] = JSONValue("{look}"); snapshot_dirty = true;')
+        time.sleep(1.5)
+        for inst in (host, guest):
+            seen = {c: v for c, v in _looks(inst, look).items() if v[0] > 0}
+            assert seen and all(v[1] == cloth and v[2] == 0.0 for v in seen.values()), (look, seen)
+    return {"passed": True, "metrics": {"fighters": len(fighters)}, "notes": []}
+
+
 def lobby_arena_opposition(ctx):
     """An arena nobody would face anybody in doesn't start: two players on one side with too few bots
     to fill the other; enough bots and it starts; alone with no bots it doesn't."""

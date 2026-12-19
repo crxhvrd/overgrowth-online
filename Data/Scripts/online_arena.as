@@ -344,6 +344,38 @@ void Update() {
     }
     ArenaHolds();
     UpdateArenaHUD();
+
+    if(the_time > next_looks) {
+        next_looks = the_time + 0.25f;
+        TeamLooks();
+    }
+}
+
+// Who is on whose side, seen on the fighters themselves: their clothes in the team's colour and
+// a soft light of it on their edges (what can't be dyed, a wolf, has only that). Each machine
+// draws it for itself from the snapshot; nobody's own colours change. Dimmer on the fallen
+float next_looks = 0.0f;
+
+void TeamLooks() {
+    string look = arena_state.isMember("look") ? arena_state["look"].asString() : "both";
+    JSONValue fighters = arena_state["fighters"];
+
+    for(int i = 0, num = GetNumCharacters(); i < num; ++i) {
+        MovementObject@ char = ReadCharacter(i);
+        int k = arena_ids.find(char.GetID());
+        int side = k >= 0 && look != "off" && uint(k) < fighters.size() ? fighters[k]["side"].asInt() : 0;
+
+        if(side < 1 || side >= int(side_ink.length())) {
+            char.team_cloth = 0.0f;
+            char.team_glow = 0.0f;
+            continue;
+        }
+
+        char.team_dye = kSideDye[side];
+        char.team_ink = vec3(side_ink[side].x, side_ink[side].y, side_ink[side].z);
+        char.team_cloth = 1.0f;
+        char.team_glow = look != "both" ? 0.0f : (char.GetIntVar("knocked_out") == _awake ? 1.0f : 0.35f);
+    }
 }
 
 // Knockout shields for the characters this machine runs (its player's; the

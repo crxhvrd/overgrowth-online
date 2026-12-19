@@ -34,6 +34,7 @@ Play the campaigns' levels together, at a difficulty the host picks. Players who
 ### Arena
 
 - **Sides:** free for all, two to four sides, or a duel ladder, where the winner stays and the others queue and watch.
+- **Teams wear their colour:** dyed clothes and a soft edge light, so friend and foe can be told apart without the HUD. The host can turn it down or off.
 - **Match:** first to a number of points, a number of rounds, or minutes.
 - **Bots** fill the match up to the number of fighters you choose, at any difficulty up to Insane.
 - **Weapons:** from the map, swords for everyone, one in the middle, or none. Shields and a randomizer are optional.

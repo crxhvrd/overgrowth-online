@@ -73,6 +73,7 @@ JSONValue RoundState() {
     s["rule"] = JSONValue(ArenaRule());
     s["limit"] = JSONValue(max_points);
     s["sides"] = JSONValue(side_count);
+    s["look"] = JSONValue(camp_match ? arena_card["look"].asString() : "both");
     if(ladder) s["ladder"] = JSONValue(true);
     s["shields"] = JSONValue(kArenaShields);
     s["banner"] = JSONValue(shown_text);

@@ -17,6 +17,7 @@
 #include "menu_common.as"
 #include "camp/character_picker.as"
 #include "camp/look_camera.as"
+#include "arena/side_colors.as"
 
 IMGUI@ imGUI;
 
@@ -1024,7 +1025,7 @@ void CampBuiltin(int index) {
 bool RuleEnabled(JSONValue card, string key) {
     if(!Online_LobbyIsHost()) return false;
     if(key == "skill") return card["bots"].asInt() > 0;
-    if(key == "locked" || key == "shuffle") return card["teams"].asInt() > 1;
+    if(key == "locked" || key == "shuffle" || key == "look") return card["teams"].asInt() > 1;
     return true;
 }
 
@@ -1045,6 +1046,7 @@ void CycleRule(JSONValue card, string key) {
         array<string> values = {"player","spectator","closed"};
         if(key == "match") values = {"points","rounds","minutes"};
         if(key == "weapons") values = {"map","none","fixed","center"};
+        if(key == "look") values = {"both","clothes","off"};
         card[key] = JSONValue(values[(values.find(card[key].asString())+1)%values.length()]);
     } else card[key] = JSONValue(!card[key].asBool());
     if(card[key].isInt()) card[key] = JSONValue(n);
@@ -1066,6 +1068,7 @@ string RuleValue(JSONValue card, string key) {
     if(key == "auto" && text == "0") return "Off";
     if(key == "bots") return text == "0" ? "Off" : text + " fighters";
     if(key == "teams") return card["ladder"].asBool() ? "Duel ladder" : text == "0" ? "Free for all" : text + " sides";
+    if(key == "look") return text == "both" ? "Clothes and glow" : text == "clothes" ? "Clothes" : "Off";
     if(key == "hero") return text == "game" ? "Game default" : "Your character";
     if(key == "difficulty" || key == "skill") {
         array<string> names = {"Casual", "Hardcore", "Expert", "Insane"};
@@ -1074,8 +1077,10 @@ string RuleValue(JSONValue card, string key) {
     return text;
 }
 
+float rule_step = 100.0f;  // (the arena has eight rows, above the sides' preview)
+
 vec2 RulePosition(vec2 at, int i) {
-    return at + vec2(55 + (i%2)*780, 104 + (i/2)*100);
+    return at + vec2(55 + (i%2)*780, 104 + (i/2)*rule_step);
 }
 
 void RuleButton(JSONValue card, string key, string label, vec2 at, int i) {
@@ -1084,6 +1089,10 @@ void RuleButton(JSONValue card, string key, string label, vec2 at, int i) {
 
 string FighterCount(int players, int bots) {
     return players + (players == 1 ? " player + " : " players + ") + bots + (bots == 1 ? " bot" : " bots");
+}
+
+FontSetup SideFont(int side) {
+    return FontSetup("Cella", 28, side > 0 && side < int(side_ink.length()) ? side_ink[side] : HexColor("#9A9A9A"), true);
 }
 
 array<string> SidePreview(JSONValue card, JSONValue roster) {
@@ -1119,6 +1128,7 @@ void RulesPanel(float W, JSONValue lobby) {
     vec2 at(W*0.5f - 800, 205);
     Panel(at, vec2(1600, 990), kPanel);
     Text("Expedition rules", board_head_font, at + vec2(60, 32));
+    rule_step = card["mode"].asString() == "arena" ? 92.0f : 100.0f;
     RuleButton(card, "late", "Late join", at, 0);
     RuleButton(card, "auto", "Auto start", at, 1);
     string mode = card["mode"].asString();
@@ -1135,16 +1145,18 @@ void RulesPanel(float W, JSONValue lobby) {
         Button("Shuffle sides", "shuffle", RulePosition(at, 11), 700, RuleEnabled(card, "shuffle"));
         RuleButton(card, "continue", "After match:", at, 12);
         RuleButton(card, "hero", "Hero", at, 13);
+        RuleButton(card, "look", "Team look", at, 14);
         array<string> preview = SidePreview(card, lobby["roster"]);
         FontSetup heading("edosz", 36, kGold, true);
         FontSetup count("Cella", 26, board_text_font.color, true);
         for(uint i = 0; i < preview.length(); ++i) {
-            vec2 block = at + vec2(65 + i*1480/preview.length(), 803);
-            Text(preview.length() == 1 ? "At start" : "Side " + (i+1), heading, block);
+            vec2 block = at + vec2(65 + i*1480/preview.length(), 846);
+            if(preview.length() > 1) heading.color = side_ink[i+1];
+            Text(preview.length() == 1 ? "At start" : "Side " + (i+1) + ": " + kSideNames[i+1], heading, block);
             Text(preview[i], count, block + vec2(0, 39));
         }
         if(card["random"].asBool() && card["weapons"].asString() == "map")
-            Text("Randomizer replaces starting weapons.", board_dim_font, at + vec2(65, 905));
+            Text("Randomizer replaces starting weapons.", board_dim_font, at + vec2(65, 936));
     } else if(mode == "story") {
         RuleButton(card, "difficulty", "Difficulty", at, 2);
         RuleButton(card, "hero", "Hero", at, 3);
@@ -1356,7 +1368,7 @@ void ResultsBoard(JSONValue &in result, float W) {
             place = entry["left"].asBool() ? "-" : "" + entry["place"].asInt();
             if(entry["bot"].asBool()) name += " (bot)";
             if(entry["left"].asBool()) name += " (left)";
-            if(entry["side"].asInt() > 0) Text("Team " + entry["side"].asInt(), board_dim_font, row + vec2(545, 5));
+            if(entry["side"].asInt() > 0) Text("Team " + entry["side"].asInt(), SideFont(entry["side"].asInt()), row + vec2(545, 5));
         }
         Text(place, board_dim_font, row + vec2(55, 5));
         Text(name, board_text_font, row + vec2(135, 0));
@@ -1475,7 +1487,7 @@ void BuildBoard() {
         if(lobby["card"]["mode"].asString() == "build" && m["builder"].asBool()) side = "Builder";
         if(m["away"].asBool()) side = "Away";
         if(m["spectator"].asBool()) side = "Watching";
-        Text(side, board_dim_font, row + vec2(465, 6));
+        Text(side, side.findFirst("Team ") == 0 ? SideFont(m["team"].asInt()) : board_dim_font, row + vec2(465, 6));
     }
 
     // Right: the next expedition
