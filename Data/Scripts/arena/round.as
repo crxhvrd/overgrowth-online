@@ -45,8 +45,23 @@ bool InRound(int id) {
     return at >= 0 && (!LadderSnapshot() || arena_state["fighters"][at]["queue"].asInt() == 0);
 }
 
+// No weapon thrown until 2 s after "Fight!": a small arena, or a spear's 20 m, leaves no start out
+// of range. Each machine for the fighters it runs, from when it saw the fight begin
+const float kNoThrowTime = 2.0f;
+float fight_seen = -1.0f;
+
+void HoldThrows(int id) {
+    if(id < 0 || !MovementObjectExists(id)) return;
+    MovementObject@ mo = ReadCharacterID(id);
+    if(mo.HasVar("no_item_throw")) mo.SetBoolVar("no_item_throw", fight_seen < 0.0f || the_time < fight_seen + kNoThrowTime);
+}
+
 void ArenaHolds() {
     int me = ArenaSelf();
+    if(phase != kFighting) fight_seen = -1.0f;
+    else if(fight_seen < 0.0f) fight_seen = the_time;
+    HoldThrows(me);
+    for(uint i = 0; i < bots.length(); ++i) HoldThrows(bots[i]);
     HoldFighter(me, phase != kFighting || !InRound(me));
     for(uint i = 0; i < bots.length(); ++i) HoldFighter(bots[i], phase != kFighting || !InRound(bots[i]));
 }

@@ -2882,6 +2882,12 @@ void Update(int num_frames) {
 
         UpdateMouth(ts);
 
+        // (Overgrowth Online: a player held in place, before an arena round, still looks around;
+        // the camera stood still and jumped with the body's placing, user 12-19)
+        if(this_mo.controlled && !this_mo.remote && (this_mo.controller_id == 0 || GetSplitscreen())) {
+            ApplyCameraControls(ts);
+        }
+
         return;
     }
 
@@ -10825,8 +10831,10 @@ int GetAttackTarget(float range, uint16 flags) {
     }
 }
 
+bool no_item_throw = false;  // (Overgrowth Online: the arena holds throws back as a round starts)
+
 void HandleThrow() {
-    if(tethered == _TETHERED_FREE && WantsToThrowItem() && weapon_slots[primary_weapon_slot] != -1 && throw_knife_layer_id == -1 && (on_ground || flip_info.IsFlipping())) {
+    if(!no_item_throw && tethered == _TETHERED_FREE && WantsToThrowItem() && weapon_slots[primary_weapon_slot] != -1 && throw_knife_layer_id == -1 && (on_ground || flip_info.IsFlipping())) {
         int best_target = GetThrowTarget();
 
         if(best_target != -1) {

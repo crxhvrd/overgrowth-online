@@ -708,6 +708,15 @@ void PlaceFighters() {
         }
     }
     starts_checked = false;
+
+    float nearest = 1000.0f;
+    for(uint i = 0; i < round_fighters.length(); ++i) {
+        for(uint j = i + 1; j < round_fighters.length(); ++j) {
+            int side = Side(round_fighters[i]);
+            if(side == 0 || side != Side(round_fighters[j])) nearest = min(nearest, distance(plan_pos[i], plan_pos[j]));
+        }
+    }
+    Log(info, "arena: the nearest opponents start " + nearest + " m apart");
 }
 
 // ---- host: fair starts --------------------------------------------------------
@@ -723,9 +732,50 @@ vec3 FacingMiddle(const vec3 &in from) {
     return length(to_middle) > 0.1f ? normalize(to_middle) : vec3(0.0f, 0.0f, 1.0f);
 }
 
-// Free for all: spot k each. Sides: each side around its own anchor, the anchors spread evenly
-// round the middle; the sides take their nearest free spots in turn (no side gets all the
-// good ones), and past the spots the safe ground beside the anchor
+// A thrown weapon finds its target within 10 m (aschar.as GetThrowTarget; a spear 20): opponents
+// start further apart than that where the arena has the room, or a throw at "Fight!" was a kill
+const float kOutOfThrow = 11.5f;
+
+// `count` spots far from each other: apart up to `enough` metres (past it, rather nearer the
+// middle: the furthest can be in another room). From every spot in turn, always the one furthest
+// from those taken; the best of these
+array<int> SpotsApart(uint count, float enough) {
+    array<int> best;
+    float best_score = -1.0e6f;
+    for(uint start = 0; start < spots.length(); ++start) {
+        array<int> picked = {int(start)};
+        array<float> nearest(spots.length());
+        for(uint j = 0; j < spots.length(); ++j) nearest[j] = distance(spots[j], spots[start]);
+        float least = enough;
+        float far_out = distance(spots[start], arena_center);
+        while(picked.length() < count) {
+            int next = -1;
+            float value = -1.0e6f;
+            for(uint j = 0; j < spots.length(); ++j) {
+                float v = min(nearest[j], enough) - 0.1f * distance(spots[j], arena_center);
+                if(picked.find(int(j)) < 0 && v > value) {
+                    value = v;
+                    next = int(j);
+                }
+            }
+            if(next < 0) break;
+            least = min(least, nearest[next]);
+            far_out += distance(spots[next], arena_center);
+            picked.insertLast(next);
+            for(uint j = 0; j < spots.length(); ++j) nearest[j] = min(nearest[j], distance(spots[j], spots[next]));
+        }
+        float score = least * 10.0f - 0.1f * far_out;
+        if(score > best_score) {
+            best_score = score;
+            best = picked;
+        }
+    }
+    return best;
+}
+
+// Free for all: spots far from each other. Sides: each side around its own anchor, the anchors
+// far from each other; the sides take their nearest free spots in turn (no side gets all the
+// good ones) out of the others' throwing range, else the safe ground beside the anchor
 void PlanStarts() {
     uint n = round_fighters.length();
     plan_pos.resize(n);
@@ -740,7 +790,8 @@ void PlanStarts() {
                 delta.y = 0.0f;
                 if(length(delta) < 0.5f) continue;
                 float cost = distance((spots[i] + spots[j]) * 0.5f, arena_center)
-                           + 3.0f * abs(spots[i].y - spots[j].y) + abs(length(delta) - 15.0f);
+                           + 3.0f * abs(spots[i].y - spots[j].y) + abs(length(delta) - 15.0f)
+                           + (length(delta) < kOutOfThrow ? 20.0f : 0.0f);
                 if(best >= 0.0f && cost >= best) continue;
                 best = cost;
                 plan_pos[0] = spots[i];
@@ -752,22 +803,19 @@ void PlanStarts() {
         if(best >= 0.0f) return;
     }
     if(side_count < 2 || spots.length() < 2) {
-        for(uint k = 0; k < n; ++k) SpotFor(k, plan_pos[k], plan_facing[k]);
+        array<int> apart = SpotsApart(min(n, spots.length()), 14.0f);
+        for(uint k = 0; k < n; ++k) {
+            SpotFor(k, plan_pos[k], plan_facing[k]);
+            if(k < apart.length()) {
+                plan_pos[k] = spots[apart[k]];
+                plan_facing[k] = FacingMiddle(plan_pos[k]);
+            }
+        }
         return;
     }
-    // The spots in angle order round the middle
-    array<uint> order;
-    array<float> angle;
-    for(uint i = 0; i < spots.length(); ++i) {
-        vec3 d = spots[i] - arena_center;
-        float a = atan2(d.z, d.x);
-        uint at = 0;
-        while(at < order.length() && angle[at] < a) ++at;
-        order.insertAt(at, i);
-        angle.insertAt(at, a);
-    }
+    array<int> apart = SpotsApart(uint(side_count), 18.0f);
     array<vec3> anchor;
-    for(int s = 0; s < side_count; ++s) anchor.insertLast(spots[order[(uint(s) * order.length()) / uint(side_count)]]);
+    for(int s = 0; s < side_count; ++s) anchor.insertLast(spots[apart[uint(s) % apart.length()]]);
     array<bool> taken(spots.length(), false);
     array<int> placed(side_count + 1, 0);
     array<bool> done(n, false);
@@ -782,7 +830,17 @@ void PlanStarts() {
             vec3 base = anchor[s - 1];
             int best = -1;
             for(uint i = 0; i < spots.length(); ++i) {
-                if(!taken[i] && (best < 0 || distance(spots[i], base) < distance(spots[best], base))) best = int(i);
+                if(taken[i] || (best >= 0 && distance(spots[i], base) >= distance(spots[best], base))) continue;
+                // (its own anchor is always its; else out of range of the others' and of who stands there)
+                bool clear = distance(spots[i], base) < 0.5f;
+                if(!clear && distance(spots[i], base) < 10.0f) {
+                    clear = true;
+                    for(int o = 0; o < side_count; ++o)
+                        if(o != s - 1 && distance(spots[i], anchor[o]) < kOutOfThrow) clear = false;
+                    for(uint e = 0; e < n; ++e)
+                        if(done[e] && int(e) != k && Side(round_fighters[e]) != s && distance(spots[i], plan_pos[e]) < kOutOfThrow) clear = false;
+                }
+                if(clear) best = int(i);
             }
             // (a spot nearer another side's anchor stays theirs)
             if(best >= 0) {
