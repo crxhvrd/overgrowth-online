@@ -131,6 +131,7 @@ in vec2 tex_coord_attrib;
     uniform float height;
     uniform float max_distance;
     uniform float near_distance;  // (Overgrowth Online: plants thin out past it, drawn wider)
+    uniform float grass_patch;  // (1: many blades in one mesh, blade_root_attrib)
     // Overgrowth Online: characters part the grass (xyz = where, w = how far; none = 0)
     uniform vec4 grass_pushers[8];
     uniform int grass_pusher_count;
@@ -290,6 +291,9 @@ out vec3 world_vert;
     out vec2 frag_tex_coords;
     out vec2 base_tex_coord;
     out mat3 tangent_to_world;
+    out float grass_tip;  // (a patch of many blades: 0 at the ground, 1 at its height; else -1)
+    out vec4 grass_foot;  // (clip space: where this blade stands; w 0 when it isn't such a patch)
+    out vec4 grass_clip;
     out float grass_dissolve;  // (Overgrowth Online: plants fade out in place, see below)
 
     #define TERRAIN_LIGHT_OFFSET vec2(0.0);//vec2(0.0005)+ws_light.xz*0.0005
@@ -869,16 +873,24 @@ void main() {
             // a negative embedding). Past near_distance the blades left are drawn up to 2x wider
             {
                 vec3 blade_root = obj2world[3].xyz;
+                grass_tip = grass_patch > 0.5 ? clamp(vertex_attrib.y / max(height, 0.0001), 0.0, 1.0) : -1.0;
+                grass_foot = grass_patch > 0.5 ? projection_view_mat * vec4(blade_foot, 1.0) : vec4(0.0);
                 float cam_dist = length(blade_root - cam_pos);
                 grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));
                 if(near_distance > 0.0) {
                     float widen = clamp(cam_dist / near_distance, 1.0, 2.0);
+                    if(grass_patch > 0.5) {
+                        // (thin blades, not cards: as much wider as fewer are left, (near / d)^2)
+                        widen = clamp(cam_dist * cam_dist / (near_distance * near_distance), 1.0, 4.0);
+                    }
                     transformed_vertex.xz = blade_foot.xz + (transformed_vertex.xz - blade_foot.xz) * widen;
                 }
                 transformed_vertex.y -= max(embed, 0.0)*height*height_scale;
             }
         #else
             grass_dissolve = 0.0;
+            grass_tip = -1.0;
+            grass_foot = vec4(0.0);
             transformed_vertex.y -= max(embed,length(transformed_vertex.xyz - cam_pos)/max_distance)*height*height_scale;
         #endif
 
@@ -1130,5 +1142,8 @@ void main() {
 
     #ifndef SHADOW_CASCADE
 	   gl_Position = projection_view_mat * vec4(transformed_vertex, 1.0);
+    #if defined(DETAIL_OBJECT)
+        grass_clip = gl_Position;
+    #endif
     #endif  // SHADOW_CASCADE
 }

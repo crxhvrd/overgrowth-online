@@ -62,7 +62,7 @@ array<bool> ledge_grab_preset_values = {
     true,
     true,
     false,
-    false
+    true
 };
 
 FontSetup description_font("Cella", 36 , HexColor("#CCCCCC"), true);

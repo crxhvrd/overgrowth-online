@@ -384,7 +384,7 @@ static const bool difficulty_ledge_grab_preset_values[] = {
     true,
     true,
     false,
-    false};
+    true};  // (Insane is about the enemies: it turned this off as Expert does, and climbing seemed broken, user 12-19)
 
 std::vector<std::string> Config::GetDifficultyPresets() {
     std::vector<std::string> presets;
@@ -401,7 +401,8 @@ std::string Config::GetDifficultyPreset() {
             GetRef("global_time_scale_mult").toNumber<float>() == difficulty_preset_values[i * 2 + 1] &&
             GetRef("insane_ai").toBool() == difficulty_insane_ai_preset_values[i] &&
             GetRef("tutorial").toBool() == difficulty_tutorials_preset_values[i] &&
-            GetRef("auto_ledge_grab").toBool() == difficulty_ledge_grab_preset_values[i]) {
+            (difficulty_insane_ai_preset_values[i] ||  // (Insane either way)
+             GetRef("auto_ledge_grab").toBool() == difficulty_ledge_grab_preset_values[i])) {
             return difficulty_presets[i];
         }
     }

@@ -327,6 +327,9 @@ in vec3 world_vert;
     in vec2 frag_tex_coords;
     in vec2 base_tex_coord;
     in mat3 tangent_to_world;
+    in float grass_tip;
+    in vec4 grass_foot;
+    in vec4 grass_clip;
     in float grass_dissolve;
 #elif defined(ITEM)
     #if !defined(DEPTH_ONLY)
@@ -1758,14 +1761,37 @@ void main() {
                 // them: on the game's own ambient, grass read dark on ground that GI lights)
                 float rt_grass_ao = 1.0;
                 #if defined(RT_LIGHTING)
-                    vec4 rt_grass = texelFetch(tex21, ivec2(gl_FragCoord.xy), 0);
+                    ivec2 rt_grass_px = ivec2(gl_FragCoord.xy);
+                    vec4 rt_grass = texelFetch(tex21, rt_grass_px, 0);
                     bool rt_grass_here = rt_grass.g > 0.0 && rt_grass.g <= gl_FragCoord.z * 1.001 &&
                                          gl_FragCoord.z - rt_grass.g <= 0.25 * gl_FragCoord.z;
+                    // (a blade of a patch with nothing close behind it, along a hill's crest: the
+                    // ground's light at its foot. They stood dark against the rest, user 12-19)
+                    vec2 grass_ndc = grass_clip.xy / grass_clip.w;
+                    float grass_y = dFdy(grass_ndc.y) >= 0.0 ? 1.0 : -1.0;  // (which way the screen's rows go)
+                    if (!rt_grass_here && grass_foot.w > 0.0) {
+                        vec2 size = vec2(textureSize(tex21, 0));
+                        vec3 foot = grass_foot.xyz / grass_foot.w;
+                        ivec2 px = ivec2(gl_FragCoord.xy + (foot.xy - grass_ndc) * vec2(0.5, 0.5 * grass_y) * size);
+                        if (all(greaterThanEqual(px, ivec2(0))) && all(lessThan(px, ivec2(size)))) {
+                            vec4 at_foot = texelFetch(tex21, px, 0);
+                            if (at_foot.g > 0.0 && abs(at_foot.g - foot.z) <= 0.25 * foot.z) {
+                                rt_grass_here = true;
+                                rt_grass = at_foot;
+                                rt_grass_px = px;
+                            }
+                        }
+                    }
                     if (rt_grass_here) {
                         if (rt_grass.r >= 0.0) {
                             shadow_tex.r = rt_grass.r * CloudShadow(world_vert);
                         }
                         rt_grass_ao = mix(1.0, rt_grass.b, 0.5);  // (half strength: full, a field read darker than the game's)
+                        if (grass_tip >= 0.0) {
+                            // (a patch of many blades takes its ground's light whole: a field of it was
+                            // one flat colour. Less of it gets down between the blades)
+                            rt_grass_ao *= mix(0.45, 1.35, sqrt(grass_tip));
+                        }
                     }
                 #endif
 
@@ -1789,7 +1815,7 @@ void main() {
                 if (rt_grass_here) {
                     // (resolved toward the sky, the way rt_gi traces a blade: a thin card's own
                     // normal would turn half of it away from the light its ground gets)
-                    diffuse_color += RtGiResolve(texelFetch(tex22, ivec2(gl_FragCoord.xy), 0), texelFetch(tex23, ivec2(gl_FragCoord.xy), 0).xyz,
+                    diffuse_color += RtGiResolve(texelFetch(tex22, rt_grass_px, 0), texelFetch(tex23, rt_grass_px, 0).xyz,
                                                  vec3(0.0, 1.0, 0.0)) * GetAmbientContrib(1.0) * rt_grass_ao;
                 } else
                 #endif

@@ -166,6 +166,7 @@ class DetailObjectSurface {
     CollisionType collision_type;
     int occluder_generation = 0;  // (Overgrowth Online: which props its grass was placed around)
     bool double_sided;
+    bool merged_patch = false;  // (Overgrowth Online: its model is many blades in one mesh: IsBladePatch)
     bool is_plant = false;  // (Overgrowth Online: grass and ground cover; thinned far out)
 
    public:
@@ -209,4 +210,5 @@ class DetailObjectSurface {
     void DrawDistances(float& near_dist, float& far_dist) const;  // (this frame's, the field of view in)
     float DistanceSink(float d) const;                            // (as envobject.vert sinks a blade at d)
     bool DoubleSided() const { return double_sided; }
+    bool MergedPatch() const { return merged_patch; }
 };

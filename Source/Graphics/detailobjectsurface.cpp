@@ -277,6 +277,8 @@ void DetailObjectSurface::GetTrisInPatches(mat4 transform) {
     }
 }
 
+static bool IsBladePatch(const Model& model);
+
 void DetailObjectSurface::LoadDetailModel(const std::string& path) {
     ofr = Engine::Instance()->GetAssetManager()->LoadSync<ObjectFile>(path);
     double_sided = ofr->double_sided;
@@ -289,6 +291,7 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
             detail_model_id = Models::Instance()->loadModel(ofr->model_name);
     } else
         detail_model_id = Models::Instance()->loadModel(ofr->model_name);
+    merged_patch = IsBladePatch(Models::Instance()->GetModel(detail_model_id));
 }
 
 #ifdef USE_SSE
@@ -543,11 +546,33 @@ static float GrassKeep(float d, float near_dist) {
     return d <= near_dist ? 1.0f : square(near_dist / d);
 }
 
+// Overgrowth Online: some grass is a patch of many blades as one mesh, much wider than tall
+// (GrassTest/merged_grass.obj, 3 to 5 m across in the first campaign's beach and watchtower levels)
+static bool IsBladePatch(const Model& model) {
+    const std::vector<GLfloat>& v = model.vertices;
+    if (v.size() < 3) {
+        return false;
+    }
+    float lo[3] = {v[0], v[1], v[2]}, hi[3] = {v[0], v[1], v[2]};
+    for (size_t i = 0; i < v.size(); ++i) {
+        lo[i % 3] = min(lo[i % 3], v[i]);
+        hi[i % 3] = max(hi[i % 3], v[i]);
+    }
+    return max(hi[0] - lo[0], hi[2] - lo[2]) > (hi[1] - lo[1]) * 2.0f;
+}
+
+// (those levels give it 10 and 20 m, other grass has 30 to 100: it faded into the ground's
+// colour and was gone while the rest still stood, user 12-19)
+static const float kPatchFar = 90.0f;
+
 void DetailObjectSurface::DrawDistances(float& near_dist, float& far_dist) const {
     Camera* cam = ActiveCameras::Get();
     const float fov_scale = cam ? min(3.0f, 90.0f / cam->GetFOV()) : 1.0f;
     near_dist = view_dist * fov_scale;
     far_dist = is_plant ? near_dist * GrassDistanceMult() : near_dist;
+    if (is_plant && merged_patch) {
+        far_dist = max(far_dist, kPatchFar * fov_scale * GrassDistanceMult() / 3.0f);
+    }
 }
 
 float DetailObjectSurface::DistanceSink(float d) const {
@@ -767,6 +792,12 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     if (g_debug_runtime_disable_detail_object_surface_draw) {
         return;
     }
+    if (depth_only && merged_patch) {
+        // (the RT prepass: these thin blades sway off the still ones the rays meet, their pixels
+        // were lit as noisy ground, a quarter darker than past rt_grass_range, user 12-19. Out of
+        // the prepass and the RT scene they take their ground's light, near as far)
+        return;
+    }
 
     PROFILER_GPU_ZONE(g_profiler_ctx, "Draw detail object surface");
     Shaders* shaders = Shaders::Instance();
@@ -790,6 +821,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         DrawDistances(near_dist, far_dist);
         batch.AddUniformFloat("max_distance", far_dist);
         batch.AddUniformFloat("near_distance", near_dist);  // (plants: thinned, drawn wider past it)
+        batch.AddUniformFloat("grass_patch", merged_patch ? 1.0f : 0.0f);
     }
     batch.AddUniformFloat("overbright", overbright);
     batch.AddUniformVec3("color_tint", color_tint);
@@ -1311,9 +1343,7 @@ bool TriInt::operator==(const TriInt& other) const {
 DOPatch::DOPatch() : calculated(false) {
 }
 
-// Overgrowth Online (user 12-19): some grass is a patch of many blades as one mesh
-// (GrassTest/merged_grass.obj, 3 to 5 m across in the first campaign's beach and watchtower
-// levels). Characters parted it by its middle: nothing, or all of it at once. Where each blade
+// Overgrowth Online (user 12-19), for a patch of many blades (IsBladePatch). Characters parted it by its middle: nothing, or all of it at once. Where each blade
 // of such a mesh stands, for envobject.vert to bend and widen it there; (0, 0), the mesh's own
 // middle, for one plant as a mesh. A blade is what hangs together: its faces, and points that
 // all but touch (its pieces aren't joined)
@@ -1324,17 +1354,15 @@ static void BladeRoots(const Model& model, std::vector<float>& roots) {
     if (count == 0) {
         return;
     }
-    float lo[3] = {v[0], v[1], v[2]}, hi[3] = {v[0], v[1], v[2]};
-    for (size_t i = 0; i < count; ++i) {
-        for (int k = 0; k < 3; ++k) {
-            lo[k] = min(lo[k], v[i * 3 + k]);
-            hi[k] = max(hi[k], v[i * 3 + k]);
-        }
-    }
-    const float height = hi[1] - lo[1];
-    if (max(hi[0] - lo[0], hi[2] - lo[2]) <= height * 2.0f) {
+    if (!IsBladePatch(model)) {
         return;
     }
+    float low = v[1], high = v[1];
+    for (size_t i = 0; i < count; ++i) {
+        low = min(low, v[i * 3 + 1]);
+        high = max(high, v[i * 3 + 1]);
+    }
+    const float height = high - low;
     std::vector<size_t> parent(count), order(count);
     for (size_t i = 0; i < count; ++i) {
         parent[i] = order[i] = i;

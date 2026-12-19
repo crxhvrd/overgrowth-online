@@ -319,6 +319,9 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             const std::vector<mat4>& transforms = dos->DrawnTransforms();
             const std::vector<DetailInstance>& instances = dos->DrawnInstances();
             const TextureRef color = dos->ColorTexture();
+            if (dos->MergedPatch()) {
+                return;  // (thin blades in one mesh: its Draw says why)
+            }
             if (transforms.empty() || transforms.size() != instances.size() || !color.valid() || dos->DetailModelId() < 0 || added >= most) {
                 return;
             }
