@@ -910,13 +910,13 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         }
     }
 
-    static const int kNumAttribs = 5;
+    static const int kNumAttribs = 6;
     static const char* attrib_labels[] = {
-        "vertex_attrib", "tex_coord_attrib", "tangent_attrib", "bitangent_attrib", "normal_attrib"};
+        "vertex_attrib", "tex_coord_attrib", "tangent_attrib", "bitangent_attrib", "normal_attrib", "blade_root_attrib"};
     static const int attrib_offset[] = {
-        0, 12, 6, 9, 3};
+        0, 12, 6, 9, 3, 14};
     static const int attrib_size[] = {
-        3, 2, 3, 3, 3};
+        3, 2, 3, 3, 3, 2};
 
     CHECK_GL_ERROR();
 
@@ -1182,7 +1182,9 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
             matrix.SetTranslationPart(pos);
             // vec2 tex_coord2 = (tex_coords2[0] + (tex_coords2[1]-tex_coords2[0])*coord[0] + (tex_coords2[2]-tex_coords2[0])*coord[1]);  // Not setting this because it's currently not used in drawing
             DetailInstance di;
-            di.embed = embed_val;
+            // (levels give down to -0.2, which always drew as 0; below 0 now means dissolved: those
+            // patches had up to a fifth of their pixels missing, black dots under RT GI, user 12-19)
+            di.embed = max(0.0f, embed_val);
             di.tex_coord0 = tex_coord;
             di.height_scale = scale_val;
             TriInt ti = GetTriInt(pos);
@@ -1309,6 +1311,67 @@ bool TriInt::operator==(const TriInt& other) const {
 DOPatch::DOPatch() : calculated(false) {
 }
 
+// Overgrowth Online (user 12-19): some grass is a patch of many blades as one mesh
+// (GrassTest/merged_grass.obj, 3 to 5 m across in the first campaign's beach and watchtower
+// levels). Characters parted it by its middle: nothing, or all of it at once. Where each blade
+// of such a mesh stands, for envobject.vert to bend and widen it there; (0, 0), the mesh's own
+// middle, for one plant as a mesh. A blade is what hangs together: its faces, and points that
+// all but touch (its pieces aren't joined)
+static void BladeRoots(const Model& model, std::vector<float>& roots) {
+    const std::vector<GLfloat>& v = model.vertices;
+    const size_t count = v.size() / 3;
+    roots.assign(count * 2, 0.0f);
+    if (count == 0) {
+        return;
+    }
+    float lo[3] = {v[0], v[1], v[2]}, hi[3] = {v[0], v[1], v[2]};
+    for (size_t i = 0; i < count; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = min(lo[k], v[i * 3 + k]);
+            hi[k] = max(hi[k], v[i * 3 + k]);
+        }
+    }
+    const float height = hi[1] - lo[1];
+    if (max(hi[0] - lo[0], hi[2] - lo[2]) <= height * 2.0f) {
+        return;
+    }
+    std::vector<size_t> parent(count), order(count);
+    for (size_t i = 0; i < count; ++i) {
+        parent[i] = order[i] = i;
+    }
+    auto find = [&parent](size_t a) {
+        while (parent[a] != a) {
+            parent[a] = parent[parent[a]];
+            a = parent[a];
+        }
+        return a;
+    };
+    for (size_t i = 0; i + 2 < model.faces.size(); i += 3) {
+        parent[find(model.faces[i + 1])] = find(model.faces[i]);
+        parent[find(model.faces[i + 2])] = find(model.faces[i]);
+    }
+    const float touch = height * 0.013f;
+    std::sort(order.begin(), order.end(), [&v](size_t a, size_t b) { return v[a * 3] < v[b * 3]; });
+    for (size_t i = 0; i < count; ++i) {
+        const GLfloat* a = &v[order[i] * 3];
+        for (size_t j = i + 1; j < count && v[order[j] * 3] - a[0] <= touch; ++j) {
+            const GLfloat* b = &v[order[j] * 3];
+            if (square(a[0] - b[0]) + square(a[1] - b[1]) + square(a[2] - b[2]) <= square(touch)) {
+                parent[find(order[j])] = find(order[i]);
+            }
+        }
+    }
+    std::vector<vec3> sum(count, vec3(0.0f));  // (x, z, how many)
+    for (size_t i = 0; i < count; ++i) {
+        sum[find(i)] += vec3(v[i * 3], v[i * 3 + 2], 1.0f);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const vec3& at = sum[find(i)];
+        roots[i * 2] = at[0] / at[2];
+        roots[i * 2 + 1] = at[1] / at[2];
+    }
+}
+
 void BatchModel::Create(const Model& detail_model) {
     if (created) {
         return;
@@ -1377,6 +1440,9 @@ void BatchModel::Create(const Model& detail_model) {
         }
     }
 
+    std::vector<float> roots;
+    BladeRoots(detail_model, roots);
+
     std::vector<BatchVertex> bvs(num_vertices);
     unsigned vert_index = 0;
     unsigned tex_index = 0;
@@ -1396,6 +1462,8 @@ void BatchModel::Create(const Model& detail_model) {
         bv.bz = bitangents[vert_index + 2];
         bv.tu = tex_coords[tex_index + 0];
         bv.tv = tex_coords[tex_index + 1];
+        bv.rx = roots[i * 2];
+        bv.rz = roots[i * 2 + 1];
         vert_index += 3;
         tex_index += 2;
     }

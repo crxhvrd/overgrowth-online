@@ -33,6 +33,9 @@ in vec2 tex_coord_attrib;
     in vec3 tangent_attrib;
     in vec3 bitangent_attrib;
     in vec3 normal_attrib;
+    #ifdef PLANT
+        in vec2 blade_root_attrib;  // (where this blade stands in the mesh: 0 but for a patch of many as one mesh)
+    #endif
 #elif defined(TERRAIN)
     in vec3 tangent_attrib;
     in vec2 detail_tex_coord;
@@ -841,6 +844,7 @@ void main() {
             float plant_shake = 0.0;
             vec3 vertex_offset = CalcVertexOffset(transformed_vertex, vertex_attrib.y*2.0, time, plant_shake);
             vertex_offset.y *= 0.2;
+            vec3 blade_foot = (obj2world * vec4(blade_root_attrib.x, 0.0, blade_root_attrib.y, 1.0)).xyz;
 
             #ifdef LESS_PLANT_MOVEMENT
                 vertex_offset *= 0.1;
@@ -869,7 +873,7 @@ void main() {
                 grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));
                 if(near_distance > 0.0) {
                     float widen = clamp(cam_dist / near_distance, 1.0, 2.0);
-                    transformed_vertex.xz = blade_root.xz + (transformed_vertex.xz - blade_root.xz) * widen;
+                    transformed_vertex.xz = blade_foot.xz + (transformed_vertex.xz - blade_foot.xz) * widen;
                 }
                 transformed_vertex.y -= max(embed, 0.0)*height*height_scale;
             }
@@ -887,7 +891,7 @@ void main() {
         // stones are detail objects too (user 12-16: small rocks bent with the grass)
         #ifdef PLANT
         if(grass_pusher_count > 0) {
-            vec3 root = obj2world[3].xyz;
+            vec3 root = blade_foot;
             float up = max(0.0, vertex_attrib.y) * length(obj2world[1].xyz);
             vec2 lean = vec2(0.0);
             float flat_down = 0.0;

@@ -54,7 +54,7 @@ struct BatchVertex {
     GLfloat tx, ty, tz;  // tangent (24-36 bytes)
     GLfloat bx, by, bz;  // bitangent (36-48 bytes)
     GLfloat tu, tv;      // texcoords (48-56 bytes)
-    float padding[2];    // (to reach 64 bytes)
+    GLfloat rx, rz;      // (Overgrowth Online) where this blade stands in the mesh (56-64 bytes): BladeRoots
 };
 
 // A patch containing many detail object instances
