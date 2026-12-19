@@ -112,7 +112,6 @@ void Initialize() {
 	}
 	
 	setBackGround();
-	AddVerticalBar();
 }
 
 void Dispose() {
@@ -185,7 +184,6 @@ void Update() {
 void Resize() {
     imGUI.doScreenResize(); // This must be called first
 	setBackGround();
-	AddVerticalBar();
 }
 
 void ScriptReloaded() {

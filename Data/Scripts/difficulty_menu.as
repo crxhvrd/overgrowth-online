@@ -110,7 +110,6 @@ void Initialize() {
     BuildMain();
     BuildFooter();
 	SetDarkenedBackground();
-	AddVerticalBar();
 }
 
 void SetList() {
@@ -414,7 +413,6 @@ void SetDescription(uint description_index) {
 void Resize() {
     imGUI.doScreenResize(); // This must be called first
 	SetDarkenedBackground();
-	AddVerticalBar();
 }
 
 void ScriptReloaded() {

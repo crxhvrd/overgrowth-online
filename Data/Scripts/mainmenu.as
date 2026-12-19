@@ -48,8 +48,7 @@ void Initialize() {
 	if(GetInterlevelData("background") == ""){
 		SetInterlevelData("background", GetRandomBackground());
 	}
-	setBackGround();
-	AddVerticalBar();
+	setBackGround();  // (Overgrowth Online: no black bar down the screen behind the buttons)
 	controller_wraparound = true;
 }
 
@@ -169,8 +168,7 @@ void Update() {
 
 void Resize() {
     imGUI.doScreenResize(); // This must be called first
-	setBackGround();
-	AddVerticalBar();
+	setBackGround();  // (Overgrowth Online: no black bar down the screen behind the buttons)
 }
 
 void ScriptReloaded() {

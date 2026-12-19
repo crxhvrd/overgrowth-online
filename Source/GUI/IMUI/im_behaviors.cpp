@@ -651,6 +651,9 @@ IMMouseOverSound::~IMMouseOverSound() {
 }
 
 void IMMouseOverSound::onStart(IMElement* element, uint64_t delta, vec2 drawOffset, GUIState& guistate) {
+    if (audioFile.empty()) {
+        return;  // (Overgrowth Online: "" is no sound)
+    }
     SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(audioFile);
     SoundGroupPlayInfo sgpi = SoundGroupPlayInfo(*sgr, vec3(0.0f));
     sgpi.flags = sgpi.flags | SoundFlags::kRelative;
@@ -671,6 +674,9 @@ IMSoundOnClick::IMSoundOnClick(std::string const& audioFile) {
 }
 
 bool IMSoundOnClick::onUp(IMElement* element, uint64_t delta, vec2 drawOffset, GUIState& guistate) {
+    if (audioFile.empty()) {
+        return true;  // (Overgrowth Online: "" is no sound)
+    }
     SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(audioFile);
     SoundGroupPlayInfo sgpi = SoundGroupPlayInfo(*sgr, vec3(0.0f));
     sgpi.flags = sgpi.flags | SoundFlags::kRelative;
