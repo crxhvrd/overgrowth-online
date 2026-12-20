@@ -11,6 +11,7 @@ Overgrowth Online is not affiliated with or endorsed by Wolfire Games.
 ## What's in it
 
 - **Online play:** host a camp, gather your friends in it, and leave together for story co-op, arena matches or building a level.
+- **Generated maps:** a new arena for every match, and landscapes of nine kinds to explore, alone or online.
 - **The Insane difficulty:** a fourth difficulty with a new AI.
 - **Cheats and weather** in the pause menu, and a **HUD** and **camera** with their own settings pages. All of them work offline too.
 - **A rebuilt renderer** on OpenGL 4.6 and Vulkan 1.3, with DLSS, FSR and ray tracing on Vulkan.
@@ -37,7 +38,16 @@ Play the campaigns' levels together, at a difficulty the host picks. Players who
 - **Teams wear their colour:** dyed clothes and a soft edge light, so friend and foe can be told apart without the HUD. The host can turn it down or off.
 - **Match:** first to a number of points, a number of rounds, or minutes.
 - **Bots** fill the match up to the number of fighters you choose, at any difficulty up to Insane.
-- **Weapons:** from the map, swords for everyone, one in the middle, or none. Shields and a randomizer are optional.
+- **Weapons:** 31 to choose from. One for everybody, random, random but all alike, one in the middle, those on the map, or none. Shields and a randomizer are optional.
+- **A fair start:** opponents start out of throwing range where the arena has the room, and nothing can be thrown in the first 2 seconds.
+
+## Generated maps
+
+Pick them in the camp, when you choose the next expedition. A map is made in a few seconds and is gone after it has been played: the next one is new.
+
+- **Generated arena:** an abandoned field in a dense forest, with old fences and plots. The outline, the light and the forest change, and so does what stands in the middle: a farmhouse without its roof, a great old tree, a ruin, a dry pond or a giant fallen trunk. Every map is checked before anyone sees it: every start reaches the middle and the other starts.
+- **Generated landscape:** about a square kilometre of land, made to be walked. There are nine kinds: river valley, lake, rolling woods, lone mountain, dry canyons, long ridge, joined valleys, fen and sea coast. Each gets its own kind of wood, season, hour and sky. There are no enemies or goals in it yet.
+- **Online,** the host sends only the recipe. Every player's game makes the same map from it and compares the result; if one comes out different, the host sends it the files.
 
 ## The Insane difficulty
 
@@ -48,6 +58,8 @@ Casual, Hardcore and Expert keep the original AI. Insane uses a new one, tuned i
 - picks up weapons it sees, and fights differently with and against blades;
 - looks at every enemy around it before it rolls, dodges or gets up;
 - works as a team when it outnumbers you: one holds your attention, one goes behind you, one cuts off your way out.
+
+Enemies are not all equally good: each gets its own skill when it appears, from beginner to flawless. "Skill differences" in the same settings narrows that down or turns it off.
 
 It doesn't read your inputs. "Learn what you do next", which makes it remember your habits during a fight, is experimental and off by default.
 
@@ -67,6 +79,7 @@ The renderer is being rebuilt under the original look. Every step is checked aga
 | Shaders | GLSL compiled by the driver; a variant missed at load time compiled during play | The same GLSL, also built to SPIR-V. On Vulkan the game's shaders ship precompiled, mods' shaders compile once and are cached, and pipelines are prepared during the menus and at level load. Compiled shaders are kept between launches |
 | Character skinning | On the CPU. The optional GPU path was slow on NVIDIA GPUs in big battles (10-12 ms a frame with 96 characters on an RTX 5070 Ti) | On the GPU, the bones read from a buffer filled each frame |
 | Depth buffer | 24-bit | Reversed-Z with 32-bit float depth: more precision in the distance |
+| What is drawn | Every object checked one by one on one processor core | Found by areas of the map on all cores, and shared by the depth, colour and shadow passes |
 | Anti-aliasing | MSAA (2x to 8x) | MSAA, or TAA on either renderer, with a sharpness slider. Characters and items write their own motion vectors; the rest of the scene is reprojected from the camera |
 | Upscaling | None | On Vulkan: NVIDIA DLSS on GeForce RTX GPUs and AMD FSR 3.1 on any GPU, at native resolution as anti-aliasing (DLAA, FSR Native AA) or in Quality, Balanced, Performance and Ultra Performance modes. They use the same motion vectors as TAA |
 | Ray tracing | None | On Vulkan, on graphics cards that support it: sun shadows, lamp and fire shadows, ambient occlusion, reflections and global illumination, each with its own switch. Denoised by NVIDIA NRD, DLSS Ray Reconstruction or a built-in denoiser |
@@ -127,7 +140,6 @@ In any other online session, the host can turn building on with "Building in thi
 - **Use files only you have.** Builders can only place what every machine has: the stock game and the mods everyone has enabled. New models, textures or sounds aren't sent. The one exception is the level file itself: a level from the host's write folder is sent to the guests.
 - **Edit things that move by themselves without selecting them.** While time runs, characters, items and hotspots count as edits only while you hold them (selected) and use an editor tool on them. Otherwise their movement is the game's, and nothing is sent. Freeze time to rearrange a level that is in motion.
 - **Keep a hotspot's running state.** An edited object is recreated from its saved description on every machine, so a hotspot's script state that isn't stored in its parameters restarts. Data a mod keeps outside the level, such as in the save file, isn't synced. A mod can sync that data itself through the [script API](Docs/Markdown/Overgrowth%20Online%20Script%20API.md): `Online_Send`, `Online_SendToHost` or `Online_SendToPlayer` to send, `Online_Listen` to receive, and the `online:joined` event to bring new players up to date.
-- **Save the AI's paths under a folder with non-English characters.** This is a known issue from the original game: a level saved inside the game's folders under such a folder name fails when its AI paths are written.
 
 ## Mods
 
