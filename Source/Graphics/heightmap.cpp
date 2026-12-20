@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "heightmap.h"
 
+#include <MapGen/generated_arena.h>
 #include <Internal/checksum.h>
 #include <Internal/common.h>
 #include <Internal/error.h>
@@ -89,7 +90,7 @@ bool HeightmapImage::LoadData(const std::string& rel_path, HMScale scaled) {
 
     char abs_path[kPathSize];
     ModID modsource;
-    FindFilePath(rel_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths, true, NULL, &modsource);
+    FindFilePath(rel_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | (IsGeneratedMapPath(rel_path) ? kWriteDir : 0), true, NULL, &modsource);  // (a generated arena's)
     modsource_ = modsource;
 
     int img_width = 0, img_height = 0, num_comp = 0;

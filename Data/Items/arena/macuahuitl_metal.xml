@@ -1,0 +1,38 @@
+<?xml version="1.0" ?>
+<!-- Overgrowth Online: the game's own item with attacks, for the arena (it has none: whoever held it punched) -->
+<item>
+    <type>weapon</type>
+    <appearance obj_path = "Data/Objects/Weapons/macuahitle_metal.xml"/>
+    <grip ik_attach = "rightarm"
+          anim = "Data/Animations/r_macuahuitlgrip.anm"
+          hands = "1"/>
+    <points>
+        <pommel x="0" y="0" z="0.26"/>
+        <guard x="0" y="0" z="-0.03"/>
+        <tip x="0" y="0" z="-0.84"/>
+    </points>
+    <lines>
+        <wood start="pommel" end="guard"/>
+        <metal start="guard" end="tip"/>
+    </lines>
+    <label>sword</label>
+    <physics mass = "1.4 kg"/>
+    <range extend = "0.5"/>
+    <anim_override idle = "Data/Animations/r_smallswordstancefront.xml"
+                   movement = "Data/Animations/r_movement_sword.xml"
+                   medleftblock = "Data/Animations/r_smallswordparryleft.anm"
+                   medrightblock = "Data/Animations/r_smallswordparryright.anm"
+                   highleftblock = "Data/Animations/r_smallswordparryhileft.anm"
+                   highrightblock = "Data/Animations/r_smallswordparryhiright.anm"
+                   lowleftblock = "Data/Animations/r_activeblocklowright.anm"
+                   lowrightblock = "Data/Animations/r_activeblocklowleft.anm"
+                   blockflinch = "Data/Animations/r_activeblockflinchknives.anm"/>
+    <anim_override_flags
+                   lowleftblock = "mirror"
+                   lowrightblock = "mirror"/>
+    <attack_override stationary = "Data/Attacks/smallswordslashleft.xml"
+                     moving = "Data/Attacks/smallswordslashleft.xml"
+                     low = "Data/Attacks/smallswordslashleft.xml"
+                     moving_close = "Data/Attacks/smallswordslashleft.xml"
+                     stationary_close = "Data/Attacks/smallswordslashleft.xml"/>
+</item>

@@ -306,7 +306,7 @@ void CheatReviveAll() {
 const array<string> kCheatWeaponPaths = {"Data/Items/rabbit_weapons/rabbit_knife.xml",
     "Data/Items/rabbit_weapons/rabbit_throwing_knife.xml", "Data/Items/DogWeapons/DogSword.xml", "Data/Items/Rapier.xml",
     "Data/Items/DogWeapons/DogSpear.xml", "Data/Items/staffbasic.xml", "Data/Items/DogWeapons/DogBroadSword.xml",
-    "Data/Items/DogWeapons/DogHammer.xml", "Data/Items/rat_weapons/rat_machete.xml", "Data/Items/DogWeapons/DogGlaive.xml",
+    "Data/Items/DogWeapons/DogHammer.xml", "Data/Items/DogWeapons/DogGlaive.xml",
     "Data/Items/Bastard.xml", "Data/Items/MainGauche.xml"};
 
 void CheatGiveWeapon(int index) {

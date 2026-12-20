@@ -29,4 +29,5 @@
 // non-Latin folder (OneDrive\Документы: "can't fopen" __weights.png in Stucco
 // Courtyard; SavePNG works around it with short paths, loading didn't)
 #define STBI_WINDOWS_UTF8
+#define STBIW_WINDOWS_UTF8
 #include "stbimage_wrapper.h"

@@ -86,6 +86,35 @@ class LevelFileChunk : public OnlineMessageBase {
     static void Destroy(void* object);
 };
 
+// The host's generated map (MapGen/generated_arena.h), as the recipe every machine makes it from itself: sent before the message
+// naming the level, in place of its files
+class GeneratedMap : public OnlineMessageBase {
+   public:
+    std::string level, recipe;
+
+    GeneratedMap(const std::string& level, const std::string& recipe);
+
+    static binn* Serialize(void* object);
+    static void Deserialize(void* object, binn* source);
+    static void Execute(const OnlineMessageRef& ref, void* object, PeerID from);
+    static void* Construct(void* mem);
+    static void Destroy(void* object);
+};
+
+// A guest whose map came out otherwise than the host's asks for the files themselves
+class GeneratedMapFiles : public OnlineMessageBase {
+   public:
+    std::string level;
+
+    explicit GeneratedMapFiles(const std::string& level);
+
+    static binn* Serialize(void* object);
+    static void Deserialize(void* object, binn* source);
+    static void Execute(const OnlineMessageRef& ref, void* object, PeerID from);
+    static void* Construct(void* mem);
+    static void Destroy(void* object);
+};
+
 // A builder's request to the host: 1 = save the level (the host saves, or is asked to)
 class BuildRequest : public OnlineMessageBase {
    public:

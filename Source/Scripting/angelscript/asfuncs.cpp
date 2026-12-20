@@ -59,6 +59,7 @@
 #include <Math/ivec3.h>
 #include <Math/ivec4.h>
 
+#include <MapGen/generated_arena.h>
 #include <Internal/common.h>
 #include <Internal/file_descriptor.h>
 #include <Internal/stopwatch.h>
@@ -6107,6 +6108,15 @@ static void AS_Online_LobbyArenaResult(const std::string& json) {
     if (AS_Online_LobbyIsHost()) Online::Instance()->lobby.ArenaResult(json, OnlineClockMs());
 }
 
+// The level path of an arena made for this match, "" if it failed (MapGen/generated_arena.h)
+static std::string AS_Online_GenerateArena(int fighters, int sides, bool duel) {
+    return AS_Online_LobbyIsHost() ? MakeGeneratedArena(fighters, sides, duel) : std::string();
+}
+
+static std::string AS_Online_GenerateLandscape() {
+    return AS_Online_LobbyIsHost() ? MakeGeneratedLandscape() : std::string();
+}
+
 static void AS_Online_LobbyLaunched() {
     if (AS_Online_LobbyIsHost()) {
         Online::Instance()->lobby.Launched(OnlineClockMs());
@@ -6321,6 +6331,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void Online_LobbyStat(int, const string &in, int)", asFUNCTION(AS_Online_LobbyStat), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_LobbyStatsPaused(bool)", asFUNCTION(AS_Online_LobbyStatsPaused), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_LobbyArenaResult(const string &in)", asFUNCTION(AS_Online_LobbyArenaResult), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_GenerateArena(int fighters, int sides, bool duel)", asFUNCTION(AS_Online_GenerateArena), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_GenerateLandscape()", asFUNCTION(AS_Online_GenerateLandscape), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_LobbyLaunched()", asFUNCTION(AS_Online_LobbyLaunched), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_LobbyBackToCamp()", asFUNCTION(AS_Online_LobbyBackToCamp), asCALL_CDECL);
     // Overgrowth Online: the script API for mods (Docs/Markdown/Overgrowth Online Script API.md)

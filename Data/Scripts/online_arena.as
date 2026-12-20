@@ -125,6 +125,7 @@ array<int> marker_types;     // character_spawn game_type, -1 none
 
 string shown_text = "";
 #include "arena/hud.as"
+#include "arena/weapons.as"
 
 // The crowd: each machine from what it sees
 float audience_excitement = 0.0f;
@@ -628,6 +629,13 @@ void HostUpdate() {
                 }
                 return;
             }
+            if(camp_match && arena_card["level"].asString().findFirst("Data/Levels/_gen/") == 0) {  // (camp_level.as kGenArena: a new map for every match)
+                string next = Online_GenerateArena(max(2, max(arena_card["bots"].asInt(), int(Players().length()))), side_count, ladder);
+                if(next != "") {
+                    LoadLevel(next);
+                    return;
+                }
+            }
             NewMatch();
         }
     }
@@ -893,8 +901,8 @@ void ArmPlayers() {
     plan_gear.resize(0);
     plan_gear.resize(round_fighters.length());
     if(gear == "none") return;
-    if(gear == "center") {  // one sword on the ground in the middle: a race for it
-        int item_id = CreateObject(WeaponPath("sword"), true);
+    if(gear == "center") {  // one weapon on the ground in the middle: a race for it
+        int item_id = CreateObject(RandomWeaponPath(), true);
         Object@ item = ReadObjectFromID(item_id);
         vec3 middle = ladder ? (plan_pos[0] + plan_pos[1]) * 0.5f : arena_center;
         item.SetTranslation(Online_SafeSpotNear(middle, vec3(0.0f, 0.0f, 1.0f), 0) + vec3(0.0f, 0.5f, 0.0f));
@@ -916,6 +924,8 @@ void ArmPlayers() {
         for(uint k = 0; k < round_fighters.length(); ++k)
             if(ReadCharacterID(round_fighters[k]).GetIntVar("species") == 1) return;
     }
+    int picked = ArenaWeaponIndex(gear);
+    string everyone = picked >= 0 ? kArenaWeapons[picked][2] : gear == "same" || (gear == "random" && ladder) ? RandomWeaponPath() : "";
     for(uint k = 0; k < round_fighters.length(); ++k) {
         int id = round_fighters[k];
         bool random = random_round && k < rnd_hand.length();
@@ -924,7 +934,7 @@ void ArmPlayers() {
         if(!MovementObjectExists(id) || ReadCharacterID(id).GetIntVar("species") == 1 || (random && rnd_wolf[k])) {
             continue;  // (aschar.as _wolf: no hands)
         }
-        if(gear == "fixed") weapon = WeaponPath("sword");
+        if(gear != "map") weapon = everyone != "" ? everyone : RandomWeaponPath();
         if(weapon != "") {
             Arm(id, weapon, _at_grip);
             plan_gear[k] = weapon;
@@ -999,7 +1009,6 @@ void PlanRandomizer() {
     rnd_hand.resize(0);
     rnd_knife.resize(0);
     rnd_wolf.resize(0);
-    array<string> weapons = {"", "", "knife", "knife", "sword", "sword", "big_sword", "spear", "spear"};
     bool wolf_taken = false;
     for(uint k = 0; k < round_fighters.length(); ++k) {
         if(random_round) {
@@ -1008,8 +1017,7 @@ void PlanRandomizer() {
             const array<string>@ kinds = kRndCharacters[s];
             rnd_paths.insertLast("Data/Characters/" + kinds[rand() % int(kinds.length())] + ".xml");
             rnd_wolf.insertLast(s == 4);
-            string w = weapons[rand() % int(weapons.length())];
-            rnd_hand.insertLast(ladder && k > 0 ? rnd_hand[0] : w == "" ? "" : WeaponPath(w));
+            rnd_hand.insertLast(ladder && k > 0 ? rnd_hand[0] : rand() % 9 < 2 ? "" : RandomWeaponPath());
             rnd_knife.insertLast(ladder && k > 0 ? rnd_knife[0] : rand() % 10 < 3);
         } else {
             rnd_paths.insertLast(random_last && bots.find(round_fighters[k]) < 0 ? "own" : "");
@@ -1268,10 +1276,7 @@ void FindMarkers() {
 
 string WeaponPath(const string &in name) {
     string w = name;
-    if(w == "any") {
-        array<string> any = {"knife", "big_sword", "sword", "spear"};
-        w = any[rand() % 4];
-    }
+    if(w == "any") return RandomWeaponPath();
     if(w == "knife" || w == "big_sword" || w == "sword" || w == "spear") {
         return level.GetPath("weap_" + w);
     }

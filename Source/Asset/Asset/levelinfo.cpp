@@ -35,6 +35,9 @@ LevelInfoAsset::LevelInfoAsset(AssetManager* owner, uint32_t asset_id) : Asset(o
 int LevelInfoAsset::Load(const std::string& _path, uint32_t load_flags) {
     path = _path;
     Path p = FindFilePath(path);
+    if (p.isValid() && (path.find("Data/Levels/_gen/") != std::string::npos || path.find("\\_gen\\") != std::string::npos)) {  // (Overgrowth Online: no cache, it is read once)
+        return levelparser.Load(p.GetAbsPathStr()) ? kLoadOk : kLoadErrorGeneralFileError;
+    }
     if (p.isValid()) {
         std::string level_info_cache_path_string = GenerateParallelPath("Data/Levels", "Data/LevelInfo", "_linfo.xml", p);
 

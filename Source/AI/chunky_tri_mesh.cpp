@@ -26,6 +26,7 @@
 //
 
 #include "chunky_tri_mesh.h"
+#include <algorithm>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,26 +37,6 @@ struct BoundsItem {
     float bmax[2];
     int i;
 };
-
-static int compareItemX(const void* va, const void* vb) {
-    const BoundsItem* a = (const BoundsItem*)va;
-    const BoundsItem* b = (const BoundsItem*)vb;
-    if (a->bmin[0] < b->bmin[0])
-        return -1;
-    if (a->bmin[0] > b->bmin[0])
-        return 1;
-    return 0;
-}
-
-static int compareItemY(const void* va, const void* vb) {
-    const BoundsItem* a = (const BoundsItem*)va;
-    const BoundsItem* b = (const BoundsItem*)vb;
-    if (a->bmin[1] < b->bmin[1])
-        return -1;
-    if (a->bmin[1] > b->bmin[1])
-        return 1;
-    return 0;
-}
 
 static void calcExtends(const BoundsItem* items, const int /*nitems*/,
                         const int imin, const int imax,
@@ -116,10 +97,10 @@ static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int tri
 
         if (axis == 0) {
             // Sort along x-axis
-            qsort(items + imin, static_cast<size_t>(inum), sizeof(BoundsItem), compareItemX);
+            std::sort(items + imin, items + imax, [](const BoundsItem& a, const BoundsItem& b) { return a.bmin[0] != b.bmin[0] ? a.bmin[0] < b.bmin[0] : a.i < b.i; });
         } else if (axis == 1) {
             // Sort along y-axis
-            qsort(items + imin, static_cast<size_t>(inum), sizeof(BoundsItem), compareItemY);
+            std::sort(items + imin, items + imax, [](const BoundsItem& a, const BoundsItem& b) { return a.bmin[1] != b.bmin[1] ? a.bmin[1] < b.bmin[1] : a.i < b.i; });
         }
 
         int isplit = imin + inum / 2;

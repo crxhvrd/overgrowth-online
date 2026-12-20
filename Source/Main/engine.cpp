@@ -78,7 +78,9 @@
 #include <Editors/sky_editor.h>
 #include <Editors/actors_editor.h>
 
+#include <MapGen/generated_arena.h>
 #include <Internal/hardware_specs.h>
+#include <Internal/load_times.h>
 #include <Internal/config.h>
 #include <Internal/timer.h>
 #include <Internal/common.h>
@@ -3027,16 +3029,7 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
         PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw camera");
         ActiveCameras::Get()->tint = vec3(1.0);
         ActiveCameras::Get()->vignette_tint = vec3(1.0);
-        float predraw_time = game_timer.GetRenderTime();
-        // By index: a character's PreDrawCamera script makes its blob shadows
-        // the first time (CreateObject), which can grow objects_ mid-loop (a
-        // range-for then read freed memory: a user's crash, 2026-10-19)
-        for (size_t i = 0; i < scenegraph_->objects_.size(); ++i) {
-            Object* obj = scenegraph_->objects_[i];
-            if (!obj->parent) {
-                obj->PreDrawCamera(predraw_time);
-            }
-        }
+        scenegraph_->PreDrawCamera(game_timer.GetRenderTime());
     }
 
     if (!g_no_decals) {
@@ -4162,12 +4155,7 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
 
         {  // Perform per-frame, per-camera functions, like character LOD and spawning grass
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw camera");
-            float predraw_time = game_timer.GetRenderTime();
-            for (auto obj : scenegraph->objects_) {
-                if (!obj->parent) {
-                    obj->PreDrawCamera(predraw_time);
-                }
-            }
+            scenegraph->PreDrawCamera(game_timer.GetRenderTime());
         }
 
         {
@@ -4195,13 +4183,7 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
     } else {
         {  // Perform per-frame, per-camera functions, like character LOD and spawning grass
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw camera");
-            float predraw_time = game_timer.GetRenderTime();
-            for (int i = 0; i < scenegraph->objects_.size(); i++) {
-                auto obj = scenegraph->objects_[i];
-                if (!obj->parent) {
-                    obj->PreDrawCamera(predraw_time);
-                }
-            }
+            scenegraph->PreDrawCamera(game_timer.GetRenderTime());
         }
         for (int i = 0; i < NUM_SHADOW_CASCADES; ++i) {
             if (i != 0 && !update_all) {
@@ -5647,6 +5629,7 @@ void Engine::LoadLevelData(const Path& level_path) {
     while (asset_manager.UnloadUnreferenced(0, 0)) {
     }
 
+    LoadTimes::Get().Note("assets");
     loading_mutex_.lock();
 
     LoadCollisionNormals(scenegraph_);
@@ -5665,6 +5648,8 @@ void Engine::LoadLevelData(const Path& level_path) {
 }
 
 void Engine::ClearLoadedLevel() {
+    LoadTimes leaving;  // (its own: it also runs before a load begins)
+    leaving.Begin();
     // We want music in menues now, levels have to clear their own sounds.
     sound.ClearTransient();
     sound.UpdateGameTimestep(game_timer.timestep);
@@ -5674,6 +5659,7 @@ void Engine::ClearLoadedLevel() {
         scenegraph_->Dispose();
         delete scenegraph_;
         scenegraph_ = NULL;
+        leaving.Note("leaving: the scene");
     }
     Models::Instance()->Dispose();
     Online::Instance()->ClearIDTranslations();
@@ -5691,6 +5677,7 @@ void Engine::ClearLoadedLevel() {
         while (asset_manager.UnloadUnreferenced(0, 0)) {
         }
         Textures::Instance()->DeleteUnusedTextures();
+        leaving.Note("leaving: files");
         LOGI << (pre_count - asset_manager.GetLoadedAssetCount()) << " Assets were unloaded" << std::endl;
         LOGI << (tex_pre_count - asset_manager.GetAssetTypeCount(TEXTURE_ASSET)) << " Texture assets were unloaded" << std::endl;
     } else {
@@ -5700,6 +5687,7 @@ void Engine::ClearLoadedLevel() {
 
 void Engine::LoadLevel(Path queued_level) {
     GetAssetManager()->SetLoadWarningMode(false, "", "");
+    LoadTimes::Get().Begin();
     Shaders::Instance()->level_path = queued_level;
     Shaders::Instance()->create_program_warning = false;
 
@@ -5759,9 +5747,11 @@ void Engine::LoadLevel(Path queued_level) {
                 first_level_drawn = UINT_MAX;
             }
 
+            LoadTimes::Get().Note("level info");
             AddLevelPathToRecentLevels(level_path);
 
             ClearLoadedLevel();
+            LoadTimes::Get().Note("clearing the last level");
             forced_split_screen_mode = kForcedModeNone;
             paused = false;
             menu_paused = false;
@@ -5822,6 +5812,7 @@ void Engine::LoadLevel(Path queued_level) {
                 loading_mutex_.unlock();
             }
             load_thread.join();
+            LoadTimes::Get().Note("collision normals");
 #else
             LoadLevelData(level_path);
 #endif
@@ -5849,9 +5840,14 @@ void Engine::LoadLevel(Path queued_level) {
                 scenegraph_->level->Initialize(scenegraph_, &gui);
             }
 
+            LoadTimes::Get().Note("level script");
             {
                 PROFILER_ZONE(g_profiler_ctx, "Send 'added_object' messages");
+                const bool generated = IsGeneratedMapPath(level_path.GetOriginalPathStr());
                 for (auto obj : scenegraph_->objects_) {
+                    if (generated && obj->GetType() == _env_object) {
+                        continue;  // (Overgrowth Online: tens of thousands of plants and stones, which no script asks after)
+                    }
                     static const int kBufSize = 256;
                     char msg[kBufSize];
                     FormatString(msg, kBufSize, "added_object %d", obj->GetID());
@@ -5859,6 +5855,7 @@ void Engine::LoadLevel(Path queued_level) {
                 }
             }
 
+            LoadTimes::Get().Note("added_object messages");
             AddLoadingText("Loading sky...");
             DrawLoadScreen(true);
 
@@ -5871,12 +5868,14 @@ void Engine::LoadLevel(Path queued_level) {
                 }
             }
 
+            LoadTimes::Get().Note("sky");
             AddLoadingText("Reinitializing prefabs...");
             scenegraph_->map_editor->ReloadAllPrefabs();
 
             scenegraph_->map_editor->QueueSaveHistoryState();
 
             AddLoadingText("Level load completed, initiating game...");
+            LoadTimes::Get().Note("prefabs and history");
             AddLoadingText("Preloading shaders...");
             {
                 PROFILER_ZONE(g_profiler_ctx, "Preload shaders");
@@ -5886,6 +5885,7 @@ void Engine::LoadLevel(Path queued_level) {
                 PROFILER_ZONE(g_profiler_ctx, "Vulkan pipelines");
                 VkDraw::PrecreatePipelines();
             }
+            LoadTimes::Get().Note("shaders and pipelines");
 
             DrawLoadScreen(true);
 
@@ -5905,6 +5905,7 @@ void Engine::LoadLevel(Path queued_level) {
                 }
             }
 
+            LoadTimes::Get().Note("the player");
             native_loading_text.Clear();
 
             Online::Instance()->edit_sync.Reset(scenegraph_);  // (Overgrowth Online: a level loaded: nothing edited)
@@ -6072,6 +6073,7 @@ void Engine::Initialize() {
     }
 #endif
     AssetPreload::Instance().Initialize();
+    DeleteGeneratedArenas();  // (Overgrowth Online: the last match's map)
 #if ENABLE_STEAMWORKS
     Steamworks::Instance()->Initialize();
 #endif

@@ -1,0 +1,6886 @@
+[
+{
+"path": "Data/Objects/Environment/sand.xml",
+"kind": "object",
+"size": [
+2.0,
+2.0,
+2.0
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"desert"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_bowl.xml",
+"kind": "object",
+"size": [
+0.53,
+0.35,
+0.5
+],
+"tris": 326,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_clothes.xml",
+"kind": "object",
+"size": [
+0.66,
+0.43,
+0.49
+],
+"tris": 636,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_covered.xml",
+"kind": "object",
+"size": [
+0.52,
+0.92,
+0.56
+],
+"tris": 1164,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_square.xml",
+"kind": "object",
+"size": [
+0.55,
+0.44,
+0.39
+],
+"tris": 422,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_tall.xml",
+"kind": "object",
+"size": [
+0.57,
+0.61,
+0.54
+],
+"tris": 320,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/baskets/basket_tall_dirty.xml",
+"kind": "object",
+"size": [
+0.57,
+0.61,
+0.54
+],
+"tris": 320,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogArmBone.xml",
+"kind": "object",
+"size": [
+0.03,
+0.02,
+0.27
+],
+"tris": 64,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogArmBone_NoCollision.xml",
+"kind": "object",
+"size": [
+0.03,
+0.02,
+0.27
+],
+"tris": 64,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogBackBone.xml",
+"kind": "object",
+"size": [
+0.09,
+0.07,
+0.08
+],
+"tris": 250,
+"no_collision": false,
+"shader": "cubemapobjitem",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogBackBoneInvis.xml",
+"kind": "object",
+"size": [
+0.0,
+0.0,
+0.0
+],
+"tris": 12,
+"no_collision": false,
+"shader": "envobject #INVISIBLE",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogBackBone_NoCollision.xml",
+"kind": "object",
+"size": [
+0.09,
+0.07,
+0.08
+],
+"tris": 250,
+"no_collision": false,
+"shader": "cubemapobjitem",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogLegBone.xml",
+"kind": "object",
+"size": [
+0.08,
+0.06,
+0.33
+],
+"tris": 152,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogLegBone_NoCollision.xml",
+"kind": "object",
+"size": [
+0.08,
+0.06,
+0.33
+],
+"tris": 152,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogSkull.xml",
+"kind": "object",
+"size": [
+0.15,
+0.12,
+0.28
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/DogSkull_NoCollision.xml",
+"kind": "object",
+"size": [
+0.15,
+0.12,
+0.28
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/rat_jaw_bone.xml",
+"kind": "object",
+"size": [
+0.16,
+0.06,
+0.17
+],
+"tris": 1164,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Bones/rat_skull.xml",
+"kind": "object",
+"size": [
+0.16,
+0.09,
+0.24
+],
+"tris": 1274,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/camp/cook_tripod.xml",
+"kind": "object",
+"size": [
+0.64,
+1.08,
+0.69
+],
+"tris": 228,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/fire_ash.xml",
+"kind": "object",
+"size": [
+0.6,
+0.15,
+0.72
+],
+"tris": 108,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/fire_pit.xml",
+"kind": "object",
+"size": [
+1.02,
+0.2,
+1.05
+],
+"tris": 631,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/fire_wood.xml",
+"kind": "object",
+"size": [
+0.59,
+0.26,
+0.49
+],
+"tris": 456,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/camp/fire_wood_hot.xml",
+"kind": "object",
+"size": [
+0.59,
+0.26,
+0.49
+],
+"tris": 456,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/camp/ribcage_meat.xml",
+"kind": "object",
+"size": [
+0.27,
+0.31,
+0.21
+],
+"tris": 320,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/camp/sharp_stick_long.xml",
+"kind": "object",
+"size": [
+0.21,
+2.37,
+0.14
+],
+"tris": 86,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/sharp_stick_long_nocollide.xml",
+"kind": "object",
+"size": [
+0.21,
+2.37,
+0.14
+],
+"tris": 86,
+"no_collision": true,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/sharp_stick_short.xml",
+"kind": "object",
+"size": [
+0.14,
+2.19,
+0.13
+],
+"tris": 70,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/camp/trench_middle.xml",
+"kind": "object",
+"size": [
+6.41,
+2.37,
+6.75
+],
+"tris": 718,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #AXIS_BLE",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/camp/wood_pile.xml",
+"kind": "object",
+"size": [
+0.31,
+0.18,
+0.61
+],
+"tris": 518,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/cat_props/banner.xml",
+"kind": "object",
+"size": [
+2.21,
+11.83,
+0.3
+],
+"tris": 116,
+"no_collision": false,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_all.xml",
+"kind": "prefab",
+"parts": 6,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_broomstick.xml",
+"kind": "object",
+"size": [
+0.37,
+2.38,
+0.37
+],
+"tris": 28,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_floor_cattails.xml",
+"kind": "object",
+"size": [
+15.57,
+4.36,
+16.18
+],
+"tris": 784,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "decal",
+"biomes": [
+"swamp",
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_pillar.xml",
+"kind": "object",
+"size": [
+1.44,
+5.19,
+2.34
+],
+"tris": 336,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_stalactite.xml",
+"kind": "object",
+"size": [
+0.56,
+2.86,
+0.59
+],
+"tris": 68,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"cave"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_stalagmite.xml",
+"kind": "object",
+"size": [
+1.38,
+2.61,
+1.4
+],
+"tris": 248,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/caves/cave_wall.xml",
+"kind": "object",
+"size": [
+5.79,
+8.9,
+4.85
+],
+"tris": 940,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_01.xml",
+"kind": "object",
+"size": [
+3.14,
+4.83,
+3.2
+],
+"tris": 1500,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_01_lichen.xml",
+"kind": "object",
+"size": [
+3.14,
+4.83,
+3.2
+],
+"tris": 1500,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_02.xml",
+"kind": "object",
+"size": [
+6.16,
+3.52,
+6.21
+],
+"tris": 1500,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_02_Detail.xml",
+"kind": "object",
+"size": [
+6.16,
+3.52,
+6.21
+],
+"tris": 1500,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "tree_part",
+"biomes": [
+"forest",
+"desert",
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_02_lichen.xml",
+"kind": "object",
+"size": [
+6.16,
+3.52,
+6.21
+],
+"tris": 1500,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_03.xml",
+"kind": "object",
+"size": [
+3.63,
+3.49,
+3.75
+],
+"tris": 795,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_03_Detail.xml",
+"kind": "object",
+"size": [
+3.63,
+3.49,
+3.75
+],
+"tris": 795,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_03_lichen.xml",
+"kind": "object",
+"size": [
+3.63,
+3.49,
+3.75
+],
+"tris": 795,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_04.xml",
+"kind": "object",
+"size": [
+2.48,
+2.29,
+2.52
+],
+"tris": 1482,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_04_Detail.xml",
+"kind": "object",
+"size": [
+2.48,
+2.29,
+2.52
+],
+"tris": 1482,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffRock_04_lichen.xml",
+"kind": "object",
+"size": [
+2.48,
+2.29,
+2.52
+],
+"tris": 1482,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffTrim_01.xml",
+"kind": "object",
+"size": [
+15.14,
+5.43,
+5.36
+],
+"tris": 1340,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffTrim_01_Detail.xml",
+"kind": "object",
+"size": [
+15.14,
+5.43,
+5.36
+],
+"tris": 1340,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffTrim_01_lichen.xml",
+"kind": "object",
+"size": [
+15.14,
+5.43,
+5.36
+],
+"tris": 1340,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffTrim_02.xml",
+"kind": "object",
+"size": [
+14.2,
+5.43,
+10.41
+],
+"tris": 1340,
+"no_collision": false,
+"shader": "envobject #TANGENT #BASE_TANGENT",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/CliffTrim_02_lichen.xml",
+"kind": "object",
+"size": [
+14.2,
+5.43,
+10.41
+],
+"tris": 1340,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "tree_part",
+"biomes": [
+"forest",
+"swamp"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/GroundBase_02.xml",
+"kind": "object",
+"size": [
+79.97,
+5.39,
+46.96
+],
+"tris": 1440,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Cliffs/GroundBase_02_shortgrass.xml",
+"kind": "object",
+"size": [
+79.97,
+5.39,
+46.96
+],
+"tris": 1440,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/DogGrave/DogGraveBase.xml",
+"kind": "object",
+"size": [
+0.57,
+0.56,
+0.57
+],
+"tris": 18,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/DogGrave/DogGravePlank5.xml",
+"kind": "object",
+"size": [
+0.17,
+0.17,
+0.01
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/DogGrave/DogGravePlank7.xml",
+"kind": "object",
+"size": [
+0.17,
+0.17,
+0.01
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Farm/FarmRows.xml",
+"kind": "object",
+"size": [
+8.0,
+0.4,
+8.0
+],
+"tris": 304,
+"no_collision": false,
+"shader": "cubemap",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Farm/FenceSystem_Corner_01.xml",
+"kind": "object",
+"size": [
+5.86,
+1.21,
+2.73
+],
+"tris": 286,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Farm/FenceSystem_Corner_02.xml",
+"kind": "object",
+"size": [
+5.87,
+1.21,
+2.73
+],
+"tris": 150,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Farm/HayStack_01.xml",
+"kind": "object",
+"size": [
+2.83,
+1.45,
+2.81
+],
+"tris": 360,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Furniture/CatCouch.xml",
+"kind": "object",
+"size": [
+2.16,
+0.72,
+1.72
+],
+"tris": 344,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Furniture/CatStand.xml",
+"kind": "object",
+"size": [
+0.5,
+0.67,
+0.51
+],
+"tris": 156,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Furniture/FootPillow.xml",
+"kind": "object",
+"size": [
+0.89,
+0.55,
+0.89
+],
+"tris": 320,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Furniture/LongPillow.xml",
+"kind": "object",
+"size": [
+1.6,
+0.44,
+0.51
+],
+"tris": 280,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Furniture/shop_display.xml",
+"kind": "object",
+"size": [
+0.42,
+1.02,
+0.44
+],
+"tris": 124,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Furniture/shop_tall_table.xml",
+"kind": "object",
+"size": [
+0.91,
+0.74,
+0.44
+],
+"tris": 68,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Land/crevice.xml",
+"kind": "object",
+"size": [
+102.96,
+34.23,
+34.63
+],
+"tris": 5475,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/crevice_hills.xml",
+"kind": "object",
+"size": [
+324.64,
+71.45,
+324.64
+],
+"tris": 10849,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/dirtwalls.xml",
+"kind": "object",
+"size": [
+15.86,
+5.76,
+25.64
+],
+"tris": 2048,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/hole.xml",
+"kind": "object",
+"size": [
+99.5,
+49.73,
+175.55
+],
+"tris": 666,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Land/jagged_outcrop.xml",
+"kind": "object",
+"size": [
+142.3,
+63.84,
+99.16
+],
+"tris": 33230,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/jagged_outcrop_simple.xml",
+"kind": "object",
+"size": [
+142.34,
+63.82,
+98.91
+],
+"tris": 6251,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/phallic_cliff.xml",
+"kind": "object",
+"size": [
+192.43,
+182.12,
+260.81
+],
+"tris": 25836,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/sandstone_mesa.xml",
+"kind": "object",
+"size": [
+36.63,
+60.11,
+28.41
+],
+"tris": 6230,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"desert"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/sandstone_spire.xml",
+"kind": "object",
+"size": [
+31.17,
+59.7,
+22.58
+],
+"tris": 6804,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"desert",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Land/sandstone_spire_simple.xml",
+"kind": "object",
+"size": [
+31.17,
+59.7,
+22.58
+],
+"tris": 6804,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"desert"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/Basket1.xml",
+"kind": "object",
+"size": [
+0.47,
+0.57,
+0.51
+],
+"tris": 312,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/DogLitter.xml",
+"kind": "object",
+"size": [
+2.43,
+0.23,
+0.59
+],
+"tris": 508,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/LargeGourd.xml",
+"kind": "object",
+"size": [
+0.28,
+0.52,
+0.28
+],
+"tris": 156,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/SmallGourd.xml",
+"kind": "object",
+"size": [
+0.18,
+0.35,
+0.18
+],
+"tris": 108,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/StoneBlock.xml",
+"kind": "object",
+"size": [
+0.3,
+0.14,
+0.17
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/LitterLoads/StoneBlockPile.xml",
+"kind": "object",
+"size": [
+0.94,
+0.51,
+0.36
+],
+"tris": 108,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/medium_props/egg_a.xml",
+"kind": "object",
+"size": [
+0.71,
+0.88,
+0.71
+],
+"tris": 300,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/medium_props/egg_b.xml",
+"kind": "object",
+"size": [
+0.71,
+0.88,
+0.71
+],
+"tris": 300,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/medium_props/egg_c.xml",
+"kind": "object",
+"size": [
+0.71,
+0.88,
+0.71
+],
+"tris": 300,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/pots/bomb_pot.xml",
+"kind": "object",
+"size": [
+0.17,
+0.45,
+0.14
+],
+"tris": 150,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/pots/fat_pitcher.xml",
+"kind": "object",
+"size": [
+0.24,
+0.32,
+0.14
+],
+"tris": 272,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/pots/large_pot.xml",
+"kind": "object",
+"size": [
+0.56,
+0.53,
+0.29
+],
+"tris": 480,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/pots/mouth_pot.xml",
+"kind": "object",
+"size": [
+0.25,
+0.49,
+0.13
+],
+"tris": 124,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/pots/paw_pot.xml",
+"kind": "object",
+"size": [
+0.19,
+0.68,
+0.2
+],
+"tris": 144,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/pots/slim_pitcher.xml",
+"kind": "object",
+"size": [
+0.24,
+0.46,
+0.18
+],
+"tris": 230,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/pots/sun_pot.xml",
+"kind": "object",
+"size": [
+0.45,
+0.45,
+0.18
+],
+"tris": 100,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "decal",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Rocks/BlockyStone1.xml",
+"kind": "object",
+"size": [
+4.9,
+8.85,
+5.37
+],
+"tris": 1010,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/ChunkyRock.xml",
+"kind": "object",
+"size": [
+23.18,
+38.69,
+21.16
+],
+"tris": 600,
+"no_collision": false,
+"shader": "cubemap",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/CliffPeak.xml",
+"kind": "object",
+"size": [
+40.12,
+29.23,
+23.17
+],
+"tris": 6500,
+"no_collision": false,
+"shader": "cubemap",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/coast_rock_large.xml",
+"kind": "object",
+"size": [
+26.58,
+16.47,
+12.39
+],
+"tris": 2414,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"coast"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/dark_rubble.xml",
+"kind": "object",
+"size": [
+3.43,
+0.85,
+3.58
+],
+"tris": 828,
+"no_collision": false,
+"shader": "cubemap",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Rocks/DesertRock1a.xml",
+"kind": "object",
+"size": [
+7.25,
+12.57,
+5.64
+],
+"tris": 758,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "cliff",
+"biomes": [
+"desert"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/lichen_rock_a.xml",
+"kind": "object",
+"size": [
+1.0,
+0.5,
+1.39
+],
+"tris": 234,
+"no_collision": false,
+"shader": "cubemap",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Rocks/lichen_rock_c.xml",
+"kind": "object",
+"size": [
+1.07,
+0.61,
+1.1
+],
+"tris": 180,
+"no_collision": false,
+"shader": "cubemap",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Rocks/lichen_rock_e.xml",
+"kind": "object",
+"size": [
+0.66,
+0.51,
+0.63
+],
+"tris": 124,
+"no_collision": false,
+"shader": "cubemap",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Rocks/lichen_rubble.xml",
+"kind": "object",
+"size": [
+3.43,
+0.85,
+3.58
+],
+"tris": 828,
+"no_collision": false,
+"shader": "cubemap",
+"role": "small_rock",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Rocks/medium_lichen_rock.xml",
+"kind": "object",
+"size": [
+2.12,
+1.0,
+1.39
+],
+"tris": 146,
+"no_collision": false,
+"shader": "cubemap",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/plain_rock_large.xml",
+"kind": "object",
+"size": [
+7.4,
+4.79,
+9.95
+],
+"tris": 722,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/plain_rock_small.xml",
+"kind": "object",
+"size": [
+3.53,
+3.55,
+4.45
+],
+"tris": 472,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1a.xml",
+"kind": "object",
+"size": [
+7.4,
+4.79,
+9.95
+],
+"tris": 722,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1a_lichen.xml",
+"kind": "object",
+"size": [
+7.4,
+4.79,
+9.95
+],
+"tris": 722,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1a_volcanic.xml",
+"kind": "object",
+"size": [
+7.4,
+4.79,
+9.95
+],
+"tris": 722,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1b.xml",
+"kind": "object",
+"size": [
+3.53,
+3.55,
+4.45
+],
+"tris": 472,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1b_lichen.xml",
+"kind": "object",
+"size": [
+3.53,
+3.55,
+4.45
+],
+"tris": 472,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/rock1b_volcanic.xml",
+"kind": "object",
+"size": [
+3.53,
+3.55,
+4.45
+],
+"tris": 472,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"volcano"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/RoundStone1.xml",
+"kind": "object",
+"size": [
+5.77,
+6.67,
+6.81
+],
+"tris": 548,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/granite_vine_rocks/granite_boulder_round.xml",
+"kind": "object",
+"size": [
+5.77,
+6.67,
+6.81
+],
+"tris": 548,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/granite_vine_rocks/granite_vine_boulder_overgrown.xml",
+"kind": "object",
+"size": [
+5.98,
+6.31,
+7.07
+],
+"tris": 2424,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/granite_vine_rocks/granite_vine_boulder_overgrown_detailed.xml",
+"kind": "object",
+"size": [
+5.98,
+6.31,
+7.07
+],
+"tris": 2424,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/granite_vine_rocks/granite_vine_rock_large.xml",
+"kind": "object",
+"size": [
+12.37,
+12.73,
+12.63
+],
+"tris": 4764,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/granite_vine_rocks/granite_vine_rock_large_detailed.xml",
+"kind": "object",
+"size": [
+12.37,
+12.73,
+12.63
+],
+"tris": 4764,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rocks_all.xml",
+"kind": "prefab",
+"parts": 6,
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rocks_all_mossy.xml",
+"kind": "prefab",
+"parts": 6,
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_block.xml",
+"kind": "object",
+"size": [
+9.67,
+7.48,
+12.29
+],
+"tris": 202,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_block_dirty.xml",
+"kind": "object",
+"size": [
+9.67,
+7.48,
+12.29
+],
+"tris": 202,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_block_mossy.xml",
+"kind": "object",
+"size": [
+9.67,
+7.48,
+12.29
+],
+"tris": 202,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_boulder.xml",
+"kind": "object",
+"size": [
+3.21,
+3.79,
+2.63
+],
+"tris": 88,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_boulder_mossy.xml",
+"kind": "object",
+"size": [
+3.21,
+3.79,
+2.63
+],
+"tris": 88,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_capital.xml",
+"kind": "object",
+"size": [
+13.79,
+4.35,
+15.65
+],
+"tris": 232,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_capital_mossy.xml",
+"kind": "object",
+"size": [
+13.79,
+4.35,
+15.65
+],
+"tris": 232,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_facade.xml",
+"kind": "object",
+"size": [
+4.24,
+11.19,
+11.52
+],
+"tris": 328,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_facade_mossy.xml",
+"kind": "object",
+"size": [
+4.24,
+11.19,
+11.52
+],
+"tris": 328,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_facade_nocollide.xml",
+"kind": "object",
+"size": [
+4.24,
+11.19,
+11.52
+],
+"tris": 328,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_pillar.xml",
+"kind": "object",
+"size": [
+5.34,
+8.78,
+4.66
+],
+"tris": 144,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_pillar_mossy.xml",
+"kind": "object",
+"size": [
+5.34,
+8.78,
+4.66
+],
+"tris": 144,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_slope.xml",
+"kind": "object",
+"size": [
+5.54,
+7.88,
+11.72
+],
+"tris": 224,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/Rocks/strata_rocks/strata_rock_slope_mossy.xml",
+"kind": "object",
+"size": [
+5.54,
+7.88,
+11.72
+],
+"tris": 224,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Environment/SmallProps/Rope/Rope_Ball_01.xml",
+"kind": "object",
+"size": [
+0.09,
+0.09,
+0.09
+],
+"tris": 108,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/SmallProps/Rope/Rope_Ball_01_No_Axis_Blend.xml",
+"kind": "object",
+"size": [
+0.09,
+0.09,
+0.09
+],
+"tris": 108,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Environment/SmallProps/Rope/Rope_Bend_01.xml",
+"kind": "object",
+"size": [
+2.29,
+0.5,
+0.04
+],
+"tris": 500,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/SmallProps/Rope/Rope_Straight_01.xml",
+"kind": "object",
+"size": [
+1.26,
+0.03,
+0.03
+],
+"tris": 140,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Environment/Statues/RobedStatue.xml",
+"kind": "object",
+"size": [
+3.79,
+11.66,
+5.09
+],
+"tris": 753,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "statue",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Environment/Statues/wolfholdrabbit.xml",
+"kind": "object",
+"size": [
+0.88,
+1.83,
+1.5
+],
+"tris": 6040,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/blockCatRoad.xml",
+"kind": "object",
+"size": [
+2.0,
+2.0,
+2.0
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Curb1.xml",
+"kind": "object",
+"size": [
+1.63,
+0.56,
+0.59
+],
+"tris": 110,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/DrainSpout1.xml",
+"kind": "object",
+"size": [
+0.2,
+0.41,
+0.61
+],
+"tris": 116,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Fence1.xml",
+"kind": "object",
+"size": [
+0.93,
+1.85,
+0.06
+],
+"tris": 48,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town",
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/pillar1.xml",
+"kind": "object",
+"size": [
+0.5,
+2.04,
+0.55
+],
+"tris": 84,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Post1.xml",
+"kind": "object",
+"size": [
+0.23,
+2.73,
+0.19
+],
+"tris": 28,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/yert.xml",
+"kind": "object",
+"size": [
+6.42,
+3.9,
+6.42
+],
+"tris": 1878,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_buttress.xml",
+"kind": "object",
+"size": [
+3.45,
+10.06,
+6.65
+],
+"tris": 172,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_deck_right.xml",
+"kind": "object",
+"size": [
+11.24,
+16.67,
+8.6
+],
+"tris": 63,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_gate.xml",
+"kind": "object",
+"size": [
+5.44,
+7.13,
+0.51
+],
+"tris": 1164,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_pillar.xml",
+"kind": "object",
+"size": [
+2.54,
+10.11,
+3.44
+],
+"tris": 92,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_small_support.xml",
+"kind": "object",
+"size": [
+1.14,
+3.02,
+1.52
+],
+"tris": 130,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_staircase.xml",
+"kind": "object",
+"size": [
+5.5,
+20.28,
+12.67
+],
+"tris": 273,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_stands.xml",
+"kind": "object",
+"size": [
+12.12,
+16.99,
+33.02
+],
+"tris": 414,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_statue_standing.xml",
+"kind": "object",
+"size": [
+0.48,
+1.57,
+0.52
+],
+"tris": 1386,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_steps_small.xml",
+"kind": "object",
+"size": [
+2.27,
+1.23,
+3.17
+],
+"tris": 182,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_support.xml",
+"kind": "object",
+"size": [
+4.26,
+6.57,
+3.29
+],
+"tris": 196,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_umbrella_fine.xml",
+"kind": "object",
+"size": [
+6.36,
+6.65,
+6.28
+],
+"tris": 406,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_vip_gate.xml",
+"kind": "object",
+"size": [
+15.44,
+29.84,
+12.59
+],
+"tris": 489,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/arena_vip_roof.xml",
+"kind": "object",
+"size": [
+15.22,
+1.27,
+12.99
+],
+"tris": 288,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/arena/cliffside_arena/CliffSideArenaStatue.xml",
+"kind": "object",
+"size": [
+42.4,
+107.87,
+61.98
+],
+"tris": 4440,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/arena/moat_arena/arena.xml",
+"kind": "object",
+"size": [
+218.96,
+84.47,
+182.99
+],
+"tris": 4908,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/moat_arena/catface_statue.xml",
+"kind": "object",
+"size": [
+5.13,
+9.16,
+9.16
+],
+"tris": 586,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/arena/spikepit_arena/stairs.xml",
+"kind": "object",
+"size": [
+84.85,
+3.75,
+84.85
+],
+"tris": 2224,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/spikepit_arena/stands.xml",
+"kind": "object",
+"size": [
+80.88,
+16.75,
+80.88
+],
+"tris": 4448,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/spikepit_arena/topspikes.xml",
+"kind": "object",
+"size": [
+119.94,
+19.47,
+119.75
+],
+"tris": 11660,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/spikepit_arena/walls.xml",
+"kind": "object",
+"size": [
+122.04,
+49.83,
+122.33
+],
+"tris": 5128,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/arena/subterranean_arena/streight_chain.xml",
+"kind": "object",
+"size": [
+1.94,
+1.94,
+26.53
+],
+"tris": 4608,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/arena_prefabs/hanging_garden_arena_prefab.xml",
+"kind": "prefab",
+"parts": 3069,
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_arch.xml",
+"kind": "object",
+"size": [
+1.96,
+1.03,
+0.53
+],
+"tris": 540,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_cube.xml",
+"kind": "object",
+"size": [
+2.0,
+2.0,
+2.0
+],
+"tris": 188,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_cylinder.xml",
+"kind": "object",
+"size": [
+1.96,
+2.0,
+1.96
+],
+"tris": 188,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_square_pillar.xml",
+"kind": "object",
+"size": [
+0.6,
+2.69,
+0.6
+],
+"tris": 188,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_stairs.xml",
+"kind": "object",
+"size": [
+2.0,
+1.96,
+3.29
+],
+"tris": 2628,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/basics/soft_wall.xml",
+"kind": "object",
+"size": [
+3.99,
+2.59,
+0.26
+],
+"tris": 44,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Blocks/blockInterlockingStone.xml",
+"kind": "object",
+"size": [
+2.0,
+2.0,
+2.0
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Buttress/CarvedButtress.xml",
+"kind": "object",
+"size": [
+0.52,
+1.6,
+0.7
+],
+"tris": 56,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/babylon_arch.xml",
+"kind": "object",
+"size": [
+14.15,
+11.73,
+6.13
+],
+"tris": 980,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/babylon_tower.xml",
+"kind": "object",
+"size": [
+7.37,
+15.18,
+7.27
+],
+"tris": 287,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/buttress.xml",
+"kind": "object",
+"size": [
+3.72,
+9.23,
+4.42
+],
+"tris": 108,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/high_tower.xml",
+"kind": "object",
+"size": [
+4.81,
+16.61,
+4.66
+],
+"tris": 464,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/hut_large.xml",
+"kind": "object",
+"size": [
+13.22,
+8.97,
+12.24
+],
+"tris": 626,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/hut_small.xml",
+"kind": "object",
+"size": [
+7.44,
+5.72,
+6.85
+],
+"tris": 268,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/large_door.xml",
+"kind": "object",
+"size": [
+6.7,
+9.23,
+4.42
+],
+"tris": 268,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/long_trim.xml",
+"kind": "object",
+"size": [
+19.37,
+3.84,
+5.23
+],
+"tris": 158,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/medium_block.xml",
+"kind": "object",
+"size": [
+15.14,
+9.2,
+8.74
+],
+"tris": 290,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/medium_tower.xml",
+"kind": "object",
+"size": [
+4.81,
+9.2,
+4.66
+],
+"tris": 190,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/medium_wall.xml",
+"kind": "object",
+"size": [
+17.76,
+9.2,
+3.87
+],
+"tris": 190,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/overhang_block.xml",
+"kind": "object",
+"size": [
+17.76,
+12.44,
+10.05
+],
+"tris": 326,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/rock_trim.xml",
+"kind": "object",
+"size": [
+3.04,
+0.75,
+0.26
+],
+"tris": 112,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/shutter_windows.xml",
+"kind": "object",
+"size": [
+2.61,
+2.18,
+0.2
+],
+"tris": 576,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/slope_arch.xml",
+"kind": "object",
+"size": [
+13.61,
+11.29,
+6.91
+],
+"tris": 219,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/cat_town/wood_trim.xml",
+"kind": "object",
+"size": [
+3.03,
+0.47,
+0.2
+],
+"tris": 276,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena.xml",
+"kind": "object",
+"size": [
+33.77,
+14.05,
+33.99
+],
+"tris": 22926,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena_canopy.xml",
+"kind": "object",
+"size": [
+29.14,
+25.63,
+29.25
+],
+"tris": 2780,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena_prefab.xml",
+"kind": "prefab",
+"parts": 3069,
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena_stands.xml",
+"kind": "object",
+"size": [
+72.73,
+27.94,
+73.58
+],
+"tris": 492,
+"no_collision": false,
+"shader": "cubemapalpha",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena_stands_back.xml",
+"kind": "object",
+"size": [
+72.73,
+28.22,
+73.58
+],
+"tris": 246,
+"no_collision": false,
+"shader": "cubemapalpha",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_arena_walls.xml",
+"kind": "object",
+"size": [
+33.12,
+14.05,
+33.02
+],
+"tris": 7054,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_flagstone.xml",
+"kind": "object",
+"size": [
+0.62,
+0.11,
+0.62
+],
+"tris": 44,
+"no_collision": true,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_floor_brick.xml",
+"kind": "object",
+"size": [
+0.12,
+0.16,
+0.34
+],
+"tris": 44,
+"no_collision": true,
+"shader": "envobject #DETAILMAP4 #TANGENT #BASE_TAN",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_relief.xml",
+"kind": "object",
+"size": [
+1.3,
+0.44,
+0.12
+],
+"tris": 44,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/hanging_garden_arena/hanging_garden_wall_deco.xml",
+"kind": "object",
+"size": [
+0.41,
+0.65,
+0.71
+],
+"tris": 220,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/rabbit_village/rabbit_hut_round_hearth.xml",
+"kind": "object",
+"size": [
+2.12,
+6.74,
+1.84
+],
+"tris": 253,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/rabbit_village/rabbit_hut_walls.xml",
+"kind": "object",
+"size": [
+14.1,
+2.71,
+12.58
+],
+"tris": 242,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/rabbit_village/rabbit_hut_whole.xml",
+"kind": "object",
+"size": [
+12.79,
+4.08,
+11.26
+],
+"tris": 720,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/Roofs/china_roof.xml",
+"kind": "object",
+"size": [
+3.29,
+0.18,
+2.92
+],
+"tris": 180,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Roofs/china_roof_trim.xml",
+"kind": "object",
+"size": [
+0.2,
+0.26,
+3.09
+],
+"tris": 84,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/Ruins1Pillar.xml",
+"kind": "object",
+"size": [
+0.78,
+2.2,
+0.64
+],
+"tris": 106,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/Ruins1Wall.xml",
+"kind": "object",
+"size": [
+3.8,
+2.29,
+0.74
+],
+"tris": 294,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_arch.xml",
+"kind": "object",
+"size": [
+3.94,
+4.6,
+1.1
+],
+"tris": 196,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_arch_half.xml",
+"kind": "object",
+"size": [
+2.01,
+4.57,
+1.11
+],
+"tris": 156,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_block.xml",
+"kind": "object",
+"size": [
+1.83,
+1.48,
+1.44
+],
+"tris": 44,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_pillar.xml",
+"kind": "object",
+"size": [
+1.62,
+6.31,
+2.25
+],
+"tris": 264,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_pillar_base.xml",
+"kind": "object",
+"size": [
+1.63,
+3.69,
+2.25
+],
+"tris": 136,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_relief.xml",
+"kind": "object",
+"size": [
+1.05,
+4.55,
+0.88
+],
+"tris": 100,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_support.xml",
+"kind": "object",
+"size": [
+1.51,
+3.44,
+2.13
+],
+"tris": 132,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_wall.xml",
+"kind": "object",
+"size": [
+5.99,
+6.0,
+1.87
+],
+"tris": 132,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_wall_base.xml",
+"kind": "object",
+"size": [
+4.88,
+3.73,
+1.87
+],
+"tris": 248,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/ruin_wall_half.xml",
+"kind": "object",
+"size": [
+4.73,
+6.0,
+1.87
+],
+"tris": 190,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/tall_ruin_pillar.xml",
+"kind": "object",
+"size": [
+2.36,
+13.35,
+5.95
+],
+"tris": 256,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/Ruins/mysterious/tall_ruin_wall.xml",
+"kind": "object",
+"size": [
+7.53,
+13.39,
+2.83
+],
+"tris": 330,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_bin.xml",
+"kind": "object",
+"size": [
+0.63,
+0.86,
+0.48
+],
+"tris": 104,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_bin_painted.xml",
+"kind": "object",
+"size": [
+0.63,
+0.86,
+0.48
+],
+"tris": 104,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_slope_umbrella.xml",
+"kind": "object",
+"size": [
+5.82,
+4.05,
+3.72
+],
+"tris": 516,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_slope_umbrella_patterned.xml",
+"kind": "object",
+"size": [
+5.82,
+4.05,
+3.72
+],
+"tris": 516,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_tarp.xml",
+"kind": "object",
+"size": [
+5.84,
+0.6,
+6.38
+],
+"tris": 64,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_umbrella.xml",
+"kind": "object",
+"size": [
+6.07,
+2.65,
+3.04
+],
+"tris": 484,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/shop_umbrella_striped.xml",
+"kind": "object",
+"size": [
+6.07,
+2.65,
+3.04
+],
+"tris": 484,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_long_board.xml",
+"kind": "object",
+"size": [
+1.95,
+0.56,
+0.07
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_post_a.xml",
+"kind": "object",
+"size": [
+0.91,
+1.27,
+0.81
+],
+"tris": 84,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_post_h.xml",
+"kind": "object",
+"size": [
+1.05,
+1.25,
+0.63
+],
+"tris": 84,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_post_i.xml",
+"kind": "object",
+"size": [
+0.71,
+1.41,
+0.71
+],
+"tris": 76,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_short_board.xml",
+"kind": "object",
+"size": [
+1.04,
+0.68,
+0.05
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/shops/sign_square_board.xml",
+"kind": "object",
+"size": [
+0.87,
+0.82,
+0.05
+],
+"tris": 12,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Buildings/terraces/cat_stairs.xml",
+"kind": "object",
+"size": [
+6.69,
+9.68,
+11.44
+],
+"tris": 428,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Buildings/window_boxes/window_box_large.xml",
+"kind": "object",
+"size": [
+4.02,
+2.4,
+1.47
+],
+"tris": 500,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/ForkedWeed.xml",
+"kind": "object",
+"size": [
+0.63,
+0.67,
+0.53
+],
+"tris": 122,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/GrassSeed.xml",
+"kind": "object",
+"size": [
+0.78,
+1.52,
+0.81
+],
+"tris": 120,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Groundcover1.xml",
+"kind": "object",
+"size": [
+0.73,
+0.14,
+0.96
+],
+"tris": 17,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Groundcover2.xml",
+"kind": "object",
+"size": [
+1.17,
+0.99,
+1.24
+],
+"tris": 112,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/HoneySuckle.xml",
+"kind": "object",
+"size": [
+1.29,
+1.14,
+1.1
+],
+"tris": 124,
+"no_collision": true,
+"shader": "plant",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/wild_grass_snow.xml",
+"kind": "object",
+"size": [
+0.42,
+0.48,
+0.42
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"snow"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/brushgrass_clump.xml",
+"kind": "object",
+"size": [
+0.59,
+1.19,
+0.61
+],
+"tris": 16,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/fall_tall_grass.xml",
+"kind": "object",
+"size": [
+0.42,
+0.48,
+0.42
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/tall_wild_grass.xml",
+"kind": "object",
+"size": [
+1.05,
+1.19,
+1.06
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "decal",
+"biomes": [
+"forest",
+"desert",
+"swamp",
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/WildGrass.xml",
+"kind": "object",
+"size": [
+0.42,
+0.48,
+0.42
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/wild_grass_rocky_mountain.xml",
+"kind": "object",
+"size": [
+0.42,
+0.48,
+0.42
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/Grass/wild_grass_snow.xml",
+"kind": "object",
+"size": [
+0.42,
+0.48,
+0.42
+],
+"tris": 24,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"snow"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Groundcover/wildflowers/blue_wildflower.xml",
+"kind": "object",
+"size": [
+0.16,
+0.48,
+0.15
+],
+"tris": 38,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/simple/simple_conifer_branch.xml",
+"kind": "object",
+"size": [
+4.08,
+1.75,
+3.07
+],
+"tris": 119,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/simple/simple_conifer_trunk.xml",
+"kind": "object",
+"size": [
+1.63,
+20.39,
+1.65
+],
+"tris": 146,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Elm/Elm_BigLeaf.xml",
+"kind": "object",
+"size": [
+8.39,
+9.14,
+3.87
+],
+"tris": 126,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Elm/Elm_Branch.xml",
+"kind": "object",
+"size": [
+2.47,
+8.38,
+3.74
+],
+"tris": 136,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Elm/Elm_Leaf.xml",
+"kind": "object",
+"size": [
+2.41,
+3.78,
+1.92
+],
+"tris": 62,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Elm/Elm_Trunk.xml",
+"kind": "object",
+"size": [
+3.1,
+12.76,
+2.46
+],
+"tris": 232,
+"no_collision": false,
+"shader": "envobject #DETAILMAP4 #TANGENT #WHY_DOES",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Joshua/Joshua_Branch.xml",
+"kind": "object",
+"size": [
+1.12,
+3.57,
+2.15
+],
+"tris": 248,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"desert"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Joshua/Joshua_Leaf.xml",
+"kind": "object",
+"size": [
+2.69,
+3.16,
+3.19
+],
+"tris": 304,
+"no_collision": true,
+"shader": "cubemapalpha",
+"role": "tree_part",
+"biomes": [
+"desert"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Joshua/Joshua_Trunk.xml",
+"kind": "object",
+"size": [
+0.91,
+5.66,
+0.84
+],
+"tris": 218,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree_part",
+"biomes": [
+"desert"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/lugaru/cypress_branch_large.xml",
+"kind": "object",
+"size": [
+2.2,
+2.42,
+1.92
+],
+"tris": 144,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/lugaru/cypress_branch_small.xml",
+"kind": "object",
+"size": [
+2.2,
+2.42,
+1.92
+],
+"tris": 144,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/lugaru/cypress_snowy_branch_large.xml",
+"kind": "object",
+"size": [
+2.2,
+2.42,
+1.92
+],
+"tris": 144,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/lugaru/cypress_snowy_branch_small.xml",
+"kind": "object",
+"size": [
+2.2,
+2.42,
+1.92
+],
+"tris": 144,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/PineBranch1.xml",
+"kind": "object",
+"size": [
+2.22,
+1.91,
+1.64
+],
+"tris": 64,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/PineBranch2.xml",
+"kind": "object",
+"size": [
+2.47,
+0.99,
+0.98
+],
+"tris": 48,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/PineBranch3.xml",
+"kind": "object",
+"size": [
+2.12,
+1.36,
+1.69
+],
+"tris": 40,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree1_a_foliage.xml",
+"kind": "object",
+"size": [
+14.01,
+27.09,
+14.81
+],
+"tris": 11740,
+"no_collision": true,
+"shader": "plant_foliage",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree1_b_foliage.xml",
+"kind": "object",
+"size": [
+12.19,
+23.48,
+12.96
+],
+"tris": 8160,
+"no_collision": true,
+"shader": "plant_foliage",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree1_b_trunk.xml",
+"kind": "object",
+"size": [
+5.65,
+29.81,
+6.25
+],
+"tris": 830,
+"no_collision": false,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree2_a_foliage.xml",
+"kind": "object",
+"size": [
+15.4,
+24.18,
+16.09
+],
+"tris": 11900,
+"no_collision": true,
+"shader": "plant_foliage",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree2_a_tops_trunk.xml",
+"kind": "object",
+"size": [
+1.87,
+29.81,
+1.89
+],
+"tris": 146,
+"no_collision": false,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree2_b_foliage.xml",
+"kind": "object",
+"size": [
+15.4,
+24.18,
+16.09
+],
+"tris": 11900,
+"no_collision": true,
+"shader": "plant_foliage",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/pinetree2_b_tops_foliage.xml",
+"kind": "object",
+"size": [
+12.61,
+15.24,
+11.91
+],
+"tris": 6574,
+"no_collision": true,
+"shader": "plant_foliage",
+"role": "tree_part",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/PineTrunk.xml",
+"kind": "object",
+"size": [
+0.74,
+8.31,
+0.74
+],
+"tris": 184,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/ThickPineBranch1.xml",
+"kind": "object",
+"size": [
+0.84,
+0.23,
+0.31
+],
+"tris": 42,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Pine/ThickPineBranch2.xml",
+"kind": "object",
+"size": [
+1.08,
+0.14,
+0.1
+],
+"tris": 20,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/canyon_tree.xml",
+"kind": "prefab",
+"parts": 6,
+"role": "tree",
+"biomes": [
+"cave",
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/elm_dead.xml",
+"kind": "prefab",
+"parts": 14,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/elm_large.xml",
+"kind": "prefab",
+"parts": 25,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/elm_small.xml",
+"kind": "prefab",
+"parts": 12,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/fir_dead.xml",
+"kind": "prefab",
+"parts": 13,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/fir_tree.xml",
+"kind": "prefab",
+"parts": 51,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/fir_tree_capped.xml",
+"kind": "prefab",
+"parts": 30,
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/fir_tree_sparse.xml",
+"kind": "prefab",
+"parts": 37,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/lugaru_tree.xml",
+"kind": "prefab",
+"parts": 27,
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/lugaru_tree_snowy.xml",
+"kind": "prefab",
+"parts": 27,
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/swamp_tree_large.xml",
+"kind": "prefab",
+"parts": 21,
+"role": "tree",
+"biomes": [
+"swamp"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/temperate/med_dirty_pineneedles.xml",
+"kind": "prefab",
+"parts": 37,
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/prefabs/temperate/med_dirty_pineneedles_b.xml",
+"kind": "prefab",
+"parts": 37,
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Redwood/BigTree1.xml",
+"kind": "object",
+"size": [
+6.56,
+74.43,
+6.55
+],
+"tris": 393,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "tree",
+"biomes": [
+"forest"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/bleached_bough.xml",
+"kind": "object",
+"size": [
+4.03,
+1.75,
+2.2
+],
+"tris": 110,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/broken_branch_bleached.xml",
+"kind": "object",
+"size": [
+3.38,
+1.4,
+0.62
+],
+"tris": 96,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/broken_branch_mossy.xml",
+"kind": "object",
+"size": [
+3.38,
+1.4,
+0.62
+],
+"tris": 96,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/broken_branch_rotting.xml",
+"kind": "object",
+"size": [
+3.38,
+1.4,
+0.62
+],
+"tris": 96,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/dead_bough.xml",
+"kind": "object",
+"size": [
+4.03,
+2.11,
+2.33
+],
+"tris": 148,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/deciduous_sapling.xml",
+"kind": "object",
+"size": [
+1.09,
+1.06,
+0.8
+],
+"tris": 132,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_bough.xml",
+"kind": "object",
+"size": [
+6.75,
+2.8,
+5.3
+],
+"tris": 92,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_log_bleached.xml",
+"kind": "object",
+"size": [
+28.65,
+4.08,
+6.0
+],
+"tris": 568,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_log_mossy.xml",
+"kind": "object",
+"size": [
+28.65,
+4.08,
+6.0
+],
+"tris": 568,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_log_rotting.xml",
+"kind": "object",
+"size": [
+28.65,
+4.08,
+6.0
+],
+"tris": 568,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_roots.xml",
+"kind": "object",
+"size": [
+3.11,
+1.52,
+5.18
+],
+"tris": 306,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_roots_bleached.xml",
+"kind": "object",
+"size": [
+3.11,
+1.52,
+5.18
+],
+"tris": 306,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_roots_bumpy.xml",
+"kind": "object",
+"size": [
+3.11,
+1.52,
+5.18
+],
+"tris": 306,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_roots_mossy.xml",
+"kind": "object",
+"size": [
+3.11,
+1.52,
+5.18
+],
+"tris": 306,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_roots_rotting.xml",
+"kind": "object",
+"size": [
+3.11,
+1.52,
+5.18
+],
+"tris": 306,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_sapling.xml",
+"kind": "object",
+"size": [
+1.08,
+1.65,
+0.97
+],
+"tris": 68,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_stump_bleached.xml",
+"kind": "object",
+"size": [
+4.4,
+8.6,
+4.09
+],
+"tris": 318,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_stump_mossy.xml",
+"kind": "object",
+"size": [
+4.4,
+8.6,
+4.09
+],
+"tris": 318,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/evergreen_stump_rotting.xml",
+"kind": "object",
+"size": [
+4.4,
+8.6,
+4.09
+],
+"tris": 318,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/fat_branch_rotting.xml",
+"kind": "object",
+"size": [
+3.36,
+1.06,
+0.9
+],
+"tris": 1176,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/green_bush.xml",
+"kind": "object",
+"size": [
+4.05,
+4.59,
+4.05
+],
+"tris": 329,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/huge_evergreen_clean.xml",
+"kind": "object",
+"size": [
+6.97,
+51.96,
+7.64
+],
+"tris": 832,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/huge_evergreen_coarse.xml",
+"kind": "object",
+"size": [
+6.97,
+51.96,
+7.64
+],
+"tris": 832,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_bleached.xml",
+"kind": "object",
+"size": [
+3.72,
+26.67,
+4.06
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_clean.xml",
+"kind": "object",
+"size": [
+3.72,
+26.67,
+4.06
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_dirty.xml",
+"kind": "object",
+"size": [
+3.72,
+26.67,
+4.06
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_mossy.xml",
+"kind": "object",
+"size": [
+3.72,
+26.67,
+4.06
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_rotting.xml",
+"kind": "object",
+"size": [
+3.72,
+26.67,
+4.06
+],
+"tris": 556,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/large_evergreen_simple_rotting.xml",
+"kind": "object",
+"size": [
+2.14,
+32.73,
+2.41
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/low_fern_.xml",
+"kind": "object",
+"size": [
+2.05,
+0.85,
+1.98
+],
+"tris": 115,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/medium_deciduous.xml",
+"kind": "object",
+"size": [
+2.85,
+3.46,
+2.52
+],
+"tris": 3940,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/medium_deciduous_collide.xml",
+"kind": "object",
+"size": [
+2.85,
+3.46,
+2.52
+],
+"tris": 3940,
+"no_collision": false,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"forest",
+"forest"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/medium_deciduous_winter.xml",
+"kind": "object",
+"size": [
+2.85,
+3.46,
+2.52
+],
+"tris": 3940,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/mossy_trunk_rotting.xml",
+"kind": "object",
+"size": [
+6.68,
+20.42,
+6.33
+],
+"tris": 2449,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"forest",
+"swamp"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/pine_bough.xml",
+"kind": "object",
+"size": [
+6.49,
+3.15,
+5.43
+],
+"tris": 324,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/pine_bough_medium.xml",
+"kind": "object",
+"size": [
+4.07,
+2.61,
+2.53
+],
+"tris": 98,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/pine_bough_small.xml",
+"kind": "object",
+"size": [
+2.81,
+1.88,
+1.31
+],
+"tris": 31,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/short_bush.xml",
+"kind": "object",
+"size": [
+5.06,
+3.78,
+4.65
+],
+"tris": 201,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/short_green_bush.xml",
+"kind": "object",
+"size": [
+5.06,
+3.78,
+4.65
+],
+"tris": 201,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_deciduous.xml",
+"kind": "object",
+"size": [
+1.72,
+1.84,
+1.43
+],
+"tris": 630,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_deciduous_winter.xml",
+"kind": "object",
+"size": [
+1.72,
+1.84,
+1.43
+],
+"tris": 630,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_bleached.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_clean.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_coarse.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_dirty.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_log_bleached.xml",
+"kind": "object",
+"size": [
+10.57,
+2.43,
+1.22
+],
+"tris": 147,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_log_rotting.xml",
+"kind": "object",
+"size": [
+10.57,
+2.43,
+1.22
+],
+"tris": 147,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_mossy.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/small_evergreen_rotting.xml",
+"kind": "object",
+"size": [
+0.79,
+12.13,
+0.89
+],
+"tris": 154,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/snowy_green_bush.xml",
+"kind": "object",
+"size": [
+4.05,
+4.59,
+4.05
+],
+"tris": 329,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"snow"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/tall_fern_green.xml",
+"kind": "object",
+"size": [
+1.68,
+1.54,
+1.66
+],
+"tris": 360,
+"no_collision": true,
+"shader": "plant",
+"role": "decal",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/tall_fern_yellow.xml",
+"kind": "object",
+"size": [
+1.68,
+1.54,
+1.66
+],
+"tris": 360,
+"no_collision": true,
+"shader": "plant",
+"role": "decal",
+"biomes": [
+"forest",
+"swamp"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/thick_bush.xml",
+"kind": "object",
+"size": [
+4.05,
+4.59,
+4.05
+],
+"tris": 329,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/thick_bush_NoDecal.xml",
+"kind": "object",
+"size": [
+4.05,
+4.59,
+4.05
+],
+"tris": 329,
+"no_collision": true,
+"shader": "envobject #TANGENT #ALPHA #PLANT #NO_DEC",
+"role": "tree_part",
+"biomes": [
+"forest",
+"swamp",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/twisted_branch_rotting.xml",
+"kind": "object",
+"size": [
+3.96,
+1.23,
+1.26
+],
+"tris": 1124,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/winter_bush.xml",
+"kind": "object",
+"size": [
+4.05,
+4.59,
+4.05
+],
+"tris": 329,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/temperate/young_evergreen.xml",
+"kind": "object",
+"size": [
+2.32,
+3.77,
+2.26
+],
+"tris": 312,
+"no_collision": true,
+"shader": "plant",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/dense_test_tree.xml",
+"kind": "object",
+"size": [
+2.59,
+3.08,
+2.05
+],
+"tris": 48196,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/TestTree1.xml",
+"kind": "object",
+"size": [
+6.83,
+8.0,
+7.02
+],
+"tris": 208,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/TestTree2.xml",
+"kind": "object",
+"size": [
+4.91,
+6.4,
+4.5
+],
+"tris": 170,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/TestTree3.xml",
+"kind": "object",
+"size": [
+5.23,
+3.22,
+4.17
+],
+"tris": 230,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/TestTree4.xml",
+"kind": "object",
+"size": [
+5.17,
+3.64,
+4.64
+],
+"tris": 177,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Plants/Trees/Test/TestTree5.xml",
+"kind": "object",
+"size": [
+11.39,
+9.56,
+9.86
+],
+"tris": 1176,
+"no_collision": true,
+"shader": "plant",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Rocks/rock1a.xml",
+"kind": "object",
+"size": [
+7.4,
+4.79,
+9.95
+],
+"tris": 722,
+"no_collision": false,
+"shader": "cubemapobj",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/base_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+6.61,
+3.58
+],
+"tris": 202,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/box_chip.xml",
+"kind": "object",
+"size": [
+2.91,
+4.04,
+1.21
+],
+"tris": 84,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Objects/Crete/box_corner.xml",
+"kind": "object",
+"size": [
+3.4,
+2.56,
+2.48
+],
+"tris": 174,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/box_end.xml",
+"kind": "object",
+"size": [
+3.38,
+2.72,
+3.37
+],
+"tris": 132,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/box_full.xml",
+"kind": "object",
+"size": [
+3.38,
+6.95,
+3.37
+],
+"tris": 60,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Crete/box_half.xml",
+"kind": "object",
+"size": [
+3.38,
+4.12,
+3.37
+],
+"tris": 164,
+"no_collision": false,
+"shader": "detailmap4tangent",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/chipped_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 316,
+"no_collision": false,
+"shader": "cubemap",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/corner_cube.xml",
+"kind": "object",
+"size": [
+3.13,
+7.15,
+1.58
+],
+"tris": 122,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Crete/CreteBlockBroken.xml",
+"kind": "object",
+"size": [
+4.0,
+6.0,
+3.98
+],
+"tris": 252,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/CreteBlockStandard.xml",
+"kind": "object",
+"size": [
+4.0,
+6.0,
+4.0
+],
+"tris": 44,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/CreteBlockWall.xml",
+"kind": "object",
+"size": [
+2.22,
+3.7,
+1.65
+],
+"tris": 158,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/CreteCube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/crete_block_marble_standard.xml",
+"kind": "object",
+"size": [
+4.0,
+6.0,
+4.0
+],
+"tris": 44,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/cube_vines.xml",
+"kind": "object",
+"size": [
+5.38,
+9.07,
+3.84
+],
+"tris": 324,
+"no_collision": false,
+"shader": "cubemap",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/dark_base_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+6.61,
+3.58
+],
+"tris": 202,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/dark_chipped_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 316,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/dark_corner_cube.xml",
+"kind": "object",
+"size": [
+3.13,
+7.15,
+1.58
+],
+"tris": 122,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Crete/dark_dirty_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/dirty_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/dusty_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+8.75,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/half_cube.xml",
+"kind": "object",
+"size": [
+3.28,
+8.75,
+3.58
+],
+"tris": 346,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_boulder.xml",
+"kind": "object",
+"size": [
+4.48,
+4.7,
+4.19
+],
+"tris": 242,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "cover"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_chipped.xml",
+"kind": "object",
+"size": [
+10.23,
+21.25,
+8.86
+],
+"tris": 754,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_chunk.xml",
+"kind": "object",
+"size": [
+5.61,
+6.35,
+5.42
+],
+"tris": 808,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"forest",
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_corner.xml",
+"kind": "object",
+"size": [
+7.28,
+10.61,
+8.86
+],
+"tris": 592,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_half.xml",
+"kind": "object",
+"size": [
+7.51,
+15.75,
+8.86
+],
+"tris": 1156,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_half_slope.xml",
+"kind": "object",
+"size": [
+10.23,
+22.34,
+8.86
+],
+"tris": 82,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_hourglass.xml",
+"kind": "object",
+"size": [
+10.25,
+22.28,
+8.88
+],
+"tris": 922,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_hourglass_cats.xml",
+"kind": "object",
+"size": [
+10.25,
+22.28,
+8.88
+],
+"tris": 922,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_rubble.xml",
+"kind": "object",
+"size": [
+15.31,
+3.37,
+15.54
+],
+"tris": 2700,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_rubble_simplecol.xml",
+"kind": "object",
+"size": [
+15.31,
+3.37,
+15.54
+],
+"tris": 2700,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_slope.xml",
+"kind": "object",
+"size": [
+10.23,
+17.48,
+8.86
+],
+"tris": 46,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/hex_crete_tall.xml",
+"kind": "object",
+"size": [
+10.23,
+33.29,
+8.86
+],
+"tris": 326,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/large_coastal_crete.xml",
+"kind": "object",
+"size": [
+10.29,
+82.76,
+4.74
+],
+"tris": 418,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/large_crete_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+21.4,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/large_dark_cube.xml",
+"kind": "object",
+"size": [
+5.02,
+21.4,
+3.58
+],
+"tris": 188,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/large_dark_cube_broken_ended.xml",
+"kind": "object",
+"size": [
+5.04,
+19.45,
+3.59
+],
+"tris": 278,
+"no_collision": false,
+"shader": "cubemap",
+"role": "building_part",
+"biomes": [
+"town"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/section_coastal_crete.xml",
+"kind": "object",
+"size": [
+10.29,
+82.76,
+4.74
+],
+"tris": 418,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"coast"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/shard_coastal_crete.xml",
+"kind": "object",
+"size": [
+1.86,
+11.32,
+4.02
+],
+"tris": 202,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"coast"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sharp_coastal_crete.xml",
+"kind": "object",
+"size": [
+10.87,
+84.2,
+6.79
+],
+"tris": 410,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_chipped.xml",
+"kind": "object",
+"size": [
+24.61,
+20.06,
+24.61
+],
+"tris": 1120,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_chunk.xml",
+"kind": "object",
+"size": [
+6.69,
+14.99,
+11.74
+],
+"tris": 650,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_half.xml",
+"kind": "object",
+"size": [
+17.93,
+24.2,
+24.47
+],
+"tris": 886,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_rubble.xml",
+"kind": "object",
+"size": [
+20.55,
+3.96,
+19.99
+],
+"tris": 2804,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_shard.xml",
+"kind": "object",
+"size": [
+11.49,
+17.39,
+18.88
+],
+"tris": 1362,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_third.xml",
+"kind": "object",
+"size": [
+14.89,
+22.14,
+20.98
+],
+"tris": 890,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "tree",
+"biomes": [
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/Crete/sphere_crete_whole.xml",
+"kind": "object",
+"size": [
+24.61,
+24.61,
+24.61
+],
+"tris": 1160,
+"no_collision": false,
+"shader": "detailmap4",
+"role": "boulder",
+"biomes": [
+"any"
+],
+"use": "landmark"
+},
+{
+"path": "Data/Objects/WaterProps/Raft.xml",
+"kind": "object",
+"size": [
+3.94,
+2.51,
+2.25
+],
+"tris": 5000,
+"no_collision": false,
+"shader": "cubemap",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Objects/WaterProps/RaftSail.xml",
+"kind": "object",
+"size": [
+0.39,
+1.52,
+1.73
+],
+"tris": 496,
+"no_collision": true,
+"shader": "plant",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/cliffsblockade.xml",
+"kind": "prefab",
+"parts": 5,
+"role": "cliff",
+"biomes": [
+"any"
+],
+"use": "border"
+},
+{
+"path": "Data/Prefabs/drikaouran.xml",
+"kind": "prefab",
+"parts": 18,
+"role": "tree",
+"biomes": [
+"forest"
+],
+"use": "cover"
+},
+{
+"path": "Data/Prefabs/drikapack.xml",
+"kind": "prefab",
+"parts": 12,
+"role": "tree",
+"biomes": [
+"forest",
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/folti.xml",
+"kind": "prefab",
+"parts": 4,
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "scatter"
+},
+{
+"path": "Data/Prefabs/foltiouran.xml",
+"kind": "prefab",
+"parts": 16,
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/foltiwounded.xml",
+"kind": "prefab",
+"parts": 4,
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/handofouran.xml",
+"kind": "prefab",
+"parts": 15,
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/mixed_fans.xml",
+"kind": "object",
+"size": [
+3.41,
+2.06,
+1.17
+],
+"tris": 136,
+"no_collision": false,
+"shader": "cubemapalpha",
+"role": "debris",
+"biomes": [
+"any"
+],
+"use": "decoration"
+},
+{
+"path": "Data/Prefabs/steppesmountain.xml",
+"kind": "prefab",
+"parts": 1,
+"role": "tree_part",
+"biomes": [
+"any"
+],
+"use": "decoration"
+}
+]

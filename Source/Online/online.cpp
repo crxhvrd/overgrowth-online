@@ -51,6 +51,7 @@
 
 #include <Online/online_file_transfer_handler.h>
 #include <Online/online_utility.h>
+#include <MapGen/generated_arena.h>
 #include <Version/version.h>
 #include <Online/package_header.h>
 
@@ -395,6 +396,7 @@ void Online::LateUpdate(SceneGraph* scenegraph) {
     UpdateScriptApi();  // (Overgrowth Online: the script API's sends, deliveries and player events)
     if (IsActive()) {
         UpdateLobby(scenegraph);  // (Overgrowth Online: the camp)
+        SendGeneratedMapFiles();
     }
     UpdateEditing(scenegraph);  // (Overgrowth Online: building a level together)
 
@@ -967,6 +969,7 @@ bool Online::HostOnlyMessage(OnlineMessageType type) const {
         message_handler.GetMessageType<OnlineMessages::RemoveObject>(),
         message_handler.GetMessageType<OnlineMessages::BuildStateMessage>(),
         message_handler.GetMessageType<OnlineMessages::LevelFileChunk>(),
+        message_handler.GetMessageType<OnlineMessages::GeneratedMap>(),
         message_handler.GetMessageType<OnlineMessages::ItemHit>(),
         message_handler.GetMessageType<OnlineMessages::LobbyState>(),
         message_handler.GetMessageType<OnlineMessages::ItemDrop>(),
@@ -1685,6 +1688,10 @@ void Online::UpdateEditing(SceneGraph* sg) {
         auto_builders_.clear();
         received_levels_.clear();
         incoming_parts_.clear();
+        generated_asked_.clear();
+        generated_wanted_.clear();
+        generated_ready_.clear();
+        generated_load_ = false;
         return;
     }
     edit_sync.ApplyQueued(sg);
@@ -2114,6 +2121,17 @@ void Online::SendLevelFile(HSteamNetConnection conn, const std::string& level) {
     if (!IsHosting() || level.empty()) {
         return;
     }
+    if (IsGeneratedMapPath(level)) {  // (every machine makes it itself)
+        const std::string recipe = GeneratedMapRecipe(level);
+        if (recipe.empty()) {
+            LOGE << "Overgrowth Online: no recipe for " << level << std::endl;
+        } else if (conn == 0) {
+            Send<OnlineMessages::GeneratedMap>(level, recipe);
+        } else {
+            SendTo<OnlineMessages::GeneratedMap>(conn, level, recipe);
+        }
+        return;
+    }
     if (conn != 0 && level == level_file_broadcast_ && level_file_broadcast_to_.count(conn)) {
         return;  // (it came with the level change)
     }
@@ -2144,21 +2162,7 @@ void Online::SendLevelFile(HSteamNetConnection conn, const std::string& level) {
         LOGW << "Overgrowth Online: the level file " << path.GetFullPath() << " isn't sent (" << raw.size() << " bytes)" << std::endl;
         return;
     }
-    std::string packed(ZSTD_compressBound(raw.size()), '\0');
-    size_t size = ZSTD_compress(&packed[0], packed.size(), raw.data(), raw.size(), 9);
-    if (ZSTD_isError(size)) {
-        return;
-    }
-    packed.resize(size);
-    int parts = (int)((packed.size() + kLevelChunkBytes - 1) / kLevelChunkBytes);
-    for (int i = 0; i < parts; ++i) {
-        std::string bytes = packed.substr((size_t)i * kLevelChunkBytes, kLevelChunkBytes);
-        if (conn == 0) {
-            Send<OnlineMessages::LevelFileChunk>(level, i, parts, bytes);
-        } else {
-            SendTo<OnlineMessages::LevelFileChunk>(conn, level, i, parts, bytes);
-        }
-    }
+    SendPacked(conn, level, raw, 9);
     if (conn == 0) {
         level_file_broadcast_ = level;
         lock_guard<mutex> guard(online_session->connected_peers_lock);
@@ -2167,7 +2171,105 @@ void Online::SendLevelFile(HSteamNetConnection conn, const std::string& level) {
         }
     }
     ++level_files_sent;
-    LOGI << "Overgrowth Online: sent the level file " << level << " (" << raw.size() << " bytes, " << packed.size() << " packed)" << std::endl;
+}
+
+// `raw` squeezed and in parts, under a level's name
+void Online::SendPacked(HSteamNetConnection conn, const std::string& name, const std::string& raw, int squeeze) {
+    std::string packed(ZSTD_compressBound(raw.size()), '\0');
+    size_t size = ZSTD_compress(&packed[0], packed.size(), raw.data(), raw.size(), squeeze);
+    if (ZSTD_isError(size)) {
+        return;
+    }
+    packed.resize(size);
+    int parts = (int)((packed.size() + kLevelChunkBytes - 1) / kLevelChunkBytes);
+    for (int i = 0; i < parts; ++i) {
+        std::string bytes = packed.substr((size_t)i * kLevelChunkBytes, kLevelChunkBytes);
+        if (conn == 0) {
+            Send<OnlineMessages::LevelFileChunk>(name, i, parts, bytes);
+        } else {
+            SendTo<OnlineMessages::LevelFileChunk>(conn, name, i, parts, bytes);
+        }
+    }
+    LOGI << "Overgrowth Online: sent " << name << " (" << raw.size() << " bytes, " << packed.size() << " packed)" << std::endl;
+}
+
+// ---- Generated maps ----------------------------------------------------------------------------
+
+static const char kGeneratedFiles[] = "generated:";  // (before the level's name: not one file but all of the map's)
+
+void Online::ReceiveGeneratedMap(const std::string& level, const std::string& recipe) {
+    if (!IsGeneratedMapPath(level) || level == generated_wanted_) {
+        return;  // (its files are on their way)
+    }
+    generated_load_ = false;
+    bool same = false;
+    const std::string made = MakeGeneratedMap(recipe, &same);
+    if (config["generated_map_files"].toNumber<bool>()) {
+        same = false;  // (the tests: as if it came out otherwise)
+    }
+    if (same && made == level) {
+        generated_ready_ = level;
+        generated_wanted_.clear();
+        ++generated_maps_made;
+        return;
+    }
+    LOGW << "Overgrowth Online: " << level << " isn't the host's here: asking for its files" << std::endl;
+    generated_ready_.clear();
+    generated_wanted_ = level;
+    Send<OnlineMessages::GeneratedMapFiles>(level);
+}
+
+void Online::WantGeneratedMapFiles(PeerID from, const std::string& level) {
+    for (const auto& asked : generated_asked_) {
+        if (asked.first == from && asked.second == level) {
+            return;
+        }
+    }
+    if (generated_asked_.size() < 64) {
+        generated_asked_.push_back(std::make_pair(from, level));
+    }
+}
+
+void Online::SendGeneratedMapFiles() {
+    if (generated_asked_.empty()) {
+        return;
+    }
+    std::vector<std::pair<PeerID, std::string>> asked;
+    asked.swap(generated_asked_);
+    std::string files;
+    for (const auto& a : asked) {
+        if (a.second != level_name || !IsGeneratedMapPath(a.second)) {
+            continue;  // (another level by now)
+        }
+        if (files.empty()) {
+            files = PackGeneratedMap(level_name);
+        }
+        HSteamNetConnection conn = 0;
+        {
+            lock_guard<mutex> guard(online_session->connected_peers_lock);
+            for (const Peer& peer : online_session->connected_peers) {
+                if (peer.peer_id == a.first) {
+                    conn = peer.conn_id;
+                }
+            }
+        }
+        if (conn == 0 || files.empty() || files.size() > kLevelFileMaxBytes) {
+            LOGW << "Overgrowth Online: the files of " << level_name << " aren't sent (" << files.size() << " bytes)" << std::endl;
+            continue;
+        }
+        SendPacked(conn, kGeneratedFiles + level_name, files, 3);
+        ++generated_maps_sent;
+    }
+}
+
+bool Online::WaitForGeneratedMap(const std::string& level, const std::string& campaign, bool preload) {
+    if (!IsGeneratedMapPath(level) || level == generated_ready_ || level != generated_wanted_) {
+        return false;
+    }
+    generated_load_ = true;
+    generated_preload_ = preload;
+    generated_campaign_ = campaign;
+    return true;
 }
 
 void Online::ReceiveLevelChunk(const std::string& name, int part, int parts, const std::string& bytes) {
@@ -2198,6 +2300,26 @@ void Online::ReceiveLevelChunk(const std::string& name, int part, int parts, con
     size_t size = ZSTD_decompress(&raw[0], raw.size(), packed.data(), packed.size());
     if (ZSTD_isError(size) || size != raw.size()) {
         LOGW << "Overgrowth Online: a level file that doesn't read: " << name << std::endl;
+        return;
+    }
+    if (name.compare(0, sizeof(kGeneratedFiles) - 1, kGeneratedFiles) == 0) {
+        const std::string level = name.substr(sizeof(kGeneratedFiles) - 1);
+        if (level != generated_wanted_) {
+            return;  // (not asked for, or no longer)
+        }
+        generated_wanted_.clear();
+        if (!UnpackGeneratedMap(level, raw)) {
+            LOGE << "Overgrowth Online: the files of " << level << " could not be unpacked" << std::endl;
+            QueueStopMultiplayer();
+            Engine::Instance()->QueueErrorMessage("Error", "The host's generated map could not be saved here.");
+            return;
+        }
+        generated_ready_ = level;
+        ++level_files_received;
+        if (generated_load_) {
+            generated_load_ = false;
+            LoadHostLevel(level, generated_campaign_, generated_preload_);
+        }
         return;
     }
     // Ours under its own name (a name only: nothing from the host chooses a folder)
@@ -3995,7 +4117,7 @@ bool Online::AllowScriptReset() {
 bool Online::CoopCampaign() {
     if (coop_campaign_for != level_name + "|" + campaign_id) {
         coop_campaign_for = level_name + "|" + campaign_id;
-        coop_campaign = false;
+        coop_campaign = level_name.find("Data/Levels/_gen/l_") == 0;  // (a generated landscape is walked together as a story is)
         for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
             if (!mod->IsActive()) {
                 continue;

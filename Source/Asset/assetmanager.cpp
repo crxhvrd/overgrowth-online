@@ -127,10 +127,18 @@ bool AssetManager::UnloadUnreferenced(int limit, unsigned int required_attempts)
 }
 
 uint32_t AssetManager::GetAsset(uint32_t asset_id) {
-    for (unsigned i = 0; i < asset_list_count; i++) {
-        if (asset_list[i].id == asset_id) {
-            return i;
+    // (Overgrowth Online: the ids only grow, and what is removed is closed up: the list is in order)
+    size_t low = 0, high = asset_list_count;
+    while (low < high) {
+        const size_t middle = (low + high) / 2;
+        if (asset_list[middle].id < asset_id) {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
+    }
+    if (low < asset_list_count && asset_list[low].id == asset_id) {
+        return (uint32_t)low;
     }
     return std::numeric_limits<uint32_t>::max();
 }
@@ -198,26 +206,21 @@ void AssetManager::ReallocAssetInstanceCounter(size_t new_size) {
 
 void AssetManager::IncrementAsset(uint32_t asset_id) {
     Jobs::CheckNotInJob("an asset reference");  // (Overgrowth Online: plain counters, no locks)
-    for (size_t i = 0; i < asset_list_count; i++) {
-        if (asset_list[i].id == asset_id) {
-            asset_list[i].deallocate_attempts = 0;
-            asset_list[i].count++;
-            return;
-        }
+    const uint32_t i = GetAsset(asset_id);
+    if (i != std::numeric_limits<uint32_t>::max()) {
+        asset_list[i].deallocate_attempts = 0;
+        asset_list[i].count++;
+        return;
     }
     LOGW << "Unable to find asset of id for increment: " << asset_id << std::endl;
 }
 
 void AssetManager::DecrementAsset(uint32_t asset_id) {
     Jobs::CheckNotInJob("an asset reference");
-    for (size_t i = 0; i < asset_list_count; i++) {
-        if (asset_list[i].id == asset_id) {
-            asset_list[i].count--;
-            if (asset_list[i].count <= 0) {
-                // LOGI << "Asset count is " << asset_list[i].count << " " <<  asset_list[i].asset_type_name << " " << asset_list[i].asset->path_ << std::endl;
-            }
-            return;
-        }
+    const uint32_t i = GetAsset(asset_id);
+    if (i != std::numeric_limits<uint32_t>::max()) {
+        asset_list[i].count--;
+        return;
     }
     LOGW << "Unable to find asset of id for decrement: " << asset_id << std::endl;
 }

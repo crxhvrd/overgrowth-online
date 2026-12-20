@@ -93,7 +93,7 @@ InputGeom::~InputGeom() {
     delete m_mesh;
 }
 
-bool InputGeom::loadMesh(rcContext* ctx, const string& filepath) {
+bool InputGeom::loadMesh(rcContext* ctx, const std::vector<float>& verts, const std::vector<unsigned>& faces) {
     if (m_mesh) {
         delete m_chunkyMesh;
         m_chunkyMesh = 0;
@@ -110,8 +110,9 @@ bool InputGeom::loadMesh(rcContext* ctx, const string& filepath) {
         ctx->log(RC_LOG_ERROR, "loadMesh: Out of memory 'm_mesh'.");
         return false;
     }
-    if (!m_mesh->load(filepath)) {
-        ctx->log(RC_LOG_ERROR, "buildTiledNavigation: Could not load '%s'", filepath.c_str());
+    m_mesh->set(verts, faces);  // (Overgrowth Online: straight from memory. It went over a text file and back, most of the time paths took)
+    if (!m_mesh->getTriCount()) {
+        ctx->log(RC_LOG_ERROR, "buildTiledNavigation: Nothing to walk on");
         return false;
     }
 

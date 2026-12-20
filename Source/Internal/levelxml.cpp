@@ -34,6 +34,7 @@
 #include <AI/navmeshparameters.h>
 
 #include <tinyxml.h>
+#include <algorithm>
 
 void ExtractLevelName(const std::string& path, std::string& str) {
     int slash_position = path.rfind('/') + 1;
@@ -234,14 +235,11 @@ void HandleLoadingScreen(LoadingScreen& siv, const TiXmlElement* el) {
     }
 }
 
-void ParseLevelXML(const std::string& path, LevelInfo& li) {
-    for (int i = 0, len = path.size(); i < len; ++i) {
-        if (path[i] == '\\') {
-            std::stringstream ss;
-            ss << "Path to ParseLevelXML should not contain \\ \"" << path.c_str() << "\"";
-            DisplayError("Error", ss.str().c_str());
-        }
-    }
+void ParseLevelXML(const std::string& any_path, LevelInfo& li) {
+    // (Overgrowth Online: the player's write folder comes from Windows with backslashes. A level in it, as a
+    // generated arena, stopped here with an error box behind the game)
+    std::string path = any_path;
+    std::replace(path.begin(), path.end(), '\\', '/');
 
     if (!CheckFileAccess(path.c_str())) {
         FatalError("Error", "Could not find level file: %s", path.c_str());

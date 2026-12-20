@@ -18,6 +18,7 @@
 #include "camp/character_picker.as"
 #include "camp/look_camera.as"
 #include "arena/side_colors.as"
+#include "arena/weapons.as"
 
 IMGUI@ imGUI;
 
@@ -883,6 +884,16 @@ void Launch() {
         Online_LobbyCancel();
         return;
     }
+    if(IsGenerated(card)) {
+        // (the guests' machines make the same one from its recipe: Online::SendLevelFile)
+        level_path = card["level"].asString() == kGenLand ? Online_GenerateLandscape() :
+            Online_GenerateArena(max(2, max(card["bots"].asInt(), int(lobby["roster"].size()))), card["teams"].asInt(), card["ladder"].asBool());
+        if(level_path == "") {
+            Notice("The map could not be made");
+            Online_LobbyCancel();
+            return;
+        }
+    }
     launched = true;
     Online_LobbyLaunched();
     string campaign = card["campaign"].asString();
@@ -994,6 +1005,25 @@ void BuildFiles() {
     }
 }
 
+// The generated arena: this path stands for "a new map for this match" (Launch has it made;
+// online_arena.as for the next match); there is no such file
+const string kGenArena = "Data/Levels/_gen/new.xml";
+const string kGenLand = "Data/Levels/_gen/land.xml";  // the same, a landscape: nothing in it yet but the walk
+
+bool IsGenerated(JSONValue card) {
+    return card["level"].asString().findFirst("Data/Levels/_gen/") == 0;
+}
+
+void GenCard(JSONValue current, bool land) {
+    JSONValue card = MapCard(current, land ? "story" : "arena");
+    card["campaign"] = JSONValue("");
+    card["level_id"] = JSONValue("");
+    card["level"] = JSONValue(land ? kGenLand : kGenArena);
+    card["title"] = JSONValue(land ? "Explore: Generated landscape" : "Arena: Generated");
+    card["thumb"] = JSONValue("Textures/ui/menus/main/custom_level_thumbnail.jpg");
+    CommitCard(card);
+}
+
 void BuildCard(int index, JSONValue current) {
     if(build_files.length() == 0) BuildFiles();
     if(index < 0 || index >= int(build_files.length())) return;
@@ -1045,7 +1075,6 @@ void CycleRule(JSONValue card, string key) {
     else if(card[key].isString()) {
         array<string> values = {"player","spectator","closed"};
         if(key == "match") values = {"points","rounds","minutes"};
-        if(key == "weapons") values = {"map","none","fixed","center"};
         if(key == "look") values = {"both","clothes","off"};
         card[key] = JSONValue(values[(values.find(card[key].asString())+1)%values.length()]);
     } else card[key] = JSONValue(!card[key].asBool());
@@ -1061,7 +1090,7 @@ string RuleValue(JSONValue card, string key) {
         if(match == "minutes") return text + " min";
         return "First to " + text;
     }
-    if(key == "weapons") return text == "map" ? "From the map" : text == "fixed" ? "Swords" : text == "center" ? "One in the middle" : "None";
+    if(key == "weapons") return WeaponRuleName(text);
     if(key == "continue" && card["mode"].asString() == "arena")
         return card[key].asBool() ? "Next match" : "Back to camp";
     if(card[key].isBool()) return card[key].asBool() ? "On" : "Off";
@@ -1167,6 +1196,25 @@ void RulesPanel(float W, JSONValue lobby) {
         RuleButton(card, "frozen", "Freeze time", at, 3);
     }
     Button("Close", "pick_close", at + vec2(1030, 880), 470);
+}
+
+// The arena's weapons: a rule, or one weapon of the game for everybody, a column to each kind
+void WeaponsPanel(float W, JSONValue card) {
+    vec2 at(W*0.5f - 1000, 170);
+    Panel(at, vec2(2000, 1130), kPanel);
+    Text("Weapons", board_head_font, at + vec2(60, 32));
+    Button("Back", "rules", at + vec2(1590, 20), 350);
+    string gear = card["weapons"].asString();
+    int picked = ArenaWeaponIndex(gear);
+    for(uint i = 0; i < kWeaponRules.length(); ++i)
+        Button(kWeaponRules[i][1], "weapon " + kWeaponRules[i][0], at + vec2(50 + i*382, 118), 365, true, picked < 0 && gear == kWeaponRules[i][0]);
+    array<int> rows(kWeaponKinds.length(), 0);
+    for(uint i = 0; i < kWeaponKinds.length(); ++i) Text(kWeaponKinds[i], board_text_font, at + vec2(70 + i*382, 240));
+    for(uint i = 0; i < kArenaWeapons.length(); ++i) {
+        int kind = atoi(kArenaWeapons[i][3]);
+        Button(kArenaWeapons[i][1], "weapon one:" + kArenaWeapons[i][0], at + vec2(50 + kind*382, 288 + rows[kind]*90), 365, true, int(i) == picked);
+        ++rows[kind];
+    }
 }
 
 void ChoiceList(float W, bool presets) {
@@ -1451,6 +1499,7 @@ void BuildBoard() {
         return;
     }
     if(picker == "rules" && state == "camp") { RulesPanel(W, lobby); return; }
+    if(picker == "weapons" && Online_LobbyIsHost() && state == "camp") { WeaponsPanel(W, lobby["card"]); return; }
     if((picker == "build" || picker == "presets") && state == "camp") { ChoiceList(W, picker == "presets"); return; }
     if(picker != "" && Online_LobbyIsHost() && state == "camp") {
         BuildPicker(W, H);
@@ -1520,7 +1569,7 @@ void BuildBoard() {
                  "   /   " + card["limit"].asInt() + " " + card["match"].asString();
     } else if(mode == "story") {
         array<string> names = {"Casual","Hardcore","Expert","Insane"};
-        detail = "Story   /   " + names[card["difficulty"].asInt()];
+        detail = IsGenerated(card) ? "A walk, no enemies yet" : "Story   /   " + names[card["difficulty"].asInt()];
     } else if(mode == "build") detail = card["chosen"].asBool() ? "Chosen builders" : "Everyone builds";
     Text(detail, board_text_font, thumb_at + vec2(0, 471));
     if(state == "camp") {
@@ -1597,6 +1646,8 @@ void BuildPicker(float W, float H) {
         Button(label, "pick_source " + sources[i].GetID(), at + vec2(40.0f, 120.0f + 95.0f * float(i)), 470.0f);
     }
     Button("Build a level", "build_files", at + vec2(40, size.y - 100), 470);
+    Button("Generated arena", "pick_generated", at + vec2(40, size.y - 195), 470);
+    Button("Generated landscape", "pick_landscape", at + vec2(40, size.y - 290), 470);
     if(picker != "sources") {
         Campaign camp = GetCampaign(picker);
         array<ModLevel>@ levels = camp.GetLevels();
@@ -1724,7 +1775,14 @@ void HandleMessage(IMMessage@ message) {
         picker_page = 0;
         ui_dirty = true;
     } else if(name == "rule") {
-        CycleRule(card, parts[1]);
+        if(parts[1] == "weapons") {
+            if(RuleEnabled(card, "weapons")) picker = "weapons";
+            ui_dirty = true;
+        } else CycleRule(card, parts[1]);
+    } else if(name == "weapon" && parts.length() > 1 && RuleEnabled(card, "weapons")) {
+        card["weapons"] = JSONValue(parts[1]);
+        CommitCard(card);
+        ui_dirty = true;
     } else if(name == "side") {
         JSONValue here = Lobby()["roster"];
         for(uint k = 0; k < here.size(); ++k)
@@ -1732,6 +1790,9 @@ void HandleMessage(IMMessage@ message) {
                 Online_LobbyRequest("team", "" + (here[k]["team"].asInt()%card["teams"].asInt()+1));
     } else if(name == "builder") {
         Online_LobbyRequest("builder", parts[1]);
+    } else if(name == "pick_generated" || name == "pick_landscape") {
+        GenCard(card, name == "pick_landscape");
+        picker = "";
     } else if(name == "build_files") {
         BuildFiles();
         picker = "build";

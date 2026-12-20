@@ -26,6 +26,7 @@ void TestBridgeExecMenu(const std::string& code) {
 }
 #include <Main/scenegraph.h>
 #include <Game/level.h>
+#include <Objects/envobject.h>
 #include <Objects/movementobject.h>
 #include <Objects/riggedobject.h>
 #include <Graphics/flares.h>
@@ -636,6 +637,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             engine->view_override_pos_ = vec3(p[0].asFloat(), p[1].asFloat(), p[2].asFloat());
             engine->view_override_target_ = vec3(t[0].asFloat(), t[1].asFloat(), t[2].asFloat());
             engine->view_override_fov_ = req.get("fov", 0.0).asFloat();
+            const Json::Value& shift = req["lod_shift"];
+            EnvObject::lod_shift = shift.isArray() && shift.size() == 3 ? vec3(shift[0].asFloat(), shift[1].asFloat(), shift[2].asFloat()) : vec3(0.0f);
             engine->view_override_gui_ = req.get("gui", false).asBool();
             engine->view_override_ = true;
             engine->user_paused = req.get("pause", true).asBool();
@@ -1174,6 +1177,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["refl_refreshes"] = online->refl_refreshes;
         out["level_name"] = online->level_name;
         out["level_files_sent"] = online->level_files_sent;
+        out["generated_maps_made"] = online->generated_maps_made;
+        out["generated_maps_sent"] = online->generated_maps_sent;
         out["level_files_received"] = online->level_files_received;
         out["everyone_builds"] = online->everyone_builds;
         out["build_session"] = online->BuildSession();

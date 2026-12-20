@@ -132,9 +132,8 @@ void TerrainObject::PreDrawCamera(float curr_game_time) {
     }
 
     static const mat4 identity;
-    for (auto& detail_object_surface : terrain_.detail_object_surfaces) {
-        detail_object_surface->PreDrawCamera(identity);
-    }
+    const auto& layers = terrain_.detail_object_surfaces;
+    DetailObjectSurface::PreDrawLayers({layers.begin(), layers.end()}, identity);
 }
 
 // Draw terrain

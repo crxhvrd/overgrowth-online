@@ -68,8 +68,10 @@ class FallbackAssetLoader : public AssetLoaderBase {
                 if (error_code == kLoadOk) {
                     asset->ReportLoad();
                 } else {
-                    error_message = asset->GetLoadErrorString();
-                    error_message_extended = asset->GetLoadErrorStringExtended();
+                    const char* message = asset->GetLoadErrorString();  // (stb's reason may be null: a crash here)
+                    error_message = message ? message : "";
+                    message = asset->GetLoadErrorStringExtended();
+                    error_message_extended = message ? message : "";
                 }
                 return error_code;
                 break;

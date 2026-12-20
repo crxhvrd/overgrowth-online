@@ -75,3 +75,4 @@ class Models {
 };
 
 void SimplifyModel(std::string name, Model& model, int edge_target);
+void SimplifyModelInPlace(Model& model, int edge_target);  // Overgrowth Online: the same, the result put back into the model

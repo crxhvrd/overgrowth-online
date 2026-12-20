@@ -34,6 +34,7 @@
 #include <Logging/logdata.h>
 #include <Game/detailobjectlayer.h>
 #include <Main/engine.h>
+#include <MapGen/generated_arena.h>
 
 #include <tinyxml.h>
 
@@ -50,7 +51,7 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
 
     char abs_path[kPathSize];
     ModID modsource;
-    if (FindFilePath(rel_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kAbsPath, true, NULL, &modsource) == -1) {
+    if (FindFilePath(rel_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kAbsPath | (IsGeneratedMapPath(rel_path) ? kWriteDir : 0), true, NULL, &modsource) == -1) {
         return kLoadErrorMissingFile;
     } else {
         modsource_ = modsource;
@@ -167,6 +168,14 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         if (label_cstr) {
             label = labelElem->GetText();
         }
+    }
+
+    draw_near = 0.0f;
+    draw_far = 0.0f;
+    TiXmlElement* range = hDoc.FirstChildElement("Object").FirstChildElement("DrawRange").Element();
+    if (range) {
+        range->QueryFloatAttribute("near", &draw_near);
+        range->QueryFloatAttribute("far", &draw_far);
     }
 
     color_tint = vec3(1.0f);

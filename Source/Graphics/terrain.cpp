@@ -34,7 +34,9 @@
 #include <Graphics/ColorWheel.h>
 #include <Graphics/pxdebugdraw.h>
 
+#include <MapGen/generated_arena.h>
 #include <Internal/common.h>
+#include <Internal/load_times.h>
 #include <Internal/checksum.h>
 #include <Internal/collisiondetection.h>
 #include <Internal/filesystem.h>
@@ -59,7 +61,9 @@
 #include <GUI/widgetframework.h>
 #include <Memory/allocation.h>
 
+#include <atomic>
 #include <cfloat>
+#include <thread>
 #include <set>
 #include <algorithm>
 #include <cmath>
@@ -143,9 +147,17 @@ void Terrain::GLInit(Sky *sky) {
 
             // Bake normal map
             FILE *test_file = my_fopen(normal_map_path.c_str(), "rb");
+            // (ours from before 0.50.29 had their rows upside down: each place was lit by the slope of the one mirrored across the map)
+            const std::string right_way_up = w_nmp + ".rows";
+            FILE *marker = my_fopen(right_way_up.c_str(), "rb");
+            if (marker) {
+                fclose(marker);
+            }
+            const bool upside_down = test_file && normal_map_path == w_nmp && !marker;
             if (test_file) {
                 fclose(test_file);
-            } else {
+            }
+            if (!test_file || upside_down) {
                 float res_scale = 512.0f / heightmap_.width();
                 int size = heightmap_.width();
                 std::vector<unsigned char> color(size * size * 4);
@@ -182,15 +194,21 @@ void Terrain::GLInit(Sky *sky) {
 
                         normal = normalize(normals[0] + normals[1] + normals[2] + normals[3]);
 
-                        color[j * size * 4 + i * 4 + 0] = (unsigned char)((normal[2] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 1] = (unsigned char)((normal[1] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 2] = (unsigned char)((normal[0] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 3] = 255;
+                        // (the first row of the file is the map's far side, as in the pictures shipped with the game's own levels)
+                        unsigned char *pixel = &color[(size - 1 - j) * size * 4 + i * 4];
+                        pixel[0] = (unsigned char)((normal[2] + 1.0f) * 0.5f * 255.0f);
+                        pixel[1] = (unsigned char)((normal[1] + 1.0f) * 0.5f * 255.0f);
+                        pixel[2] = (unsigned char)((normal[0] + 1.0f) * 0.5f * 255.0f);
+                        pixel[3] = 255;
                     }
                 }
                 ImageExport::SavePNG(normal_map_path.c_str(), &color[0], size, size);
+                FILE *mark = my_fopen((normal_map_path + ".rows").c_str(), "wb");
+                if (mark) {
+                    fclose(mark);
+                }
             }
-            normal_map_ref = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(heightmap_.path() + "_normal.png");
+            normal_map_ref = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(heightmap_.path() + "_normal.png", IsGeneratedMapPath(heightmap_.path()) ? PX_NOCONVERT : 0, 0x0);
 
             // Get lighting texture write path
             std::string baked_map_path = ShippedTerrainFile(heightmap_.path() + "_" + level_name + "_baked.png");
@@ -394,14 +412,56 @@ void RemoveDoubledTriangles(Model *model) {
     }
 }
 
+// Overgrowth Online: a generated landscape comes with its thinned ground, on which its things were set down (Source/MapGen/land_ground.cpp)
+static bool ReadGeneratedGround(const std::string &path, Model &model) {
+    char abs_path[kPathSize];
+    if (FindFilePath((path + ".ground").c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kWriteDir, false) == -1) {
+        return false;
+    }
+    FILE *file = my_fopen(abs_path, "rb");
+    if (!file) {
+        return false;
+    }
+    int head[4] = {};
+    std::vector<float> vertices;
+    std::vector<int> faces;
+    bool ok = fread(head, sizeof(head), 1, file) == 1 && head[0] == 0x444E5247 && head[1] == 1 && head[2] > 2 && head[2] < 4000000 && head[3] > 0 && head[3] < 4000000;
+    if (ok) {
+        vertices.resize(head[2] * 3);
+        faces.resize(head[3] * 3);
+        ok = fread(vertices.data(), sizeof(float), vertices.size(), file) == vertices.size() && fread(faces.data(), sizeof(int), faces.size(), file) == faces.size();
+    }
+    fclose(file);
+    for (size_t i = 0; ok && i < faces.size(); ++i) {
+        ok = faces[i] >= 0 && faces[i] < head[2];
+    }
+    if (!ok) {
+        LOGW << "Unusable ground: " << abs_path << std::endl;
+        return false;
+    }
+    model.Dispose();
+    model.vertices.assign(vertices.begin(), vertices.end());
+    for (size_t i = 1; i < vertices.size(); i += 3) {
+        model.vertices[i] += kHeightMapHeight;  // (taken off again below, as for every terrain)
+    }
+    model.faces.assign(faces.begin(), faces.end());
+    model.precollapse_num_vertices = head[2];
+    model.calcFaceNormals();
+    return true;
+}
+
 void Terrain::CalculateSimplifiedTerrain() {
     // Model terrain_high_detail_model;
     if (model_id == -1) {
         model_id = Models::Instance()->AddModel();
     }
     Model &terrain_simplified_model = Models::Instance()->GetModel(model_id);
-    CalculateHighResVertices(terrain_simplified_model);
-    CalculateHighResFaces(terrain_simplified_model);
+    const bool generated = IsGeneratedMapPath(heightmap_.path());
+    const bool ready = generated && ReadGeneratedGround(heightmap_.path(), terrain_simplified_model);
+    if (!ready) {
+        CalculateHighResVertices(terrain_simplified_model);
+        CalculateHighResFaces(terrain_simplified_model);
+    }
     /*{
         terrain_simplified_model.tex_coords.resize(terrain_simplified_model.vertices.size()/3*2);
         float size = (float)m_heightmap.width();
@@ -435,13 +495,19 @@ void Terrain::CalculateSimplifiedTerrain() {
 #else
     AddLoadingText("Simplifying terrain. This may take a while, please be patient!");
 #endif
-    SimplifyModel("Data/Temp/terrain", terrain_simplified_model, 70000);
-    char abs_path[kPathSize];
-    if (FindFilePath("Data/Temp/terrainlow.obj", abs_path, kPathSize, kWriteDir) == -1) {
-        FatalError("Error", "Could not find: Data/Temp/terrainlow.obj");
+    if (ready) {
+        LOGI << "Generated ground: " << terrain_simplified_model.faces.size() / 3 << " triangles" << std::endl;
+    } else if (generated) {
+        SimplifyModelInPlace(terrain_simplified_model, 70000);  // (Overgrowth Online: new every match, so not over the disk and back)
+    } else {
+        SimplifyModel("Data/Temp/terrain", terrain_simplified_model, 70000);
+        char abs_path[kPathSize];
+        if (FindFilePath("Data/Temp/terrainlow.obj", abs_path, kPathSize, kWriteDir) == -1) {
+            FatalError("Error", "Could not find: Data/Temp/terrainlow.obj");
+        }
+        LOGI << "Loading terrain hard coded model: " << abs_path << std::endl;
+        terrain_simplified_model.LoadObj(abs_path, 0, "", kAbsPath);
     }
-    LOGI << "Loading terrain hard coded model: " << abs_path << std::endl;
-    terrain_simplified_model.LoadObj(abs_path, 0, "", kAbsPath);
     RemoveDoubledTriangles(&terrain_simplified_model);
     TextureTerrainModel(terrain_simplified_model, (float)heightmap_.width());
 
@@ -461,6 +527,11 @@ void Terrain::CalculateSimplifiedTerrain() {
 
     terrain_simplified_model.CalcTexelDensity();
     terrain_simplified_model.CalcAverageTriangleEdge();
+
+    if (generated) {
+        terrain_simplified_model.vbo_enabled = true;
+        return;  // (no files beside it: it is never loaded again)
+    }
 
     char uv2_rel_path[kPathSize];
     FormatString(uv2_rel_path, kPathSize, "%s.obj_UV2", heightmap_.path().c_str());
@@ -603,6 +674,7 @@ void Terrain::Load(const char *name, const std::string &model_override) {
     heightmap_.LoadData(name, HeightmapImage::DOWNSAMPLED);
 
     LOGI << "Loading terrain \"" << name << "\"" << std::endl;
+    LoadTimes::Get().Note("ground: heights");
     AddLoadingText("Checking for terrain cache file...");
 
     if (!LoadCachedSimplifiedTerrain()) {
@@ -618,9 +690,9 @@ void Terrain::Load(const char *name, const std::string &model_override) {
         }
     }
 
-    LOGI << "*****************" << std::endl;
-
+    LoadTimes::Get().Note("ground: mesh");
     CalculatePatches();
+    LoadTimes::Get().Note("ground: patches");
 
     heightmap_.LoadData(heightmap_.path(), HeightmapImage::ORIGINAL_RES);
 
@@ -674,11 +746,11 @@ void Terrain::CalcDetailTextures() {
     bool found_weight_path = false;
     if (!weight_map_path.empty()) {
         found_weight_path =
-            (FindFilePath(weight_map_path.c_str(), abs_weight_map_path, kPathSize, kDataPaths | kModPaths, false) != -1);
+            (FindFilePath(weight_map_path.c_str(), abs_weight_map_path, kPathSize, kDataPaths | kModPaths | (IsGeneratedMapPath(weight_map_path) ? kWriteDir : 0), false) != -1);
     }
 
     if (found_weight_path) {
-        detail_texture_weights = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(weight_map_path);
+        detail_texture_weights = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(weight_map_path, IsGeneratedMapPath(weight_map_path) ? PX_NOCONVERT : 0, 0x0);
         // weight_bitmap = ImageSamplers::Instance()->ReturnRef(weight_map_path);
         weight_bitmap = Engine::Instance()->GetAssetManager()->LoadSync<ImageSampler>(weight_map_path);
         return;
@@ -988,17 +1060,36 @@ void Terrain::SetDetailObjectLayers(const std::vector<DetailObjectLayer> &_detai
     if (detail_object_layers == _detail_object_layers || minimal) {
         return;
     }
+    LoadTimes::Get().Note("ground: heights again");
     detail_object_layers = _detail_object_layers;
     detail_object_surfaces.clear();
     detail_object_surfaces.resize(detail_object_layers.size());
     int counter = 0;
     Model &terrain_simplified_model = Models::Instance()->GetModel(model_id);
     for (auto &detail_object_surface : detail_object_surfaces) {
-        static const mat4 identity;
         detail_object_surface = new DetailObjectSurface();
+    }
+    {  // (Overgrowth Online: each sorts the whole ground into its squares, so side by side. Not Jobs: this is the loading thread)
+        const std::vector<DetailObjectSurface *> layers(detail_object_surfaces.begin(), detail_object_surfaces.end());
+        std::atomic<size_t> next(0);
+        auto sort = [&]() {
+            const mat4 identity;
+            for (size_t i; (i = next++) < layers.size();) {
+                layers[i]->AttachTo(terrain_simplified_model, identity);
+                layers[i]->GetTrisInPatches(identity);
+            }
+        };
+        std::vector<std::thread> threads;
+        for (size_t i = 1; i < std::min<size_t>(layers.size(), std::max(1u, std::min(8u, std::thread::hardware_concurrency()))); ++i) {
+            threads.emplace_back(sort);
+        }
+        sort();
+        for (auto &thread : threads) {
+            thread.join();
+        }
+    }
+    for (auto &detail_object_surface : detail_object_surfaces) {
         DetailObjectSurface &dos = *detail_object_surface;
-        dos.AttachTo(terrain_simplified_model, identity);
-        dos.GetTrisInPatches(identity);
         dos.LoadDetailModel(detail_object_layers[counter].obj_path);
         dos.LoadWeightMap(detail_object_layers[counter].weight_path);
         dos.SetDensity(detail_object_layers[counter].density);
@@ -1014,6 +1105,7 @@ void Terrain::SetDetailObjectLayers(const std::vector<DetailObjectLayer> &_detai
         dos.SetCollisionType(detail_object_layers[counter].collision_type);
         ++counter;
     }
+    LoadTimes::Get().Note("ground: grass layers");
     if (normal_map_ref.valid()) {
         for (auto &detail_object_surface : detail_object_surfaces) {
             detail_object_surface->SetBaseTextures(color_texture_ref, normal_map_ref);
@@ -1033,7 +1125,7 @@ void Terrain::SetDetailTextures(const std::vector<DetailMapInfo> &_detail_maps_i
 void Terrain::SetColorTexture(const char *path) {
     color_path = path;
     color_bitmap = Engine::Instance()->GetAssetManager()->LoadSync<ImageSampler>(path);
-    color_texture_ref = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(path, PX_SRGB, 0x0);
+    color_texture_ref = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(path, PX_SRGB | (IsGeneratedMapPath(path) ? PX_NOCONVERT : 0), 0x0);  // (one match's: not worth compressing)
 }
 
 void Terrain::SetWeightTexture(const char *path) {

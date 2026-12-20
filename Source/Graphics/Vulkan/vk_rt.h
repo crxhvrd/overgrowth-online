@@ -44,7 +44,10 @@ struct Surface {
 
 // The scene to trace, gathered again for each scene drawn: a mesh in object space (the
 // model's vertices and faces) where `transform` (column-major 4x4) puts it
-void BeginScene();
+bool BeginScene(uint64_t generation = 0);
+bool StaticMeshCurrent(size_t index, const Model& model, const Surface& surface);
+void RemoveStaticMesh(size_t index);
+void FinishStaticMeshes();
 void AddMesh(const Model& model, const float transform[16], const Surface& surface);
 // ... many of one mesh, one material for them all (grass: `count` transforms of 16 floats)
 void AddMeshInstances(const Model& model, const float* transforms, size_t count, const Surface& surface);
@@ -145,6 +148,7 @@ struct LightingPass {
     size_t probe_grid_words = 0;
     uint64_t probe_grid_version = 0;
     float ambient_contrib = 1.0f;
+    bool sun_rounded = true;    // (diagnostics: rt_shadow_rounded) the sun's rays start from the rounded surface a flat triangle stands for
     bool light_cull = true;     // (diagnostics) the point lights' rays pass the faces turned from the light
     float gi_lights = 0.25f;    // how much of the point lights' light GI bounces (0..1: they're often fill lights already)
     float view_proj[16] = {}, prev_view_proj[16] = {};

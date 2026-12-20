@@ -51,22 +51,7 @@
 // Functions
 //-----------------------------------------------------------------------------
 
-void SimplifyModel(std::string name, Model& model, int edge_target) {
-    LOGI << "Simplification - starting..." << std::endl;
-
-    char path[kPathSize];
-    FormatString(path, kPathSize, "%s%slow.obj", GetWritePath(CoreGameModID).c_str(), name.c_str());
-    CreateParentDirs(path);
-
-#ifdef _WIN32
-    createfile(path);
-    string short_path = path;
-    ShortenWindowsPath(short_path);
-    string output_filename = short_path.c_str();
-#else
-    string output_filename = path;
-#endif
-
+static void FillSimplifier(const Model& model) {
     Simplify::vertices.clear();
     for (int i = 0; i < model.vertices.size(); i += 3) {
         Simplify::Vertex v;
@@ -89,6 +74,48 @@ void SimplifyModel(std::string name, Model& model, int edge_target) {
         t.material = -1;
         Simplify::triangles.push_back(t);
     }
+}
+
+// Overgrowth Online: for terrain made anew every match (SimplifyModel goes over a text file and back)
+void SimplifyModelInPlace(Model& model, int edge_target) {
+    FillSimplifier(model);
+    Simplify::simplify_mesh(edge_target);
+    model.Dispose();
+    model.vertices.reserve(Simplify::vertices.size() * 3);
+    for (const Simplify::Vertex& v : Simplify::vertices) {
+        model.vertices.push_back((float)v.p.x);
+        model.vertices.push_back((float)v.p.y);
+        model.vertices.push_back((float)v.p.z);
+    }
+    for (const Simplify::Triangle& t : Simplify::triangles) {
+        if (!t.deleted) {
+            for (int k = 0; k < 3; ++k) {
+                model.faces.push_back(t.v[k]);
+            }
+        }
+    }
+    model.precollapse_num_vertices = model.vertices.size() / 3;
+    model.calcFaceNormals();  // (as LoadObj leaves them: RemoveDoubledTriangles reads them when it finds a double, a crash on the rare map that had one)
+    LOGI << "Simplified in place: " << model.faces.size() / 3 << " triangles" << std::endl;
+}
+
+void SimplifyModel(std::string name, Model& model, int edge_target) {
+    LOGI << "Simplification - starting..." << std::endl;
+
+    char path[kPathSize];
+    FormatString(path, kPathSize, "%s%slow.obj", GetWritePath(CoreGameModID).c_str(), name.c_str());
+    CreateParentDirs(path);
+
+#ifdef _WIN32
+    createfile(path);
+    string short_path = path;
+    ShortenWindowsPath(short_path);
+    string output_filename = short_path.c_str();
+#else
+    string output_filename = path;
+#endif
+
+    FillSimplifier(model);
 
     LOGW << "Simplifying terrain mesh, face count in: " << model.faces.size() << std::endl;
     Simplify::simplify_mesh(edge_target);

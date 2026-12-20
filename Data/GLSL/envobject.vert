@@ -367,6 +367,17 @@ out vec3 world_vert;
     #endif
 #endif
 
+// Overgrowth Online: near and far versions of a tree, and small things far off, dissolve into each other
+// (EnvObject::DrawLimits): how much of it is there yet (x), how much has gone (y)
+#if defined(NATURAL) && !defined(SHADOW_CASCADE) && !defined(DETAIL_OBJECT) && !defined(TERRAIN) && !defined(CHARACTER) && !defined(ITEM) && !defined(SKY) && !defined(PARTICLE) && !defined(GPU_PARTICLE_FIELD) && !defined(WATER)
+    #define LOD_FADE
+#endif
+#ifdef LOD_FADE
+    uniform vec4 lod_range;  // near, far, the stretch as a share of them, what a small thing's size gives as far
+    uniform vec3 lod_eye;
+    flat out vec2 lod_fade;
+#endif
+
 const float water_height = 26.0;
 const float refract_amount = 0.6;
 
@@ -1066,6 +1077,17 @@ void main() {
         #endif
 
         vec3 transformed_vertex = transform_vec3(GetInstancedModelScale(instance_id), GetInstancedModelRotationQuat(instance_id), model_translation_attrib, vertex_attrib);
+
+        #ifdef LOD_FADE
+        {
+            float away = distance(model_translation_attrib, lod_eye);
+            vec3 size = abs(GetInstancedModelScale(instance_id).xyz);
+            float far = lod_range.w > 0.0 ? lod_range.w * max(size.x, max(size.y, size.z)) : lod_range.y;
+            float band = max(lod_range.z, 0.0001);
+            lod_fade.x = lod_range.x > 0.0 ? clamp((away / lod_range.x - 1.0 + band) / (2.0 * band), 0.0, 1.0) : 1.0;
+            lod_fade.y = far > 0.0 ? clamp((away / far - 1.0 + band) / (2.0 * band), 0.0, 1.0) : 0.0;
+        }
+        #endif
 
         #ifdef PLANT
             float plant_shake = max(0.0, GetInstancedColorTint(instance_id)[3]);

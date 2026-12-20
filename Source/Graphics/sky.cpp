@@ -44,6 +44,9 @@
 #include <Math/vec3math.h>
 #include <Wrappers/glm.h>
 #include <Main/engine.h>
+#include <Game/level.h>
+#include <Objects/envobject.h>
+#include <Internal/config.h>
 #include <Compat/compat.h>
 
 #include <cmath>
@@ -191,6 +194,41 @@ static glm::mat4 CubeFaceTransform(int i) {
     return mat;
 }
 
+bool Sky::Natural() {
+    SceneGraph* scenegraph = Engine::Instance()->GetSceneGraph();
+    if (scenegraph == NULL || scenegraph->level == NULL || !config["custom_level_shaders"].toNumber<bool>()) {
+        return false;
+    }
+    const ScriptParams& params = scenegraph->level->script_params();
+    return params.HasParam("Custom Shader") && params.GetStringVal("Custom Shader").find("#NATURAL") != std::string::npos;
+}
+
+void Sky::RenderNaturalFace(const float* proj_view) {
+    Shaders* shaders = Shaders::Instance();
+    Graphics* graphics = Graphics::Instance();
+    if (!sky_box_model.VBO_vertices.valid()) {
+        sky_box_model.createVBO();
+    }
+    const int shader_id = shaders->returnProgram("natural_sky");
+    shaders->setProgram(shader_id);
+    shaders->SetUniformMat4("mvp_mat", proj_view);
+    shaders->SetUniformVec3("sun_dir", Engine::Instance()->GetSceneGraph()->primary_light.pos);
+    unsigned sum = 0;
+    for (char c : level_name) {
+        sum = sum * 31 + (unsigned char)c;
+    }
+    shaders->SetUniformFloat("sky_seed", (sum % 997) * 0.1f);
+    static VertexLayout layout;
+    if (layout.Count() == 0) {
+        layout.Add("vert_coord", 0, 3);
+    }
+    VBOContainer* vbos[1] = {&sky_box_model.VBO_vertices};
+    graphics->BeginVertexLayout(layout, shader_id, vbos, sky_box_model.VBO_faces.id());
+    graphics->DrawElements(GL_TRIANGLES, sky_box_model.faces.size(), GL_UNSIGNED_INT, 0);
+    graphics->EndVertexLayout();
+    graphics->ResetVertexAttribArrays();
+}
+
 void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
     PROFILER_GPU_ZONE(g_profiler_ctx, "Sky::RenderCubeMap");
     Graphics* graphics = Graphics::Instance();
@@ -223,6 +261,7 @@ void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
         layout.Add("vert_coord", 0, 3);
         layout.Add("tex_coord", 1, 2);
     }
+    const bool natural = Natural();
     for (int i = 0; i < 6; i++) {
         // Rotate view to correct orientation for cube map face
         CHECK_GL_ERROR();
@@ -248,7 +287,13 @@ void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
         CHECK_GL_ERROR();
 
         // Clear framebuffer and draw skydome (if valid texture)
-        if (sky_texture_ref.valid()) {
+        if (natural) {
+            PROFILER_GPU_ZONE(g_profiler_ctx, "Draw natural sky");
+            const glm::mat4 proj_view = proj_mat * view_mat;
+            RenderNaturalFace((const float*)&proj_view);
+            shaders->setProgram(shader_id);  // (the land's, below)
+            shaders->SetUniformVec4("color", vec4(1.0f));
+        } else if (sky_texture_ref.valid()) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw skydome");
             CHECK_GL_ERROR();
             graphics->SetClearColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -297,7 +342,7 @@ void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
             }
             CHECK_GL_ERROR();
 
-            if ((flags & DRAW_HORIZON) != 0) {
+            if ((flags & DRAW_HORIZON) != 0 && !natural) {  // (it has its own horizon)
                 PROFILER_GPU_ZONE(g_profiler_ctx, "Draw horizon");
                 // Draw fog band
                 glm::mat4 model_mat(1.0f);
@@ -452,6 +497,9 @@ void Sky::LoadResources() {
     // Scale down skybox if using low-res textures
     int sky_box_res = kSkyBoxRes / Graphics::Instance()->config_.texture_reduction_factor();
     sky_box_res = max(kDiffuseBoxRes, sky_box_res);
+    if (Natural()) {
+        sky_box_res *= 4;  // (2048, near the screen's sharpness; ProcessCubeMap needs it to halve down to kDiffuseBoxRes)
+    }
 
     // Check if the dds cache files are missing
     // bool missing_a_cubemap = false;
@@ -528,6 +576,16 @@ void Sky::BakeFirstPass() {
         LoadResources();
         load_resources_queued = false;
     }
+    EnvObject::hide_small = Natural();
+    EnvObject::lod_band = Natural() && (!config.HasKey("lod_blend") || config["lod_blend"].toNumber<bool>()) ? 0.22f : 0.0f;
+    if (Natural()) {
+        // (the sun in the measure the sky is computed in, on a surface facing it)
+        auto& sun = Engine::Instance()->GetSceneGraph()->primary_light;
+        // (in its colour, its intensity left at 1: the game dims the sky's light as that rises, GetAmbientMultiplier)
+        sun.color = vec3(1.0f, 0.93f, 0.80f) * 2.3f;
+        sun.intensity = 1.0f;
+        LOGI << "Natural sky, sun at " << sun.pos << std::endl;
+    }
     if (!cached) {
         displaying_YCOCG_sky = false;
         RenderCubeMap(0, NULL);
@@ -574,6 +632,7 @@ Sky::Sky() : lighting_changed(false),
 void Sky::GetShaderNames(std::map<std::string, int>& shader_names) {
     shader_names[simple_tex_3d_flipped] = 0;
     shader_names[fog] = 0;
+    shader_names["natural_sky"] = 0;
     shader_names[shader] = SceneGraph::kFullDraw;
 }
 

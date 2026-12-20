@@ -83,14 +83,15 @@ void AIORefreshSettings() {
     aio_weapon_sense = AIOCfgBool("aio_weapon_sense", true);
     aio_air_judge = !aio_test_old && AIOCfgBool("aio_air_judgment", true);
     aio_condition = !aio_test_old && AIOCfgBool("aio_condition", true);
+    AIORefreshSkill();
     AIOMindRefreshSettings();
-    bool judge = aio_bind_active && !aio_test_old && AIOCfgBool("aio_judge_exchange", true);
+    bool judge = aio_bind_active && !aio_test_old && aio_skill >= kSkillExchange && AIOCfgBool("aio_judge_exchange", true);
     if(judge != aio_judge_exchange) {
         AIOClearExchange();
         aio_atk_weapon = -2;
         aio_judge_exchange = judge;
     }
-    aio_blade_judge = aio_on && !aio_test_old && aio_weapon_sense && AIOCfgBool("aio_weapon_judgment", true);
+    aio_blade_judge = aio_on && !aio_test_old && aio_skill >= kSkillBlades && aio_weapon_sense && AIOCfgBool("aio_weapon_judgment", true);
     bool learn = judge && !aio_test_old && AIOCfgBool("aio_learn_habits", false)  /* 27 of 70 won with it: off until people like it */;
     if(learn != aio_learn_habits) {
         AIOResetHabits();
@@ -98,7 +99,7 @@ void AIORefreshSettings() {
     }
     aio_sees_items = aio_blade_judge;
     aio_roles = aio_on && aio_team && !aio_test_old && AIOCfgBool("aio_team_roles", true);
-    aio_exit_judge = aio_on && !aio_test_old && AIOCfgBool("aio_exit_judgment", true);
+    aio_exit_judge = aio_on && !aio_test_old && aio_skill >= kSkillExits && AIOCfgBool("aio_exit_judgment", true);
     AIOApplyTraitScales();  // the personality on top of the menu's scales
 }
 
@@ -720,7 +721,7 @@ bool AIOLaunchCloseKick(MovementObject@ target, const string &in kind) {
 // HandleAIEvent(_activeblocked)
 void AIOOnActiveBlocked() {
     if(aio_on && aio_standing && AIOCanJumpKick() && aio_jk > 0.0f &&
-            RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.15f, 0.5f, game_difficulty)) {
+            RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.15f, 0.5f, AIODifficulty())) {
         aio_close_kick_pending_until = time + 0.8f;
     }
 }
@@ -752,7 +753,7 @@ bool AIOTryCloseKick(MovementObject@ target) {
 
     aio_close_kick_next = time + RangedRandomFloat(0.4f, 0.7f);  // re-check soon
     bool fast;
-    float chance = aio_jk * mix(0.06f, 0.25f, game_difficulty) * AIOKickOpportunity(target, fast) * 2.0f;
+    float chance = aio_jk * mix(0.06f, 0.25f, AIODifficulty()) * AIOKickOpportunity(target, fast) * 2.0f;
 
     if(aio_air_judge) {
         chance = AIOJudgedKickChance(AIOKickOpportunity(target, fast), chance);
@@ -762,13 +763,13 @@ bool AIOTryCloseKick(MovementObject@ target) {
         return false;
     }
 
-    aio_close_kick_next = time + RangedRandomFloat(mix(6.0f, 2.5f, game_difficulty), mix(10.0f, 5.0f, game_difficulty));
+    aio_close_kick_next = time + RangedRandomFloat(mix(6.0f, 2.5f, AIODifficulty()), mix(10.0f, 5.0f, AIODifficulty()));
     return true;
 }
 
 // An opening is taken; out of the blue, a kick is a rare surprise
 float AIOJudgedKickChance(float opportunity, float chance) {
-    return opportunity >= 0.6f ? min(1.0f, aio_jk * 2.0f * opportunity * mix(0.5f, 1.0f, game_difficulty)) : chance * 0.3f;
+    return opportunity >= 0.6f ? min(1.0f, aio_jk * 2.0f * opportunity * mix(0.5f, 1.0f, AIODifficulty())) : chance * 0.3f;
 }
 
 // The target popped up next to us: a standing kick is coming
@@ -778,7 +779,7 @@ bool AIOTryCloseAntiAir(MovementObject@ target, bool just_jumped) {
     }
 
     AIOObserveKick(chase_target_id);
-    float chance = mix(0.25f, 0.8f, game_difficulty) * (0.5f + aio_air) * (0.7f + 0.1f * aio_jk_lessons);
+    float chance = mix(0.25f, 0.8f, AIODifficulty()) * (0.5f + aio_air) * (0.7f + 0.1f * aio_jk_lessons);
 
     if(RangedRandomFloat(0.0f, 1.0f) > chance) {
         return false;  // misread; the stock block timing may still catch it
@@ -893,7 +894,7 @@ bool AIOTryEvade() {
         }
 
         bool low = attacker.GetFloatVar("duck_amount") > 0.8f;  // sweeps and low kicks
-        float chance = (0.5f + aio_air) * mix(0.15f, 0.6f, game_difficulty) * AIOTrait(aio_tr_rolls);
+        float chance = (0.5f + aio_air) * mix(0.15f, 0.6f, AIODifficulty()) * AIOTrait(aio_tr_rolls);
 
         if(low) {
             chance *= 1.6f;  // airborne characters can't be hit low
@@ -934,7 +935,7 @@ bool AIOTryEvade() {
         }
 
         aio_counter_target = nearby[i];
-        aio_evade_cooldown_until = time + RangedRandomFloat(mix(3.0f, 1.0f, game_difficulty), mix(5.0f, 2.0f, game_difficulty));
+        aio_evade_cooldown_until = time + RangedRandomFloat(mix(3.0f, 1.0f, AIODifficulty()), mix(5.0f, 2.0f, AIODifficulty()));
         return true;
     }
 
@@ -999,10 +1000,10 @@ bool AIOTryAirborneTarget(MovementObject@ target) {
 
     aio_air_decided = true;
     bool hopper = AIOTargetHopper();
-    float chance = aio_air * mix(0.25f, 0.75f, game_difficulty) * (1.0f + 0.25f * min(aio_jk_lessons, 4.0f));
+    float chance = aio_air * mix(0.25f, 0.75f, AIODifficulty()) * (1.0f + 0.25f * min(aio_jk_lessons, 4.0f));
 
     if(hopper) {
-        chance = max(chance, mix(0.5f, 0.95f, game_difficulty) * min(1.0f, aio_air * 2.0f));
+        chance = max(chance, mix(0.5f, 0.95f, AIODifficulty()) * min(1.0f, aio_air * 2.0f));
     }
 
     if(target.GetIntVar("state") == _attack_state) {
@@ -1036,7 +1037,7 @@ bool AIOTryAntiAir(MovementObject@ target, bool just_jumped) {
         return false;  // hopping away from us: the chase handles it
     }
 
-    float chance = aio_air * mix(0.15f, 0.6f, game_difficulty) * (1.0f + 0.25f * min(aio_jk_lessons, 4.0f));
+    float chance = aio_air * mix(0.15f, 0.6f, AIODifficulty()) * (1.0f + 0.25f * min(aio_jk_lessons, 4.0f));
 
     if(target.GetIntVar("state") == _attack_state) {
         chance *= 1.3f;  // a flying kick is coming
@@ -1160,7 +1161,7 @@ void AIOTryJumpKick(MovementObject@ target) {
     if(dist < 2.8f && !drop_kick) {
         // Too close to jump: now and then step back to make room for one
         if(!setting_up && time > aio_jk_next_setup && sub_goal != _surround_target && sub_goal != _escape_surround &&
-                RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.08f, 0.3f, game_difficulty) * (aio_air_judge ? 0.3f : 1.0f)) {
+                RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.08f, 0.3f, AIODifficulty()) * (aio_air_judge ? 0.3f : 1.0f)) {
             aio_jk_setup_until = time + RangedRandomFloat(1.2f, 2.2f);
             aio_jk_next_setup = aio_jk_setup_until + RangedRandomFloat(3.0f, 6.0f);
             if(aio_log) AIOLog("jumpkick_setup dist=" + dist);
@@ -1170,7 +1171,7 @@ void AIOTryJumpKick(MovementObject@ target) {
     }
 
     bool fast;
-    float chance = aio_jk * mix(0.25f, 0.8f, game_difficulty) * AIOKickOpportunity(target, fast) * 2.0f;
+    float chance = aio_jk * mix(0.25f, 0.8f, AIODifficulty()) * AIOKickOpportunity(target, fast) * 2.0f;
 
     if(aio_air_judge) {
         chance = AIOJudgedKickChance(AIOKickOpportunity(target, fast), chance);
@@ -1194,7 +1195,7 @@ void AIOTryJumpKick(MovementObject@ target) {
     }
 
     if(AIOLaunchJumpKickAt(target, drop_kick ? "drop_kick" : (fast ? "fast_kick" : "jumpkick"), fast)) {
-        aio_jk_cooldown_until = time + RangedRandomFloat(mix(9.0f, 4.0f, game_difficulty), mix(15.0f, 8.0f, game_difficulty));
+        aio_jk_cooldown_until = time + RangedRandomFloat(mix(9.0f, 4.0f, AIODifficulty()), mix(15.0f, 8.0f, AIODifficulty()));
     }
 }
 
@@ -1382,7 +1383,7 @@ bool AIOTryReadIncomingKick() {
 
         aio_kick_read_id = nearby[i];
         aio_kick_read_time = time;
-        float chance = mix(0.2f, 0.75f, game_difficulty) * (0.5f + aio_air) * (0.7f + 0.1f * aio_jk_lessons);
+        float chance = mix(0.2f, 0.75f, AIODifficulty()) * (0.5f + aio_air) * (0.7f + 0.1f * aio_jk_lessons);
 
         if(RangedRandomFloat(0.0f, 1.0f) > chance) {
             continue;  // missed the read; vanilla avoidance may still react
@@ -1450,7 +1451,7 @@ void AIOUpdateKickLane(MovementObject@ target) {
 
     float threat = AIOKickThreat(target);
 
-    if(threat < 0.6f || RangedRandomFloat(0.0f, 1.0f) > aio_air * mix(0.15f, 0.6f, game_difficulty) * threat) {
+    if(threat < 0.6f || RangedRandomFloat(0.0f, 1.0f) > aio_air * mix(0.15f, 0.6f, AIODifficulty()) * threat) {
         return;
     }
 
@@ -1539,7 +1540,7 @@ bool AIOUpdateBait(MovementObject@ target) {
 
     aio_bait_next = time + 1.0f;  // consider it about once a second
 
-    if(RangedRandomFloat(0.0f, 1.0f) > aio_jk * mix(0.03f, 0.18f, game_difficulty) * AIOTrait(aio_tr_bait)) {
+    if(RangedRandomFloat(0.0f, 1.0f) > aio_jk * mix(0.03f, 0.18f, AIODifficulty()) * AIOTrait(aio_tr_bait)) {
         return false;
     }
 
@@ -1623,7 +1624,7 @@ bool AIOTryEscapeJump(MovementObject@ target) {
 
     aio_escape_jump_next = time + 3.0f;
 
-    float escape_chance = mix(0.2f, 0.7f, game_difficulty) * (0.5f + aio_air) * ((aio_team && aio_team_state <= -1) ? 1.5f : 1.0f);
+    float escape_chance = mix(0.2f, 0.7f, AIODifficulty()) * (0.5f + aio_air) * ((aio_team && aio_team_state <= -1) ? 1.5f : 1.0f);
 
     if(RangedRandomFloat(0.0f, 1.0f) > escape_chance) {
         return false;
@@ -1888,7 +1889,7 @@ float aio_pursuit_reroll = 0.0f;   // a chase on foot reconsiders hopping then
 // Hop the chase? Likelier the faster and longer the target runs; every style
 // hops a clear retreat now and then; never at a blade-holder facing us
 float AIOPursuitHopChance(MovementObject@ target, float flee_speed, bool target_hopping) {
-    float p = mix(0.5f, 1.0f, game_difficulty) * max(0.6f, AIOTrait(aio_tr_hops));
+    float p = mix(0.5f, 1.0f, AIODifficulty()) * max(0.6f, AIOTrait(aio_tr_hops));
 
     if(flee_speed > 4.0f || target_hopping) {
         p *= 1.4f;
@@ -1966,7 +1967,7 @@ void AIOUpdatePursuit(MovementObject@ target) {
             AIOClearLine(this_mo.position, target.position) && !AIOTeammateJumpKicking(chase_target_id)) {
         aio_chase_kick_next = time + RangedRandomFloat(2.0f, 3.5f);
 
-        if(RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.5f, 1.0f, game_difficulty) &&
+        if(RangedRandomFloat(0.0f, 1.0f) < aio_jk * mix(0.5f, 1.0f, AIODifficulty()) &&
                 AIOLaunchJumpKickAt(target, "chase_kick", false)) {
             return;
         }
@@ -2210,8 +2211,8 @@ int AIONearestEnemy(float range) {
 // HandleAIEvent(_ragdolled): get up much faster than stock (0.1-2 s)
 void AIOOnRagdolled() {
     if(aio_on && aio_fast_getup) {
-        roll_after_ragdoll_delay = RangedRandomFloat(mix(0.3f, 0.05f, game_difficulty), mix(1.2f, 0.35f, game_difficulty));
-        aio_air_recover_delay = mix(0.45f, 0.2f, game_difficulty) + RangedRandomFloat(0.0f, 0.15f);
+        roll_after_ragdoll_delay = RangedRandomFloat(mix(0.3f, 0.05f, AIODifficulty()), mix(1.2f, 0.35f, AIODifficulty()));
+        aio_air_recover_delay = mix(0.45f, 0.2f, AIODifficulty()) + RangedRandomFloat(0.0f, 0.15f);
         aio_recover_side = rand() % 2 == 0 ? 1.0f : -1.0f;
         aio_rollup_logged = false;
     }
@@ -2333,7 +2334,7 @@ bool AIOTryDodgeThrow() {
 
         aio_throw_dodge_id = nearby[i];
         aio_throw_dodge_time = time;
-        float chance = mix(0.25f, 0.85f, game_difficulty) * (0.5f + aio_air);
+        float chance = mix(0.25f, 0.85f, AIODifficulty()) * (0.5f + aio_air);
 
         if(species == _cat) {
             chance *= 0.3f;  // cats catch thrown blades
@@ -2379,7 +2380,7 @@ bool AIOTryRollIn(MovementObject@ target) {
     float dist = xz_distance(this_mo.position, target.position);
 
     if(dist < 3.0f || dist > 5.5f || target.GetIntVar("state") == _attack_state || !target.GetBoolVar("on_ground") ||
-            RangedRandomFloat(0.0f, 1.0f) > mix(0.08f, 0.3f, game_difficulty)) {
+            RangedRandomFloat(0.0f, 1.0f) > mix(0.08f, 0.3f, AIODifficulty())) {
         return false;
     }
 
@@ -2777,12 +2778,12 @@ bool AIOTryDuck() {
         aio_duck_attacker = nearby[i];
         aio_duck_considered_until = time + t_imp + 0.3f;
 
-        if(RangedRandomFloat(0.0f, 1.0f) > mix(0.2f, 0.7f, game_difficulty)) {
+        if(RangedRandomFloat(0.0f, 1.0f) > mix(0.2f, 0.7f, AIODifficulty())) {
             continue;
         }
 
         aio_duck_until = time + t_imp + 0.25f;
-        aio_duck_next = time + RangedRandomFloat(mix(3.0f, 1.0f, game_difficulty), mix(5.0f, 2.0f, game_difficulty));
+        aio_duck_next = time + RangedRandomFloat(mix(3.0f, 1.0f, AIODifficulty()), mix(5.0f, 2.0f, AIODifficulty()));
         ai_attacking = false;
         if(aio_log) AIOLog("duck_high t=" + t_imp);
         return true;
@@ -2888,7 +2889,7 @@ void AIOUpdateWalls(MovementObject@ target) {
     vec3 wall_dir;
 
     if(!pressed || !AIOFindWallBehind(target, wall_dir) ||
-            RangedRandomFloat(0.0f, 1.0f) > mix(0.25f, 0.8f, game_difficulty) * (0.5f + aio_air)) {
+            RangedRandomFloat(0.0f, 1.0f) > mix(0.25f, 0.8f, AIODifficulty()) * (0.5f + aio_air)) {
         return;
     }
 
@@ -4029,7 +4030,7 @@ void AIOUpdateThrow(MovementObject@ target) {
         // Too close to throw: a knife thrower with a spare now and then backs off for a throw
         if(!setting_up && spare && label == "knife" && time > aio_throw_next_setup &&
                 sub_goal != _surround_target && sub_goal != _escape_surround &&
-                RangedRandomFloat(0.0f, 1.0f) < aio_throw * mix(0.05f, 0.2f, game_difficulty)) {
+                RangedRandomFloat(0.0f, 1.0f) < aio_throw * mix(0.05f, 0.2f, AIODifficulty())) {
             aio_throw_setup_until = time + RangedRandomFloat(1.2f, 2.0f);
             aio_throw_next_setup = aio_throw_setup_until + RangedRandomFloat(5.0f, 9.0f);
             if(aio_log) AIOLog("throw_setup dist=" + dist);
@@ -4048,7 +4049,7 @@ void AIOUpdateThrow(MovementObject@ target) {
     bool airborne = !target.GetBoolVar("on_ground");
     bool unreachable = !AIOReachable(target.position);
 
-    float chance = aio_throw * mix(0.3f, 1.0f, game_difficulty) * 0.35f;
+    float chance = aio_throw * mix(0.3f, 1.0f, AIODifficulty()) * 0.35f;
 
     if(spare) {
         chance *= 2.0f;
@@ -4147,7 +4148,7 @@ void AIOOnAttackStart() {
         return;  // knife slashes are animation layers and can't be feinted
     }
 
-    float chance = aio_feint * mix(0.1f, 0.45f, game_difficulty) * AIOAdaptFeint();
+    float chance = aio_feint * mix(0.1f, 0.45f, AIODifficulty()) * AIOAdaptFeint();
 
     if(ReadCharacterID(AIOAttackVictim()).controlled) {
         chance *= 1.5f;  // players read wind-ups; bots time blocks off the animation
@@ -4348,7 +4349,7 @@ void AIOUpdateFlanking(MovementObject@ target) {
     if(dist < 3.4f && (behind || busy) && dont_attack_before <= time && time > aio_next_flank_strike) {
         aio_next_flank_strike = time + 0.5f;
 
-        if(RangedRandomFloat(0.0f, 1.0f) < mix(0.3f, 0.9f, game_difficulty)) {
+        if(RangedRandomFloat(0.0f, 1.0f) < mix(0.3f, 0.9f, AIODifficulty())) {
             SetSubGoal(_rush_and_attack);
             sub_goal_pick_time = time + RangedRandomFloat(0.8f, 1.4f);
             ai_attacking = true;
@@ -4463,7 +4464,7 @@ void AIOCheckSurrounded() {
         }
     }
 
-    float escape_chance = (aio_team && aio_team_state <= -1) ? mix(0.6f, 1.0f, game_difficulty) : mix(0.3f, 0.8f, game_difficulty);
+    float escape_chance = (aio_team && aio_team_state <= -1) ? mix(0.6f, 1.0f, AIODifficulty()) : mix(0.3f, 0.8f, AIODifficulty());
 
     if(!flanked || RangedRandomFloat(0.0f, 1.0f) > escape_chance) {
         return;

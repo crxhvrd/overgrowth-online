@@ -29,6 +29,7 @@
 #define MESHLOADER_OBJ
 
 #include <string>
+#include <vector>
 
 using std::string;
 
@@ -38,6 +39,8 @@ class rcMeshLoaderObj {
     ~rcMeshLoaderObj();
 
     bool load(const string& fileName);
+    // Overgrowth Online: the same from memory
+    void set(const std::vector<float>& verts, const std::vector<unsigned>& faces);
 
     const float* getVerts() const { return m_verts; }
     const float* getNormals() const { return m_normals; }
@@ -47,6 +50,7 @@ class rcMeshLoaderObj {
     const string& getFileName() const { return m_filename; }
 
    private:
+    void calcNormals();
     // Explicitly disabled copy constructor and copy assignment operator.
     rcMeshLoaderObj(const rcMeshLoaderObj&);
     rcMeshLoaderObj& operator=(const rcMeshLoaderObj&);

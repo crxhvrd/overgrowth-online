@@ -109,9 +109,12 @@ bool Normalize(Json::Value& card) {
     };
     choice("match", "points", "rounds", "minutes");
     choice("look", "both", "clothes", "off");  // (how teams are told apart: dyed clothes and an edge light)
-    {  // (center: one sword in the middle of the arena)
+    {  // (Data/Scripts/arena/weapons.as: a rule, or "one:<id>", the same weapon for everybody)
         auto& w = card["weapons"];
-        if (!w.isString() || (w != "none" && w != "fixed" && w != "center")) w = "map";
+        auto v = w.isString() ? w.asString() : std::string();
+        bool one = v.compare(0, 4, "one:") == 0 && v.size() < 40 &&
+                   v.find_first_not_of("abcdefghijklmnopqrstuvwxyz_0123456789", 4) == std::string::npos;
+        if (v != "none" && v != "fixed" && v != "center" && v != "random" && v != "same" && !one) w = "map";
     }
     choice("late", "player", "spectator", "closed");
     // The host's character in the expedition: their own look, or the game's (the story's hero)

@@ -41,6 +41,7 @@
 #include <list>
 
 class DetailObjectSurface;
+struct EnvInstanceData;
 class ObjectEditor;
 class ObjectsEditor;
 class DecalObject;
@@ -142,12 +143,41 @@ class EnvObject : public Object {
     void GetShaderNames(std::map<std::string, int> &shaders) override;
     void Update(float timestep) override;
     void UpdateBoundingSphere();
+    bool InDrawRange(const vec3& eye) const {
+        float near_m, far_m;
+        DrawLimits(&near_m, &far_m);
+        const float d = distance_squared(sphere_center_, eye + lod_shift);
+        return d >= near_m * near_m && (far_m <= 0.0f || d < far_m * far_m);
+    }
+    // The distances it is drawn between, the stretch over which it dissolves included (envobject.frag, LOD_FADE: the
+    // version that comes takes the pixels the one that goes leaves). Far 0: no limit
+    void DrawLimits(float* near_m, float* far_m) const {
+        *near_m = ofr->draw_near * (1.0f - lod_band);
+        *far_m = ofr->draw_far;
+        if (*far_m <= 0.0f && ofr->draw_near <= 0.0f && hide_small) {
+            *far_m = sphere_radius_ * kHideSmall;  // (a generated landscape has tens of thousands of small things: none is drawn once it is some 5 pixels)
+        }
+        *far_m *= 1.0f + lod_band;
+    }
+    static constexpr float kHideSmall = 230.0f;
+    // Generated levels: models centred for certain. The engine keeps one copy of a model, centred or not as whoever loaded it first wanted (a grass
+    // layer: not), and the caches shipped with the game are either. Levels made by hand were made round that; a generator counts on the centre.
+    static bool own_centred_models;
+    static vec3 lod_shift;  // tests only (the bridge's "view"): the distances counted from beside the eye, so what is seen to change is the switching alone
+    static float lod_band;  // the dissolving stretch, a share of the distance to each side (0: they switch at once); set as hide_small is
+
+    // What the rays meet: of a landscape's small things only those near enough to shade or light what is seen
+    bool InRayRange(const vec3& eye) const {
+        return InDrawRange(eye) && (!hide_small || distance_squared(sphere_center_, eye) < sphere_radius_ * sphere_radius_ * (70.0f * 70.0f));
+    }
+
+    static bool hide_small;  // set with each level's sky (Sky::BakeFirstPass)
 
     std::string GetLabel();
 
     // Drawing
     void Draw() override;
-    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type);
+    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type, EnvInstanceData *shared = nullptr);
     static void AfterDrawInstances();
     bool HasDetailObjectSurfaces() const { return !detail_object_surfaces.empty(); }
     // Overgrowth Online (RT): its grass and other detail objects, for the ray-traced scene

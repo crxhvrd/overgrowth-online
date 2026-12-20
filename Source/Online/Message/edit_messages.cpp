@@ -220,6 +220,73 @@ void LevelFileChunk::Destroy(void* object) {
     static_cast<LevelFileChunk*>(object)->~LevelFileChunk();
 }
 
+static std::string GetText(binn* l, const char* key) {
+    char* text = nullptr;
+    return binn_object_get_str(l, key, &text) && text != nullptr ? std::string(text) : std::string();
+}
+
+GeneratedMap::GeneratedMap(const std::string& level, const std::string& recipe)
+    : OnlineMessageBase(OnlineMessageCategory::TRANSIENT), level(level), recipe(recipe) {
+}
+
+binn* GeneratedMap::Serialize(void* object) {
+    GeneratedMap* m = static_cast<GeneratedMap*>(object);
+    binn* l = binn_object();
+    binn_object_set_str(l, "n", (char*)m->level.c_str());
+    binn_object_set_str(l, "r", (char*)m->recipe.c_str());
+    return l;
+}
+
+void GeneratedMap::Deserialize(void* object, binn* l) {
+    GeneratedMap* m = static_cast<GeneratedMap*>(object);
+    m->level = GetText(l, "n");
+    m->recipe = GetText(l, "r");
+}
+
+void GeneratedMap::Execute(const OnlineMessageRef& ref, void* object, PeerID peer) {
+    GeneratedMap* m = static_cast<GeneratedMap*>(object);
+    if (!Online::Instance()->IsHosting()) {
+        Online::Instance()->ReceiveGeneratedMap(m->level, m->recipe);
+    }
+}
+
+void* GeneratedMap::Construct(void* mem) {
+    return new (mem) GeneratedMap(std::string(), std::string());
+}
+
+void GeneratedMap::Destroy(void* object) {
+    static_cast<GeneratedMap*>(object)->~GeneratedMap();
+}
+
+GeneratedMapFiles::GeneratedMapFiles(const std::string& level)
+    : OnlineMessageBase(OnlineMessageCategory::TRANSIENT), level(level) {
+}
+
+binn* GeneratedMapFiles::Serialize(void* object) {
+    binn* l = binn_object();
+    binn_object_set_str(l, "n", (char*)static_cast<GeneratedMapFiles*>(object)->level.c_str());
+    return l;
+}
+
+void GeneratedMapFiles::Deserialize(void* object, binn* l) {
+    static_cast<GeneratedMapFiles*>(object)->level = GetText(l, "n");
+}
+
+// (the host's: noted here, acted on in Online::LateUpdate; the peers are locked here)
+void GeneratedMapFiles::Execute(const OnlineMessageRef& ref, void* object, PeerID peer) {
+    if (Online::Instance()->IsHosting()) {
+        Online::Instance()->WantGeneratedMapFiles(peer, static_cast<GeneratedMapFiles*>(object)->level);
+    }
+}
+
+void* GeneratedMapFiles::Construct(void* mem) {
+    return new (mem) GeneratedMapFiles(std::string());
+}
+
+void GeneratedMapFiles::Destroy(void* object) {
+    static_cast<GeneratedMapFiles*>(object)->~GeneratedMapFiles();
+}
+
 BuildRequest::BuildRequest(int32_t what)
     : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT), what(what) {
 }

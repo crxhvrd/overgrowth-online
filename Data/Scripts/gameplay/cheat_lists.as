@@ -27,7 +27,7 @@ const int kCheatAll = 15;
 const array<string> kCheatWho = {"Only you, the host", "Everyone", "Players you choose"};
 
 const array<string> kCheatWeaponNames = {"Knife", "Throwing knife", "Sword", "Rapier", "Spear", "Staff", "Big sword",
-    "Hammer", "Machete", "Glaive", "Bastard sword", "Main gauche"};
+    "Hammer", "Glaive", "Bastard sword", "Main gauche"};
 
 const array<string> kCheatSpecies = {"Random", "Rabbit", "Cat", "Dog", "Rat", "Wolf"};
 const array<string> kCheatSides = {"Enemy", "Ally"};

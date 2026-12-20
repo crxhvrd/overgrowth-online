@@ -27,6 +27,7 @@
 #include <Graphics/graphics.h>
 #include <Graphics/raytrace.h>
 #include <Graphics/temporal.h>
+#include <Graphics/visibility_area.h>
 #include <Graphics/models.h>
 #include <Graphics/sky.h>
 #include <Graphics/shaders.h>
@@ -89,6 +90,8 @@ extern Timer game_timer;
 #include <algorithm>
 #include <cstring>
 #include <unordered_set>
+#include <unordered_map>
+#include <atomic>
 
 extern const bool kUseShadowCache;
 static const bool _draw_collision_shapes = false;
@@ -171,6 +174,32 @@ struct DetailObjectSurfaceDrawCall {
 
 #define NUM_GRID_COMPONENTS 2
 
+struct SceneVisibility {
+    struct Slot {
+        uint32_t index, order;
+        int area;
+        size_t offset;
+    };
+    std::unordered_map<EnvObject*, Slot> slots;
+    std::unordered_set<EnvObject*> dirty;
+    std::map<std::pair<int, int>, int> grid;
+    std::vector<Visibility::Area> areas;
+    std::vector<EnvObject*> fallback, ordered, meshes;
+    std::vector<uint8_t> draw_mask;
+    RayVisibility rays;
+    std::vector<EnvInstanceData> instances;
+    bool hide_small = false, indexed = false, pending = false, share = false;
+    float band = 0, time = 0;
+    vec3 eye, shift;
+    vec4 planes[6];
+    Camera* camera = nullptr;
+
+    void Insert(EnvObject* obj, Slot& slot);
+    void Refresh(EnvObject* obj);
+    void Cull(const Visibility::View& view, bool check, bool colour);
+    void Check(const Visibility::View& view, bool colour) const;
+};
+
 SceneGraph::SceneGraph()
     : particle_system(NULL),
       terrain_object_(NULL),
@@ -178,6 +207,7 @@ SceneGraph::SceneGraph()
       bullet_world_(NULL),
       abstract_bullet_world_(NULL),
       plant_bullet_world_(NULL),
+      visibility_(new SceneVisibility),
       queued_level_reset_(false),
       nav_mesh_(NULL),
       haze_mult(0.0008f),
@@ -298,6 +328,34 @@ bool SceneGraph::addObject(Object* new_object) {
     return true;
 }
 
+static bool NeedsCamera(Object* obj) {
+    switch (obj->GetType()) {
+        case _env_object: return static_cast<EnvObject*>(obj)->HasDetailObjectSurfaces();
+        case _terrain_type:
+        case _movement_object:
+        case _rigged_object: return true;
+        default: return obj->IsGroupDerived();
+    }
+}
+
+void SceneGraph::PreDrawCamera(float time) {
+    PROFILER_ZONE(g_profiler_ctx, "Camera callbacks");
+    visibility_->pending = false;
+    if (camera_list_dirty_) {
+        camera_objects_.clear();
+        for (Object* obj : objects_) {
+            if (NeedsCamera(obj)) camera_objects_.push_back(obj);
+        }
+        camera_list_dirty_ = false;
+    }
+    // (Overgrowth Online: character scripts may append objects during this loop.)
+    const auto& list = config["cull_areas"].toNumber<bool>() ? camera_objects_ : objects_;
+    for (size_t i = 0; i < list.size(); ++i) {
+        Object* obj = list[i];
+        if (!obj->parent) obj->PreDrawCamera(time);
+    }
+}
+
 void SceneGraph::LinkObject(Object* new_object) {
     for (auto& i : destruction_sanity) {
         if (i == new_object) {
@@ -312,6 +370,8 @@ void SceneGraph::LinkObject(Object* new_object) {
     }
 
     objects_.push_back(new_object);
+    if (NeedsCamera(new_object)) camera_objects_.push_back(new_object);
+    if (new_object->GetType() != _env_object) non_env_objects_.push_back(new_object);
     if (new_object->collidable) {
         collide_objects_.push_back(new_object);
     }
@@ -323,6 +383,7 @@ void SceneGraph::LinkObject(Object* new_object) {
             visible_static_meshes_shadow_cache_bounds_.push_back(env_object_light_bounds);
             visible_static_mesh_indices_.push_back(visible_static_mesh_indices_.size());
             visible_objects_need_sort = true;
+            visibility_->indexed = visibility_->pending = false;
         }
     }
     switch (new_object->GetType()) {
@@ -440,11 +501,8 @@ void SceneGraph::LineCheckAll(const vec3& start, const vec3& end, std::vector<Co
     }
 }
 
-static std::vector<EnvObject*>* g_static_mesh_draw_sort_entries = NULL;
-
-static bool StaticMeshDrawSortIndices(uint16_t a_index, uint16_t b_index) {
-    const EnvObject* a = (*g_static_mesh_draw_sort_entries)[a_index];
-    const EnvObject* b = (*g_static_mesh_draw_sort_entries)[b_index];
+static bool StaticMeshDrawSort(const EnvObject* a, const EnvObject* b) {
+    if (!a->ofr.valid() || !b->ofr.valid()) return !a->ofr.valid() && b->ofr.valid();
     if (a->transparent != b->transparent) {
         return a->transparent < b->transparent;
     } else if (a->ofr->shader_name != b->ofr->shader_name) {
@@ -454,6 +512,207 @@ static bool StaticMeshDrawSortIndices(uint16_t a_index, uint16_t b_index) {
     } else {
         return a->winding_flip < b->winding_flip;
     }
+}
+
+void SceneVisibility::Insert(EnvObject* obj, Slot& slot) {
+    if (obj->parent || obj->attached_ || !obj->ofr.valid() || obj->ofr->dynamic || obj->placeholder_ ||
+        obj->csg_modified_ || !obj->enabled_ || obj->transparent || obj->model_id_ < 0 ||
+        !(obj->sphere_radius_ >= 0 && obj->sphere_radius_ < 1e9f) ||
+        !(fabsf(obj->sphere_center_[0]) < 1e9f && fabsf(obj->sphere_center_[1]) < 1e9f && fabsf(obj->sphere_center_[2]) < 1e9f)) {
+        slot.area = -1;
+        slot.offset = fallback.size();
+        fallback.push_back(obj);
+        return;
+    }
+    const vec3& c = obj->sphere_center_;
+    auto cell = std::make_pair((int)floorf(c[0] / 32), (int)floorf(c[2] / 32));
+    auto pair = grid.emplace(cell, (int)areas.size());
+    if (pair.second) areas.emplace_back();
+    slot.area = pair.first->second;
+    auto& entries = areas[slot.area].entries;
+    slot.offset = entries.size();
+    float near_m, far_m;
+    obj->DrawLimits(&near_m, &far_m);
+    const float far2 = far_m > 0 ? far_m * far_m : FLT_MAX;
+    const float r = obj->sphere_radius_;
+    const float ray2 = hide_small ? r * r * (70.0f * 70.0f) : FLT_MAX;
+    entries.push_back({c, r, near_m * near_m, far2, ray2, obj, slot.index, slot.order});
+}
+
+void SceneVisibility::Refresh(EnvObject* obj) {
+    auto it = slots.find(obj);
+    if (it == slots.end()) return;
+    Slot& slot = it->second;
+    if (slot.area < 0) {
+        fallback[slot.offset] = fallback.back();
+        slots.at(fallback.back()).offset = slot.offset;
+        fallback.pop_back();
+    } else {
+        auto& a = areas[slot.area];
+        a.entries[slot.offset] = a.entries.back();
+        slots.at(a.entries.back().object).offset = slot.offset;
+        a.entries.pop_back();
+        a.Refit();
+    }
+    if (!rays.visible.empty() && rays.visible[slot.index] == 1) {
+        rays.changes.push_back(slot.index);
+        rays.visible[slot.index] = 0;
+    }
+    Insert(obj, slot);
+    if (slot.area >= 0) areas[slot.area].Refit();
+}
+
+void SceneGraph::EnvChanged(EnvObject* obj, bool batch_changed) {
+    if (batch_changed) {
+        visible_objects_need_sort = camera_list_dirty_ = true;
+        visibility_->indexed = false;
+    }
+    if (visibility_->indexed) visibility_->dirty.insert(obj);
+    visibility_->pending = false;
+}
+
+void SceneGraph::PrepareVisibility() {
+    PROFILER_ZONE(g_profiler_ctx, "Prepare mesh visibility");
+    SceneVisibility& s = *visibility_;
+    if (visible_objects_need_sort) {
+        PROFILER_ZONE(g_profiler_ctx, "Sort visible objects");
+        std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), [&](uint32_t a, uint32_t b) {
+            return StaticMeshDrawSort(visible_static_meshes_[a], visible_static_meshes_[b]);
+        });
+        visible_objects_need_sort = false;
+        s.indexed = false;
+    }
+    if (!config["cull_areas"].toNumber<bool>() || (visible_static_meshes_.size() < 512 && !config["cull_check"].toNumber<bool>())) {
+        s.indexed = s.pending = false;
+        return;
+    }
+    if (!s.indexed || s.hide_small != EnvObject::hide_small || s.band != EnvObject::lod_band) {
+        PROFILER_ZONE(g_profiler_ctx, "Index mesh areas");
+        static std::atomic<uint64_t> generation(0);
+        s = SceneVisibility();
+        s.hide_small = EnvObject::hide_small;
+        s.band = EnvObject::lod_band;
+        s.rays.generation = ++generation;
+        s.slots.reserve(visible_static_meshes_.size());
+        for (uint32_t i : visible_static_mesh_indices_) {
+            EnvObject* obj = visible_static_meshes_[i];
+            auto& slot = s.slots[obj];
+            slot.index = i;
+            slot.order = (uint32_t)s.ordered.size();
+            s.ordered.push_back(obj);
+            s.Insert(obj, slot);
+        }
+        for (auto& a : s.areas) a.Refit();
+        for (EnvObject* obj : visible_static_meshes_) {
+            if (obj->HasDetailObjectSurfaces()) s.rays.details.push_back(obj);
+        }
+        s.indexed = true;
+    } else if (!s.dirty.empty()) {
+        PROFILER_ZONE(g_profiler_ctx, "Refit changed areas");
+        for (EnvObject* obj : s.dirty) s.Refresh(obj);
+        s.dirty.clear();
+    }
+}
+
+static bool ReferenceVisible(EnvObject* obj, const Visibility::View& v, bool colour) {
+    if (obj->transparent || !obj->enabled_ || !obj->ofr.valid()) return false;
+    if (v.rays) return obj->InRayRange(v.eye);
+    if (!obj->InDrawRange(v.eye)) return false;
+    if (colour) return ActiveCameras::Get()->checkSphereInFrustum(obj->sphere_center_, obj->sphere_radius_) != 0;
+    for (int p = 0; p < v.count; ++p) {
+        if (dot(obj->sphere_center_, v.planes[p].xyz()) + v.planes[p][3] + obj->sphere_radius_ <= 0) return false;
+    }
+    return true;
+}
+
+void SceneVisibility::Cull(const Visibility::View& view, bool check, bool colour) {
+    auto& mask = view.rays ? rays.visible : draw_mask;
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Cull mesh areas");
+        mask.assign(ordered.size(), 0);
+        // (Overgrowth Online: each slot has just one writer. Jobs read copied bounds only, never scene objects.)
+        Jobs::ParallelFor((int)areas.size(), 8, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) areas[i].Cull(view, mask.data());
+        });
+    }
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Cull loose meshes");
+        for (EnvObject* obj : fallback) {
+            if (!ReferenceVisible(obj, view, colour)) continue;
+            const Slot& slot = slots.at(obj);
+            mask[view.rays ? slot.index : slot.order] = 2;
+        }
+    }
+    if (check) Check(view, colour);
+}
+
+void SceneVisibility::Check(const Visibility::View& view, bool colour) const {
+    PROFILER_ZONE(g_profiler_ctx, "Check mesh culling");
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        EnvObject* obj = ordered[i];
+        const bool got = view.rays ? rays.visible[slots.at(obj).index] != 0 : draw_mask[i] != 0;
+        if (got != ReferenceVisible(obj, view, colour)) {
+            LOGE << "cull_check " << (view.rays ? "ray" : colour ? "colour" : "depth/shadow")
+                 << (got ? " extra " : " missing ") << obj->obj_file << " id " << obj->GetID() << std::endl;
+            break;
+        }
+    }
+}
+
+RayVisibility* SceneGraph::CullRays(const vec3& eye) {
+    PROFILER_ZONE(g_profiler_ctx, "Ray visibility");
+    PrepareVisibility();
+    auto& s = *visibility_;
+    if (!s.indexed) return nullptr;
+    s.Cull({eye, nullptr, 0, true, EnvObject::lod_shift}, config["cull_check"].toNumber<bool>(), false);
+    return &s.rays;
+}
+
+std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* planes, int count, bool colour, bool prepass) {
+    PROFILER_ZONE(g_profiler_ctx, "Mesh visibility");
+    PrepareVisibility();
+    auto& s = *visibility_;
+    const Visibility::View view{eye, planes, count, false, EnvObject::lod_shift};
+    auto& out = s.meshes;
+    const bool skip = colour && nav_mesh_renderer_.IsCollisionMeshVisible();
+    const bool check = config["cull_check"].toNumber<bool>();
+    const bool reuse = colour && !skip && s.pending && s.camera == ActiveCameras::Get() && s.time == game_timer.wall_time &&
+                       s.eye == eye && s.shift == view.shift && count == 6 && !memcmp(s.planes, planes, sizeof(s.planes));
+    s.pending = false;
+    s.share = reuse;
+    if (reuse) {
+        PROFILER_ZONE(g_profiler_ctx, "Reuse eye batches");
+        if (check) s.Check(view, true);
+        return out;
+    }
+    out.clear();
+    if (skip) return out;
+    if (!s.indexed) {
+        PROFILER_ZONE(g_profiler_ctx, "Linear mesh cull");
+        for (uint32_t i : visible_static_mesh_indices_) {
+            auto* obj = visible_static_meshes_[i];
+            if (ReferenceVisible(obj, view, colour)) out.push_back(obj);
+        }
+        return out;
+    }
+    s.Cull(view, check, colour);
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Collect mesh batches");
+        for (size_t i = 0; i < s.ordered.size(); ++i) {
+            if (s.draw_mask[i]) out.push_back(s.ordered[i]);
+        }
+    }
+    if (prepass && count == 6 && !g_draw_collision) {
+        s.pending = s.share = true;
+        s.camera = ActiveCameras::Get();
+        s.time = game_timer.wall_time;
+        s.eye = eye;
+        s.shift = view.shift;
+        memcpy(s.planes, planes, sizeof(s.planes));
+        s.instances.resize(out.size());
+        for (auto& data : s.instances) data.ready = false;
+    }
+    return out;
 }
 
 static void DrawQuad(int shader_id, const VBOContainer& vert_vbo, const VBOContainer& index_vbo) {
@@ -653,28 +912,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
 
     // List static meshes
     PROFILER_ENTER(g_profiler_ctx, "Draw env object batches");
-    if (visible_objects_need_sort) {
-        PROFILER_ENTER(g_profiler_ctx, "Sort visible objects");
-        g_static_mesh_draw_sort_entries = &visible_static_meshes_;
-        std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), StaticMeshDrawSortIndices);
-        visible_objects_need_sort = false;
-        PROFILER_LEAVE(g_profiler_ctx);
-    }
-    static std::vector<EnvObject*> static_meshes_to_draw;
-    static_meshes_to_draw.clear();
-    static_meshes_to_draw.reserve(visible_static_meshes_.size());
-    PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
-    if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
-        for (unsigned short index : visible_static_mesh_indices_) {
-            EnvObject* eo = visible_static_meshes_[index];
-            if (!eo->transparent && eo->enabled_) {
-                if (camera->checkSphereInFrustum(eo->sphere_center_, eo->sphere_radius_)) {
-                    static_meshes_to_draw.push_back(eo);
-                }
-            }
-        }
-    }
-    PROFILER_LEAVE(g_profiler_ctx);
+    auto& static_meshes_to_draw = CullMeshes(camera->GetPos(), (const vec4*)camera->frustumPlanes, 6, true, false);
     PROFILER_ENTER(g_profiler_ctx, "Issue draw calls");
     mat4 proj_view_mat = camera->GetProjMatrix() * camera->GetViewMatrix();
     mat4 prev_proj_view_mat = camera->GetProjMatrix() * camera->prev_view_mat;
@@ -706,7 +944,8 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
         if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
                          static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-            static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw);
+            static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw,
+                visibility_->share ? &visibility_->instances[batch_start] : nullptr);
             if (static_meshes_to_draw[i - 1]->HasDetailObjectSurfaces()) {
                 detail_objects_surfaces_to_draw.push_back({static_meshes_to_draw[i - 1], &static_meshes_to_draw[batch_start], i - batch_start});
             }
@@ -770,7 +1009,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     {
         // First non transparent, then transparent objects.
         PROFILER_ZONE(g_profiler_ctx, "Draw objects");
-        for (auto& visible_object : visible_objects_) {
+        for (auto& visible_object : config["cull_areas"].toNumber<bool>() ? non_env_objects_ : visible_objects_) {
             Object& obj = *visible_object;
             const EntityType& obj_type = obj.GetType();
             switch (obj_type) {
@@ -814,8 +1053,8 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         bool draw_transparent = false;
         if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
             // Iterating backwards because transparent objects are last in the list
-            for (std::vector<uint16_t>::reverse_iterator it = visible_static_mesh_indices_.rbegin(); it != visible_static_mesh_indices_.rend(); ++it) {
-                uint16_t index = *it;
+            for (std::vector<uint32_t>::reverse_iterator it = visible_static_mesh_indices_.rbegin(); it != visible_static_mesh_indices_.rend(); ++it) {
+                uint32_t index = *it;
                 EnvObject* eo = visible_static_meshes_[index];
                 if (eo->enabled_) {
                     // Whatever the last enabled object in the list is will determine if there are any transparent objects
@@ -1235,6 +1474,12 @@ void SceneGraph::UnlinkObject(Object* o) {
     }
 
     RemoveObjFromList(o, &visible_objects_);
+    RemoveObjFromList(o, &camera_objects_);
+    if (o->GetType() == _env_object) {
+        visibility_->indexed = visibility_->pending = false;
+    } else {
+        RemoveObjFromList(o, &non_env_objects_);
+    }
     RemoveDerivedObjFromListAndIndex(_env_object, o, &visible_static_meshes_, &visible_static_meshes_shadow_cache_bounds_, &visible_static_mesh_indices_);
     RemoveDerivedObjFromList(_terrain_type, o, &terrain_objects_, &terrain_objects_shadow_cache_bounds_);
     RemoveObjFromList(o, &collide_objects_);
@@ -1361,13 +1606,28 @@ bool SceneGraph::LoadNavMesh() {
 
 void SceneGraph::AddSceneToNavmesh() {
     nav_mesh_->SetNavMeshParameters(level->nav_mesh_parameters_);
+    // Overgrowth Online: where the level says the paths are wanted, only what stands in or near it
+    vec3 region_min, region_max;
+    const std::vector<Object*> regions = GetObjectsOfType(_navmesh_region_object);
+    if (!regions.empty()) {
+        region_min = ((NavmeshRegionObject*)regions[0])->GetMinBounds();
+        region_max = ((NavmeshRegionObject*)regions[0])->GetMaxBounds();
+    }
+    auto outside = [&](const EnvObject* eo) {
+        for (int i = 0; i < 3 && !regions.empty(); ++i) {
+            if (eo->sphere_center_[i] + eo->sphere_radius_ < region_min[i] - 2.0f || eo->sphere_center_[i] - eo->sphere_radius_ > region_max[i] + 2.0f) {
+                return true;
+            }
+        }
+        return false;
+    };
     object_list::iterator iter = collide_objects_.begin();
     for (; iter != collide_objects_.end(); ++iter) {
         Object* obj = (*iter);
         if (obj->GetType() == _env_object && !((EnvObject*)obj)->ofr->no_collision && !((EnvObject*)obj)->no_navmesh) {
             // Check that this object doesn't have a movementobject parent (meaning it is dynamic)
             EnvObject* env_obj = (EnvObject*)obj;
-            if (env_obj->attached_ == NULL) {
+            if (env_obj->attached_ == NULL && !outside(env_obj)) {
                 int model_id = env_obj->GetCollisionModelID();
                 if (model_id != -1) {
                     const Model* model = &Models::Instance()->GetModel(model_id);
@@ -1833,7 +2093,7 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
 
     {
         static object_list visible_objects_copy;
-        visible_objects_copy = visible_objects_;
+        visible_objects_copy = config["cull_areas"].toNumber<bool>() ? non_env_objects_ : visible_objects_;
         PROFILER_ZONE(g_profiler_ctx, "Draw dynamic objects");
         if (scene_draw_type == kStaticAndDynamic) {
             for (auto& it : visible_objects_copy) {
@@ -1853,45 +2113,17 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
     }
 
     if (!kUseShadowCache) {
-        if (visible_objects_need_sort) {
-            PROFILER_ENTER(g_profiler_ctx, "Sort visible objects");
-            g_static_mesh_draw_sort_entries = &visible_static_meshes_;
-            std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), StaticMeshDrawSortIndices);
-            visible_objects_need_sort = false;
-            PROFILER_LEAVE(g_profiler_ctx);
-        }
         vec3 cam_pos = ActiveCameras::Get()->GetPos();
-        // List static meshes
         PROFILER_ENTER(g_profiler_ctx, "Draw env object batches (depth only)");
-        static std::vector<EnvObject*> static_meshes_to_draw;
-        static_meshes_to_draw.clear();
-        static_meshes_to_draw.reserve(visible_static_meshes_.size());
-        PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
-        for (unsigned short index : visible_static_mesh_indices_) {
-            EnvObject* eo = visible_static_meshes_[index];
-            if (!eo->transparent && eo->enabled_) {
-                bool culled = false;
-                for (int plane = 0; plane < num_cull_planes; ++plane) {
-                    if (dot(eo->sphere_center_, cull_planes[plane].xyz()) +
-                            cull_planes[plane][3] + eo->sphere_radius_ <=
-                        0.0f) {
-                        culled = true;
-                        break;
-                    }
-                }
-                if (!culled) {
-                    static_meshes_to_draw.push_back(eo);
-                }
-            }
-        }
-        PROFILER_LEAVE(g_profiler_ctx);
+        auto& static_meshes_to_draw = CullMeshes(cam_pos, cull_planes, num_cull_planes, false, depth_type == kDepthPrePass);
         PROFILER_ENTER(g_profiler_ctx, "Issue draw calls");
         int batch_start = 0;
         last_ofr_is_valid = false;
         for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
             if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
                              static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type);
+                static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type,
+                    visibility_->share ? &visibility_->instances[batch_start] : nullptr);
                 batch_start = i;
             }
         }
@@ -1971,6 +2203,9 @@ void SceneGraph::UnlinkUpdateObject(Object* obj, int entry) {
 }
 
 void SceneGraph::Dispose() {
+    *visibility_ = SceneVisibility();
+    camera_objects_.clear();
+    non_env_objects_.clear();
     for (auto& object : objects_) {
         object->Dispose();
     }

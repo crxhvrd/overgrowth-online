@@ -115,6 +115,8 @@ class AssetManager {
 
     AssetInstanceCounter* asset_list;
     size_t asset_list_count;
+    static const uint32_t kPlaceHints = 8192;
+    uint32_t place_hints[kPlaceHints] = {};
     size_t asset_list_size;
 
     void ReallocAssetInstanceCounter(size_t new_size);
@@ -134,8 +136,18 @@ class AssetManager {
 
     template <typename TAsset>
     uint32_t AllocateAsset(const std::string& rel_path, uint32_t load_flags) {
+        // (Overgrowth Online: where this name was last found, first: a landscape asks 400 000 times, and the walk over the list is long)
+        uint32_t& hint = place_hints[(std::hash<std::string>()(rel_path) ^ load_flags * 31u ^ (uint32_t)TAsset::GetType() * 131u) % kPlaceHints];
+        const auto is_it = [&](uint32_t id) {
+            return id < asset_list_count && asset_list[id].type == TAsset::GetType() && asset_list[id].load_flags == load_flags && strcmp(asset_list[id].rel_name, rel_path.c_str()) == 0;
+        };
+        const uint32_t place = hint;
+        if (is_it(place)) {
+            return place;
+        }
         for (uint32_t id = 0; id < asset_list_count; id++) {
-            if (asset_list[id].type == TAsset::GetType() && asset_list[id].load_flags == load_flags && strcmp(asset_list[id].rel_name, rel_path.c_str()) == 0) {
+            if (is_it(id)) {
+                hint = id;
                 return id;
             }
         }

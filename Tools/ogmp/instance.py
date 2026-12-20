@@ -65,7 +65,8 @@ def our_processes():
         if "|" not in line:
             continue
         pid, cmd = line.split("|", 1)
-        if TEST_DIR.lower() in cmd.replace("\\", "/").lower():
+        line = cmd.replace("\\", "/").lower()
+        if TEST_DIR.lower() in line or "/temp/ogmp/test/run/" in line:  # (OGMP_LIKE_PLAYER's)
             found.append((int(pid), cmd))
 
     return found
@@ -101,8 +102,12 @@ class Instance:
         self.index = index
         self.level = level
         self.port = BASE_PORT + index
-        self.dir = f"{RUN_DIR}/{name}"
-        self.writedir = self.dir + "/writedir/"
+        # OGMP_LIKE_PLAYER=1: a write dir as Windows gives it to players (Cyrillic, backslashes)
+        self.like_player = os.environ.get("OGMP_LIKE_PLAYER") == "1"
+        # (on C: as theirs; "/test/run/" in it marks a test instance)
+        root = os.environ["LOCALAPPDATA"].replace("\\", "/") + "/Temp/ogmp/test/run" if self.like_player else RUN_DIR
+        self.dir = f"{root}/{name}"
+        self.writedir = self.dir + ("/Документы/writedir/" if self.like_player else "/writedir/")
         self.keys = dict(DEFAULT_KEYS)
         self.keys.update({"screenwidth": str(width), "screenheight": str(height)})
         self.keys.update(keys or {})
@@ -155,7 +160,8 @@ class Instance:
         self.prepare()
         exe, work = exe_and_dir()
         # (quoted: a repo path with a space split into two arguments)
-        args = (f"--write-dir \"{self.writedir}\" --working-dir \"{work}/\" --clear-log --no-dialogues "
+        write = self.writedir.rstrip("/").replace("/", "\\") if self.like_player else self.writedir
+        args = (f"--write-dir \"{write}\" --working-dir \"{work}/\" --clear-log --no-dialogues "
                 f"--test-bridge {self.port} {self.extra_args} {os.environ.get('OGMP_EXTRA', '')}")
         if self.level:
             args += f" -l {self.level}"

@@ -28,12 +28,34 @@
 #include <Asset/Asset/filehash.h>
 #include <Main/engine.h>
 
+#include <Compat/fileio.h>
+
 #include <tinyxml.h>
+
+#include <algorithm>
 
 uint32_t LevelXMLParser::Load(const std::string& path) {
     Clear();
     TiXmlDocument doc(path.c_str());
-    doc.LoadFile();
+    // Overgrowth Online: a generated landscape's 12 MB of objects say nothing asked for here, nor is their hash wanted (a name is never used again)
+    std::string slashes = path;
+    std::replace(slashes.begin(), slashes.end(), '\\', '/');
+    const bool generated = slashes.find("Data/Levels/_gen/") != std::string::npos;
+    if (generated) {
+        std::string head;
+        if (FILE* file = my_fopen(path.c_str(), "rb")) {
+            char part[16384];
+            size_t n;
+            while (head.find("<ActorObjects>") == std::string::npos && (n = fread(part, 1, sizeof(part), file)) > 0) {
+                head.append(part, n);
+            }
+            fclose(file);
+        }
+        head.resize(std::min(head.size(), head.find("<ActorObjects>")));
+        doc.Parse(head.c_str());
+    } else {
+        doc.LoadFile();
+    }
 
     if (!doc.Error()) {
         TiXmlElement* eType = doc.FirstChildElement("Type");
@@ -59,7 +81,7 @@ uint32_t LevelXMLParser::Load(const std::string& path) {
                     hash = c_level_hash;
                 }
             }
-        } else {
+        } else if (!generated) {
             FileHashAssetRef level_hash = Engine::Instance()->GetAssetManager()->LoadSync<FileHashAsset>(path);
             if (level_hash.valid()) {
                 hash = level_hash->hash.ToString();

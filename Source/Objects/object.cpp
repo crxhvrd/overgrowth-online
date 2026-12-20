@@ -396,7 +396,7 @@ void Object::NotifyDeleted(Object *o) {
 }
 
 void Object::Moved(Object::MoveType type) {
-    if (GetType() == _decal_object) {
+    if (GetType() == _decal_object && KeepsGrassOff(obj_file)) {
         ++g_grass_occluders_version;  // (Overgrowth Online: a rug decal keeps grass off; re-placed around it)
     }
     if (parent) {

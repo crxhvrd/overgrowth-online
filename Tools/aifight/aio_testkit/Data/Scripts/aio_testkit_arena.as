@@ -1,3 +1,4 @@
+#include "arena/weapons.as"
 // AIO testkit arena: spawns two NPC teams, makes them fight in rounds and
 // logs the results as "[AIO-TEST]" lines. Development only, never shipped.
 //
@@ -133,6 +134,7 @@ string WeaponPath(string weapon) {
     if(weapon == "big_sword") return "Data/Items/DogWeapons/DogBroadSword.xml";
     if(weapon == "spear") return "Data/Items/DogWeapons/DogSpear.xml";
     if(weapon == "staff") return "Data/Items/staffbasic.xml";
+    for(uint i = 0; i < kArenaWeapons.length(); ++i) if(kArenaWeapons[i][0] == weapon) return kArenaWeapons[i][2];
     return "";
 }
 
@@ -289,6 +291,10 @@ void PaintTeams() {
             if(stop < 0) stop = key.findFirst(":");
             if(stop >= 0) key = key.substr(0, stop);
             ReadCharacterID(seen[i].id).Execute("aio_test_off = \"" + key + "\"; aio_settings_next = 0.0f;");
+        }
+        int skill = seen[i].spec.findFirst("@skill=");  // "@skill=035": three digits, 0 to 100
+        if(skill >= 0 && MovementObjectExists(seen[i].id)) {
+            ReadCharacterID(seen[i].id).Execute("aio_test_skill = " + 0.01f * atoi(seen[i].spec.substr(skill + 7, 3)) + "f; aio_settings_next = 0.0f;");
         }
         if(seen[i].old && MovementObjectExists(seen[i].id)) ReadCharacterID(seen[i].id).Execute("aio_test_old = true; aio_settings_next = 0.0f;");
     }

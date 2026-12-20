@@ -775,6 +775,7 @@ void AddInsaneScreen(){
         AddUnitSlider("Air combat", settings_content, Option("aio_air_combat", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
         AddUnitSlider("Weapon throwing", settings_content, Option("aio_throwing", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
         AddUnitSlider("Feints", settings_content, Option("aio_feints", 1.0f), 0.0f, 2.0f, 0.0f, 200.0f, "%");
+        AddUnitSlider("Skill differences", settings_content, Option("aio_skill_spread", 1.0f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
         AddCheckBox("Standing kicks", dual_columns.left, Option("aio_standing_kicks", true), 0.0f);
         AddCheckBox("Knockback kicks", dual_columns.right, Option("aio_momentum", true), 0.0f);
         AddCheckBox("Fake retreats", dual_columns.left, Option("aio_bait", true), 0.0f);

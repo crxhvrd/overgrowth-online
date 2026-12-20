@@ -148,7 +148,7 @@ bool AIOTryOpeningStrike(MovementObject@ t, float dist) {
 
     aio_open_next = time + 0.35f;
 
-    if(RangedRandomFloat(0.0f, 1.0f) > mix(0.4f, 0.9f, game_difficulty) + (aio_bind_active ? AIOAggressionBonus() : aio_tr_aggr) * 0.5f) {
+    if(RangedRandomFloat(0.0f, 1.0f) > mix(0.4f, 0.9f, AIODifficulty()) + (aio_bind_active ? AIOAggressionBonus() : aio_tr_aggr) * 0.5f) {
         return false;
     }
 
@@ -249,7 +249,7 @@ bool AIOTryChaserKick(MovementObject@ t, const string &in kind) {
     }
 
     aio_chaser_kick_next = time + 0.5f;  // decide about twice a second while it closes in
-    float chance = aio_jk * mix(0.35f, 0.85f, game_difficulty) * (aio_bind_active ? 1.0f : AIOTrait(aio_tr_jk));
+    float chance = aio_jk * mix(0.35f, 0.85f, AIODifficulty()) * (aio_bind_active ? 1.0f : AIOTrait(aio_tr_jk));
 
     if(RangedRandomFloat(0.0f, 1.0f) > chance || !AIOClearLine(this_mo.position, t.position) ||
             AIOTeammateJumpKicking(t.GetID())) {
@@ -414,7 +414,7 @@ AIOAtk@ AIOAtkFor(const string &in cls, bool close, string path = "") {
 // by what lands and what it does
 void AIOSmartAttack(string &inout attack_str) {
     if(!aio_on || !aio_combat || AIOAttackVictim() == -1 || !MovementObjectExists(AIOAttackVictim()) ||
-            RangedRandomFloat(0.0f, 1.0f) > mix(0.55f, 0.9f, game_difficulty)) {
+            RangedRandomFloat(0.0f, 1.0f) > mix(0.55f, 0.9f, AIODifficulty())) {
         return;  // some of the stock randomness stays
     }
 
@@ -435,7 +435,7 @@ void AIOSmartAttack(string &inout attack_str) {
 
     for(uint i = 0; i < classes.length(); ++i) {
         AIOAtk@ a = AIOAtkFor(classes[i], close);
-        float s = RangedRandomFloat(0.0f, mix(0.9f, 0.35f, game_difficulty));  // keep them guessing
+        float s = RangedRandomFloat(0.0f, mix(0.9f, 0.35f, AIODifficulty()));  // keep them guessing
 
         if(a.height == _high && ducking) {
             s -= 10.0f;  // sails over a crouch
@@ -509,14 +509,14 @@ void AIOAttackVeto(string &inout attack_str) {
 
 // PickAttackSubGoal(): kick it while it gets up? A fallen fighter can't block
 float AIOGroundPunishChance() {
-    float stock = mix(0.0f, p_ground_aggression, game_difficulty);
+    float stock = mix(0.0f, p_ground_aggression, AIODifficulty());
 
     if(!aio_on || !aio_combat || chase_target_id == -1 || !MovementObjectExists(chase_target_id)) {
         return stock;
     }
 
     MovementObject@ t = ReadCharacterID(chase_target_id);
-    float chance = max(stock, mix(0.35f, 0.85f, game_difficulty));
+    float chance = max(stock, mix(0.35f, 0.85f, AIODifficulty()));
 
     if(t.GetFloatVar("temp_health") < 0.5f) {
         chance += 0.15f;

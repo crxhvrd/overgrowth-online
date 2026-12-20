@@ -22,6 +22,8 @@
 //-----------------------------------------------------------------------------
 
 #include <Internal/profiler.h>
+#include <MapGen/generated_arena.h>
+#include <Internal/load_times.h>
 #include <Internal/common.h>
 #include <Internal/filesystem.h>
 #include <Internal/dialogues.h>
@@ -366,6 +368,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         FatalError("Error", "Could not find level file: %s", level_path.GetFullPath());
     }
 
+    LoadTimes::Get().Note("a new scene");
     LevelInfo li;
     {
         PROFILER_ZONE(g_profiler_ctx, "Parsing level xml");
@@ -423,8 +426,10 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         }
     }
 
+    LoadTimes::Get().Note("level file");
     s.level_path_ = FindShortestPath2(level_path.GetFullPath());
     s.level_has_been_previously_saved_ = false;
+    EnvObject::own_centred_models = IsGeneratedMapPath(s.level_path_.GetOriginalPathStr());
     s.level_name_ = li.level_name_;
     s.level_visible_name_ = li.visible_name_;
     s.level_visible_description_ = li.visible_description_;
@@ -436,6 +441,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         LoadTerrain(s, li.terrain_info_);
     }
 
+    LoadTimes::Get().Note("ground");
     FixDuplicateIDs(&li.desc_list_, has_terrain);
     AddLoadingText("Adding loaded objects to scene...");
     {
@@ -462,6 +468,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
             }
         }
     }
+    LoadTimes::Get().Note("objects");
     s.map_editor->SetUpSky(li.sky_info_);
 
     if (ActiveCameras::Get()->m_camera_object == NULL) {
@@ -486,10 +493,13 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
                 AddLoadingText("Navmesh needs to be rebuilt for some reason");
                 AddLoadingText("Generating new nav mesh...");
                 s.CreateNavMesh();
-                s.SaveNavMesh();
+                if (!IsGeneratedMapPath(s.level_path_.GetOriginalPathStr())) {  // (never loaded again, and quicker built than saved)
+                    s.SaveNavMesh();
+                }
             }
         }
     }
+    LoadTimes::Get().Note("navmesh");
     s.SendMessageToAllObjects(OBJECT_MSG::FINALIZE_LOADED_CONNECTIONS);
 
     AddLoadingText("Loading ambient sounds and music...");
@@ -507,6 +517,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         PROFILER_ZONE(g_profiler_ctx, "Preloading all paths");
         LoadAll(path_set, Engine::Instance()->GetSound());
     }
+    LoadTimes::Get().Note("files ahead");
 
     PROFILER_ZONE(g_profiler_ctx, "Applying level script params");
     // Add defaults if needed

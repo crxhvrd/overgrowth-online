@@ -38,6 +38,7 @@
 #include <Scripting/scriptparams.h>
 
 #include <list>
+#include <memory>
 #include <set>
 #include <map>
 
@@ -74,6 +75,19 @@ struct ShadowCacheObjectLightBounds {
 
 class MovementObject;
 class RiggedObject;
+struct SceneVisibility;
+struct EnvInstanceData {
+    vec3 translation, scale;
+    vec4 rotation, tint, detail;
+    bool ready = false;
+};
+
+struct RayVisibility {
+    uint64_t generation = 0;
+    std::vector<uint8_t> visible;
+    std::vector<uint32_t> changes;
+    std::vector<EnvObject *> details;
+};
 
 class SceneGraph {
    public:
@@ -115,9 +129,13 @@ class SceneGraph {
     object_list objects_;
     object_list collide_objects_;
     object_list visible_objects_;  // Objects that have a Draw() function
+    object_list non_env_objects_;
+    void PreDrawCamera(float time);
+    void EnvChanged(EnvObject *obj, bool batch_changed = false);
+    RayVisibility *CullRays(const vec3 &eye);
     std::vector<EnvObject *> visible_static_meshes_;
     std::vector<ShadowCacheObjectLightBounds> visible_static_meshes_shadow_cache_bounds_;
-    std::vector<uint16_t> visible_static_mesh_indices_;  // Will be used to keep both arrays in sorted order. Should never be more than 65536 visible static meshes
+    std::vector<uint32_t> visible_static_mesh_indices_;  // Will be used to keep both arrays in sorted order (Overgrowth Online: was uint16_t, 65536 at most: a forest has more)
     std::vector<TerrainObject *> terrain_objects_;
     std::vector<ShadowCacheObjectLightBounds> terrain_objects_shadow_cache_bounds_;
     object_list decal_objects_;
@@ -275,7 +293,12 @@ class SceneGraph {
     void PreloadShaders();
 
    private:
-    bool visible_objects_need_sort;
+    std::unique_ptr<SceneVisibility> visibility_;
+    object_list camera_objects_;
+    bool camera_list_dirty_ = false;
+    bool visible_objects_need_sort = false;
+    void PrepareVisibility();
+    std::vector<EnvObject *> &CullMeshes(const vec3 &eye, const vec4 *planes, int count, bool colour, bool prepass);
     bool queued_level_reset_;
     typedef std::vector<Object *> IDMap;
     IDMap object_from_id_map_;

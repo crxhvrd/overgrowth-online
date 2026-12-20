@@ -41,6 +41,11 @@ class Sky {
     const char* fog;
     const char* shader;
 
+    // Overgrowth Online: a computed daylight sky instead of the dome's picture (natural_sky.glsl), in levels whose
+    // "Custom Shader" has #NATURAL (the generated landscapes). Its sun is the level's light, in the same measure
+    static bool Natural();
+    void RenderNaturalFace(const float* proj_view);
+
    public:
     bool displaying_YCOCG_sky;
     bool lighting_changed;

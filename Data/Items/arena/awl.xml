@@ -1,0 +1,26 @@
+<?xml version="1.0" ?>
+<!-- Overgrowth Online: the game's own item with attacks, for the arena (it has none: whoever held it punched) -->
+<item>
+    <type>weapon</type>
+    <appearance obj_path = "Data/Objects/Gear/DogTools/DogToolAwl.xml"/>
+    <grip ik_attach = "rightarm"
+          anim = "Data/Animations/r_awlgrip.anm"
+          hands = "1"/>
+    <points>
+        <pommel x="0.145" y="0.046" z="0"/>
+        <guard x="0" y="0.046" z="0"/>
+        <tip x="-0.165" y="0.046" z="0"/>
+    </points>
+    <lines>
+        <wood start="pommel" end="guard"/>
+        <metal start="guard" end="tip"/>
+    </lines>
+    <label>knife</label>
+    <physics mass = "0.5 kg"/>
+    <anim_override idle = "Data/Animations/r_knifestancerear.xml"/>
+    <attack_override moving = "Data/Attacks/knifeslash.xml"
+                     moving_close = "Data/Attacks/knifeslash.xml"
+                     stationary = "Data/Attacks/knifeslash.xml"
+                     stationary_close = "Data/Attacks/knifeslash.xml"/>
+    <range multiply = "0.8"/>
+</item>

@@ -37,6 +37,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <unordered_map>
+#include <map>
+#include <tuple>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -231,59 +233,160 @@ const ShaderTraits& Traits(const ObjectFile* file) {
     return t;
 }
 
-void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
-    const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
-    VkRt::BeginScene();
-    s.emitters.clear();
-    Models* models = Models::Instance();
-    for (EnvObject* eo : scenegraph->visible_static_meshes_) {
-        // (as the colour pass draws them: not transparent, and not #INVISIBLE, the invisible
-        // walls and blockers its shader discards whole)
-        if (!eo->enabled_ || eo->transparent || !eo->ofr.valid()) {
-            continue;
+bool MeshSurface(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surface) {
+    if (traits.invisible) {
+        return false;
+    }
+    surface.texture = ColorTexture(eo);
+    surface.alpha_tested = traits.alpha;
+    if (surface.alpha_tested && surface.texture == 0) {
+        return false;  // (an alpha-tested one whose texture isn't there yet: later)
+    }
+    surface.scroll = traits.scroll;
+    surface.double_sided = eo->ofr->double_sided;
+    surface.waterfall = traits.waterfall;
+    // (its tint as its draw tints it: by its normal map's alpha, the whole of it for
+    // #METALNESS_PBR, none for an alpha-tested one)
+    if (!surface.alpha_tested) {
+        const vec3 tint = eo->RtDisplayTint();
+        surface.tint[0] = tint[0];
+        surface.tint[1] = tint[1];
+        surface.tint[2] = tint[2];
+        if (!traits.metalness_pbr && !eo->normal_texture_ref_.empty() && eo->normal_texture_ref_[0].valid()) {
+            surface.tint_mask = Textures::Instance()->returnTexture(eo->normal_texture_ref_[0]);
         }
-        const ShaderTraits& traits = Traits(eo->ofr.operator->());
-        if (traits.invisible) {
-            continue;
+    }
+    surface.emission = traits.emission;
+    surface.emitter = surface.emission > 0.0f;
+    return true;
+}
+
+struct StaticScene {
+    struct Group {
+        uint32_t sample = 0;
+        bool active = false, valid = false;
+    };
+    using Key = std::tuple<int, const void*, const void*, const void*>;
+    std::map<Key, Group> groups;
+    struct Row {
+        uint32_t index;
+        Group* group;
+    };
+    std::vector<Row> rows;
+    std::vector<int> slot;
+
+    void Remove(size_t i) {
+        slot[rows[i].index] = -1;
+        if (i + 1 != rows.size()) {
+            rows[i] = rows.back();
+            slot[rows[i].index] = (int)i;
         }
-        VkRt::Surface surface;
-        surface.texture = ColorTexture(eo);
-        surface.alpha_tested = traits.alpha;
-        if (surface.alpha_tested && surface.texture == 0) {
-            continue;  // (an alpha-tested one whose texture isn't there yet: later)
+        rows.pop_back();
+        VkRt::RemoveStaticMesh(i);
+    }
+
+    void Begin(const std::vector<EnvObject*>& objects, RayVisibility& rays) {
+        PROFILER_ZONE(g_profiler_ctx, "RT retain static meshes");
+        if (!VkRt::BeginScene(rays.generation)) {
+            rows.clear();
+            groups.clear();
+            slot.assign(objects.size(), -1);
         }
-        surface.scroll = traits.scroll;
-        surface.double_sided = eo->ofr->double_sided;
-        surface.waterfall = traits.waterfall;
-        // (its tint as its draw tints it: by its normal map's alpha, the whole of it for
-        // #METALNESS_PBR, none for an alpha-tested one)
-        if (!surface.alpha_tested) {
-            const vec3 tint = eo->RtDisplayTint();
-            surface.tint[0] = tint[0];
-            surface.tint[1] = tint[1];
-            surface.tint[2] = tint[2];
-            if (!traits.metalness_pbr && !eo->normal_texture_ref_.empty() && eo->normal_texture_ref_[0].valid()) {
-                surface.tint_mask = Textures::Instance()->returnTexture(eo->normal_texture_ref_[0]);
+        for (uint32_t i : rays.changes) {
+            if (slot[i] >= 0) Remove(slot[i]);
+        }
+        rays.changes.clear();
+        for (auto& g : groups) g.second.active = false;
+        for (size_t i = rows.size(); i-- > 0;) {
+            const Row& row = rows[i];
+            if (rays.visible[row.index] != 1) {
+                Remove(i);
+            } else {
+                row.group->active = true;
+                row.group->sample = row.index;
             }
         }
-        surface.emission = traits.emission;
-        surface.emitter = surface.emission > 0.0f;
-        const Model& model = models->GetModel(eo->model_id_);
-        if (surface.emitter) {
-            State::Emitter e;
-            e.transform = eo->GetTransform();
-            e.inverse = invert(e.transform);
-            ModelBox(eo->model_id_, model, &e.min, &e.max);
-            s.emitters.push_back(e);
+        bool changed = false;
+        for (auto& g : groups) {
+            Group& group = g.second;
+            if (!group.active) continue;
+            EnvObject* obj = objects[group.sample];
+            const auto& traits = Traits(obj->ofr.operator->());
+            VkRt::Surface surface;
+            group.valid = !traits.plant && !traits.waterfall && MeshSurface(obj, traits, surface) &&
+                          VkRt::StaticMeshCurrent(slot[group.sample], Models::Instance()->GetModel(obj->model_id_), surface);
+            if (!group.valid) changed = true;
         }
-        if (traits.plant || traits.waterfall) {
-            AddPlant(eo, model, surface, camera_pos, plant_range);  // (moving: the wind's shake)
-        } else {
-            VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+        if (changed) {
+            for (size_t i = rows.size(); i-- > 0;) {
+                if (!rows[i].group->valid) Remove(i);
+            }
+        }
+    }
+
+    void Add(uint32_t index, EnvObject* obj, const Model& model, const VkRt::Surface& surface) {
+        VkRt::AddMesh(model, obj->GetTransform().entries, surface);
+        if ((size_t)VkRt::SceneInstances() == rows.size()) return;
+        const auto texture = [](const std::vector<TextureAssetRef>& refs) -> const void* {
+            return refs.empty() || !refs.front().valid() ? nullptr : refs.front().operator->();
+        };
+        Key key(obj->model_id_, obj->ofr.operator->(), texture(obj->texture_ref_), texture(obj->normal_texture_ref_));
+        slot[index] = (int)rows.size();
+        rows.push_back({index, &groups[key]});
+    }
+};
+
+void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
+    const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
+    s.emitters.clear();
+    Models* models = Models::Instance();
+    const auto& meshes = scenegraph->visible_static_meshes_;
+    RayVisibility* rays = scenegraph->CullRays(camera_pos);
+    static StaticScene cache;
+    static std::vector<EnvObject*> moving;
+    moving.clear();
+    if (rays) {
+        cache.Begin(meshes, *rays);
+        PROFILER_ZONE(g_profiler_ctx, "RT entering meshes");
+        for (uint32_t i = 0; i < meshes.size(); ++i) {
+            if (!rays->visible[i] || cache.slot[i] >= 0) continue;
+            EnvObject* eo = meshes[i];
+            const ShaderTraits& traits = Traits(eo->ofr.operator->());
+            if (rays->visible[i] == 2 || traits.plant || traits.waterfall || traits.emission > 0) {
+                moving.push_back(eo);
+            } else {
+                VkRt::Surface surface;
+                if (MeshSurface(eo, traits, surface)) cache.Add(i, eo, models->GetModel(eo->model_id_), surface);
+            }
+        }
+        VkRt::FinishStaticMeshes();
+    } else {
+        VkRt::BeginScene();
+    }
+    {
+        PROFILER_ZONE(g_profiler_ctx, "RT moving meshes and emitters");
+        for (EnvObject* eo : rays ? moving : meshes) {
+            if (!rays && (!eo->enabled_ || eo->transparent || !eo->ofr.valid() || !eo->InRayRange(camera_pos))) continue;
+            const ShaderTraits& traits = Traits(eo->ofr.operator->());
+            VkRt::Surface surface;
+            if (!MeshSurface(eo, traits, surface)) continue;
+            const Model& model = models->GetModel(eo->model_id_);
+            if (surface.emitter) {
+                State::Emitter e;
+                e.transform = eo->GetTransform();
+                e.inverse = invert(e.transform);
+                ModelBox(eo->model_id_, model, &e.min, &e.max);
+                s.emitters.push_back(e);
+            }
+            if (traits.plant || traits.waterfall) {
+                AddPlant(eo, model, surface, camera_pos, plant_range);
+            } else {
+                VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+            }
         }
     }
     const mat4 identity;
-    for (Object* obj : scenegraph->objects_) {
+    for (Object* obj : scenegraph->non_env_objects_) {
         if (!obj->enabled_) {
             continue;
         }
@@ -350,7 +453,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             VkRt::AddMeshInstances(models->GetModel(dos->DetailModelId()), s.grass.data(), s.grass.size() / 16, surface);
             added += s.grass.size() / 16;
         };
-        for (Object* obj : scenegraph->objects_) {
+        for (Object* obj : scenegraph->terrain_objects_) {
             if (!obj->enabled_) {
                 continue;
             }
@@ -360,7 +463,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 }
             }
         }
-        for (EnvObject* eo : scenegraph->visible_static_meshes_) {
+        for (EnvObject* eo : rays ? rays->details : meshes) {
             if (eo->enabled_ && eo->HasDetailObjectSurfaces()) {
                 for (DetailObjectSurface* dos : eo->DetailObjectSurfaces()) {
                     add_surface(dos);
@@ -424,7 +527,7 @@ void GatherLights(SceneGraph* scenegraph, const mat4& proj_view, const vec3& cam
     static std::vector<int> fill_ids;
     fill_ids.clear();
     if (!config["rt_light_shadows_fill"].toNumber<bool>()) {
-        for (Object* obj : scenegraph->objects_) {
+        for (Object* obj : scenegraph->non_env_objects_) {
             if (obj->GetType() == _dynamic_light_object && !obj->exclude_from_save) {
                 fill_ids.push_back(static_cast<DynamicLightObject*>(obj)->LightId());
             }
@@ -753,6 +856,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     // (the sun's disk, its angular diameter in degrees: the real one is about 0.53)
     const float sun_size = std::max(0.0f, std::min(10.0f, config["rt_sun_size"].toNumber<float>()));
     p.cone = sun_size * 0.5f * 3.14159265f / 180.0f;
+    p.sun_rounded = !config.HasKey("rt_shadow_rounded") || config["rt_shadow_rounded"].toNumber<bool>();
     p.sun_rays = config["rt_shadows"].toNumber<bool>() ? std::max(1, std::min(64, config["rt_shadow_rays"].toNumber<int>())) : 0;
     p.ao_rays = config["rt_ao"].toNumber<bool>() ? std::max(1, std::min(64, config["rt_ao_rays"].toNumber<int>())) : 0;
     p.ao_range = std::max(0.05f, std::min(20.0f, config["rt_ao_range"].toNumber<float>()));

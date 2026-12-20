@@ -92,6 +92,7 @@ struct Material {
 };
 static_assert(sizeof(Material) == 48, "rt_shadow.comp's and rt_reflect.glsl's Material");
 const uint32_t kNoTexture = 0xFFFFFFFFu;
+const uint32_t kRoundedMark = 0x4E524D4Cu;  // (before a model's indices: rt_shadow.comp follows nothing without it)
 const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u;
 
 // A character's mesh: its bind pose and skinning data (static), its positions skinned
@@ -253,6 +254,8 @@ struct State {
     VkPipelineLayout plant_layout = VK_NULL_HANDLE;
     VkPipeline plant = VK_NULL_HANDLE;
     std::vector<VkAccelerationStructureInstanceKHR> instances;
+    size_t static_count = 0;
+    uint64_t static_generation = 0;
     std::vector<const bool*> instance_built;  // (each instance's BLAS built: those not built yet are left out)
     uint64_t scene = 0;
     Tlas tlas[kTlasSets];
@@ -399,6 +402,7 @@ void FreePlant(PlantBlas* b, bool now = false) {
 }
 
 void Shutdown() {
+    s.static_count = s.static_generation = 0;
     for (auto& b : s.plants) {
         FreePlant(&b.second, true);
     }
@@ -818,10 +822,11 @@ bool MakeBlas(const Model& m, Blas* b) {
     const VkDeviceSize vertex_bytes = b->vertices * 3 * sizeof(float);
     const VkDeviceSize index_bytes = b->faces * 3 * sizeof(uint32_t);
     const VkDeviceSize uv_bytes = b->vertices * 2 * sizeof(float);
-    b->index_offset = AlignUp(vertex_bytes, 16);
+    b->index_offset = AlignUp(vertex_bytes, 16) + 16;  // (the 16 before it: where the rest is from there, below)
     b->uv_offset = AlignUp(b->index_offset + index_bytes, 16);
     b->aux_offset = AlignUp(b->uv_offset + uv_bytes, 16);
-    const VkDeviceSize total_bytes = b->aux_offset + vertex_bytes;
+    const VkDeviceSize normal_offset = AlignUp(b->aux_offset + vertex_bytes, 16);
+    const VkDeviceSize total_bytes = normal_offset + b->vertices * sizeof(uint32_t);
     if (!MakeBuffer(total_bytes,
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -843,6 +848,21 @@ bool MakeBlas(const Model& m, Blas* b) {
         memcpy(dst + b->aux_offset, m.aux.data(), vertex_bytes);
     } else {
         memset(dst + b->aux_offset, 0, vertex_bytes);
+    }
+    // Its normals (10 bits an axis), as it is shaded: the sun's rays from a flat triangle of a round thing start where the
+    // round surface would be (rt_shadow.comp, Rounded). Found from the indices, whose address every material has:
+    // bytes back to the positions, bytes on to the normals (0: it has none)
+    const bool has_normals = m.normals.size() >= b->vertices * 3;
+    const uint32_t where[4] = {(uint32_t)b->index_offset, has_normals ? (uint32_t)(normal_offset - b->index_offset) : 0u, kRoundedMark, 0u};
+    memcpy(dst + b->index_offset - 16, where, sizeof(where));
+    uint32_t* packed = (uint32_t*)(dst + normal_offset);
+    for (size_t i = 0; i < b->vertices; ++i) {
+        uint32_t bits = 0;
+        for (int k = 0; k < 3 && has_normals; ++k) {
+            const float v = std::max(-1.0f, std::min(1.0f, m.normals[i * 3 + k]));
+            bits |= (uint32_t)(v * 511.0f + 511.5f) << (10 * k);
+        }
+        packed[i] = bits;
     }
     vmaFlushAllocation(VkBackend::Allocator(), b->staging.alloc, 0, VK_WHOLE_SIZE);
 
@@ -1197,7 +1217,7 @@ bool MakeSkinned(const Model& m, SkinnedBlas* b) {
     const VkDeviceSize uv_bytes = b->vertices * 2 * sizeof(float);
     b->ids_offset = AlignUp(position_bytes, 16);
     b->weights_offset = b->ids_offset + vec4_bytes;
-    b->index_offset = b->weights_offset + vec4_bytes;
+    b->index_offset = AlignUp(b->weights_offset + vec4_bytes, 16) + 16;  // (the 16 before it: as MakeBlas has them, all 0: no normals)
     b->uv_offset = AlignUp(b->index_offset + index_bytes, 16);
     const VkDeviceSize input_bytes = b->uv_offset + uv_bytes;
     if (!MakeBuffer(input_bytes,
@@ -1214,6 +1234,7 @@ bool MakeSkinned(const Model& m, SkinnedBlas* b) {
     memcpy(dst, m.vertices.data(), position_bytes);
     memcpy(dst + b->ids_offset, m.bone_ids.data(), vec4_bytes);
     memcpy(dst + b->weights_offset, m.bone_weights.data(), vec4_bytes);
+    memset(dst + b->index_offset - 16, 0, 16);
     memcpy(dst + b->index_offset, m.faces.data(), index_bytes);
     if (m.tex_coords.size() >= b->vertices * 2) {
         memcpy(dst + b->uv_offset, m.tex_coords.data(), uv_bytes);
@@ -1552,15 +1573,34 @@ bool Available() {
     return s.available;
 }
 
-void BeginScene() {
-    s.instances.clear();
-    s.instance_built.clear();
-    s.materials.clear();
+bool BeginScene(uint64_t generation) {
+    const bool retained = generation != 0 && s.static_generation == generation;
+    if (!retained) s.static_count = 0;
+    s.static_generation = generation;
+    s.instances.resize(s.static_count);
+    s.instance_built.resize(s.static_count);
+    s.materials.resize(s.static_count);
     s.alpha_skipped = 0;
     s.skins.clear();
     s.upload.clear();
     s.plant_work.clear();
     ++s.scene;
+    return retained;
+}
+
+void RemoveStaticMesh(size_t index) {
+    // (Overgrowth Online: before dynamic submissions the three arrays have exactly one row per static mesh.)
+    s.instances[index] = s.instances.back();
+    s.instances[index].instanceCustomIndex = (uint32_t)index;
+    s.instance_built[index] = s.instance_built.back();
+    s.materials[index] = s.materials.back();
+    s.instances.pop_back();
+    s.instance_built.pop_back();
+    s.materials.pop_back();
+}
+
+void FinishStaticMeshes() {
+    s.static_count = s.instances.size();
 }
 
 // The model's shared BLAS, made the first time (built at the next trace); NULL: none
@@ -1601,7 +1641,7 @@ bool SurfaceSlot(const Surface& surface, uint32_t* slot) {
 }
 
 // An instance's material entry (its instanceCustomIndex)
-uint32_t AddMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint32_t slot, const Surface& surface) {
+static Material MakeMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint32_t slot, const Surface& surface) {
     Material m = {};
     m.indices = indices;
     m.uvs = uvs;
@@ -1617,8 +1657,23 @@ uint32_t AddMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint32_t slot
     m.tint[0] = surface.tint[0];
     m.tint[1] = surface.tint[1];
     m.tint[2] = surface.tint[2];
-    s.materials.push_back(m);
+    return m;
+}
+
+uint32_t AddMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint32_t slot, const Surface& surface) {
+    s.materials.push_back(MakeMaterial(indices, uvs, slot, surface));
     return (uint32_t)s.materials.size() - 1;
+}
+
+bool StaticMeshCurrent(size_t index, const Model& model, const Surface& surface) {
+    // (Overgrowth Online: once per shared model and texture pair. Refresh lifetimes even when no instance moved.)
+    uint32_t slot;
+    if (!SurfaceSlot(surface, &slot)) return false;
+    Blas* b = SharedBlas(model);
+    if (!b || s.instances[index].accelerationStructureReference != b->address || s.instance_built[index] != &b->built) return false;
+    const Material m = MakeMaterial(b->geometry.address + b->index_offset, b->geometry.address + b->uv_offset, slot, surface);
+    const bool two_sided = (s.instances[index].flags & VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR) != 0;
+    return two_sided == (surface.alpha_tested || surface.double_sided) && memcmp(&m, &s.materials[index], sizeof(m)) == 0;
 }
 
 void AddMesh(const Model& model, const float t[16], const Surface& surface) {
@@ -2421,7 +2476,7 @@ bool TraceLighting(const LightingPass& p) {
         push.info[2] = p.frame;
         const uint32_t light_rays = (light_count > 0 ? (uint32_t)std::max(0, std::min(0x7F, p.light_rays)) : 0) | (p.light_cull ? 0u : 0x80u);
         const uint32_t clearance = (uint32_t)std::max(0, std::min(0xFF, (int)(p.light_clearance * 100.0f + 0.5f)));
-        push.info[3] = (uint32_t)std::max(0, std::min(0xFF, p.sun_rays)) | ((uint32_t)std::max(0, std::min(0xFF, p.ao_rays)) << 8) |
+        push.info[3] = (uint32_t)std::max(0, std::min(0x7F, p.sun_rays)) | (p.sun_rounded ? 0x80u : 0u) | ((uint32_t)std::max(0, std::min(0xFF, p.ao_rays)) << 8) |
                        (light_rays << 16) | (clearance << 24);
         push.camera[0] = p.camera[0];
         push.camera[1] = p.camera[1];

@@ -136,6 +136,7 @@ struct BatchModel {
 
 // Overgrowth Online: bumped when a level object is made, moved or removed (grass re-placed around props)
 extern int g_grass_occluders_version;
+bool KeepsGrassOff(const std::string& decal_file);  // (only then is a decal counted there: a moving shadow made the list anew every draw, 6 ms in a forest)
 
 class DetailObjectSurface {
     std::vector<DetailInstance> draw_detail_instances;
@@ -147,6 +148,13 @@ class DetailObjectSurface {
     std::vector<float> triangle_area;
     typedef ska::flat_hash_map<TriInt, DOPatch> PatchesMap;
     PatchesMap patches;
+    struct Tile {
+        TriInt coords;
+        DOPatch* patch;
+    };
+    std::vector<Tile> tiles;
+    struct Work;
+    void PrepareTiles(const mat4& transform, Work& work);
     int bounding_box[6];
     DrawBatch batch;
     TextureAssetRef base_color_ref;
@@ -164,6 +172,11 @@ class DetailObjectSurface {
     float overbright;
     float jitter_degrees;
     CollisionType collision_type;
+    // (the eye, the frustum and the frame its drawn instances were picked for)
+    mat4 picked_view;
+    float picked_planes[6][4] = {};
+    float picked_fov = -1.0f;
+    float picked_time = -1.0f;
     int occluder_generation = 0;  // (Overgrowth Online: which props its grass was placed around)
     bool double_sided;
     bool merged_patch = false;  // (Overgrowth Online: its model is many blades in one mesh: IsBladePatch)
@@ -177,7 +190,7 @@ class DetailObjectSurface {
     void AttachTo(const Model &model, mat4 transform);
     void SetBaseTextures(const TextureAssetRef &color_ref, const TextureAssetRef &normal_ref);
     void LoadDetailModel(const std::string &path);
-    void PreDrawCamera(const mat4 &transform);
+    static void PreDrawLayers(const std::vector<DetailObjectSurface*>& layers, const mat4& transform);
     // void GetTrisInSphere( const vec3 &center, float radius );
     void Cluster();
     // (depth_only: the depth prepass's, its cut-out alone: Overgrowth Online RT traces from it)

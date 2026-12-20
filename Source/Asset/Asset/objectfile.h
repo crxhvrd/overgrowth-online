@@ -66,6 +66,9 @@ class ObjectFile : public AssetInfo {
     bool bush_collision;
     float ground_offset;
     vec3 color_tint;
+    // Overgrowth Online: <DrawRange near="60" far="180"/>, the distances it is drawn between, metres
+    // (a forest tree's leaves, fewer leaves, far tree: MapGen/tree_baker). Far 0: no limit
+    float draw_near, draw_far;
     ModID modsource_;
 
     TextureAssetRef color_map_texture;

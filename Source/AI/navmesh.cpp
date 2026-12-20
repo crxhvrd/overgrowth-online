@@ -24,6 +24,7 @@
 #include "navmesh.h"
 
 #include <Graphics/graphics.h>
+#include <Internal/load_times.h>
 #include <Graphics/camera.h>
 #include <Graphics/pxdebugdraw.h>
 
@@ -228,10 +229,18 @@ void MergeOverlappingVerts(const float* verts_in, int n_verts_in, const unsigned
 
 void NavMesh::AddMesh(const vector<float>& vertices, const vector<unsigned>& faces, const mat4& transform) {
     size_t face_index_offset = vertices_.size() / 3;
-    vector<int> merge_tris(faces.size());
-    NavMeshTemp::MergeOverlappingVerts(&vertices[0], (int)vertices.size() / 3, &faces[0], (int)faces.size() / 3, &merge_tris[0]);
+    // (Overgrowth Online: worked out once for a model, however many stand in the level)
+    vector<int>& merge_tris = merged_[std::make_pair((const void*)vertices.data(), (const void*)faces.data())];
+    if (merge_tris.size() != faces.size()) {
+        merge_tris.resize(faces.size());
+        NavMeshTemp::MergeOverlappingVerts(&vertices[0], (int)vertices.size() / 3, &faces[0], (int)faces.size() / 3, &merge_tris[0]);
+    }
     // Add transformed vertices to vertices_
-    vertices_.reserve(vertices_.size() + vertices.size());
+    // (Overgrowth Online: by half as much again at least. To the exact size, every object moved the
+    // whole list: 24 s for a forest of 20 000)
+    if (vertices_.capacity() < vertices_.size() + vertices.size()) {
+        vertices_.reserve((vertices_.size() + vertices.size()) * 3 / 2);
+    }
     for (size_t i = 0, len = vertices.size(); i < len; i += 3) {
         vec3 temp;
         for (int j = 0; j < 3; ++j) {
@@ -243,7 +252,9 @@ void NavMesh::AddMesh(const vector<float>& vertices, const vector<unsigned>& fac
         }
     }
     // Add offset faces
-    faces_.reserve(faces_.size() + faces.size());
+    if (faces_.capacity() < faces_.size() + faces.size()) {
+        faces_.reserve((faces_.size() + faces.size()) * 3 / 2);
+    }
     for (size_t i = 0; i < faces.size(); i++) {
         faces_.push_back((uint32_t)(merge_tris[i] + face_index_offset));
     }
@@ -531,15 +542,12 @@ void NavMesh::CalcNavMesh() {
     // VoxellizeMesh(faces_, vertices_);
     // return;
 
-    LOGI << "Navmesh: Writing out object..." << endl;
-    char path[kPathSize];
-    FormatString(path, kPathSize, "%sData/Temp/navmesh.obj", GetWritePath(CoreGameModID).c_str());
-    WriteObj(path, vertices_, faces_);
+    merged_.clear();
+    LoadTimes::Get().Note("navmesh: gathering");
     // CalcFaceNormals(face_normals_);
 
     BuildContext ctx;
-    LOGI << "Navmesh: Loading object into geom..." << endl;
-    geom_.loadMesh(&ctx, path);
+    geom_.loadMesh(&ctx, vertices_, faces_);
 
     sample_tile_mesh_.applySettings(nav_mesh_parameters_);
     sample_tile_mesh_.setContext(&ctx);
@@ -548,9 +556,11 @@ void NavMesh::CalcNavMesh() {
 
     sample_tile_mesh_.handleSettings();
 
+    LoadTimes::Get().Note("navmesh: triangles");
     LOGI << "Navmesh: Building sample..." << endl;
     sample_tile_mesh_.handleBuild();
 
+    LoadTimes::Get().Note("navmesh: building");
     LOGI << "Navmesh: Done building sample..." << endl;
 
     // nav_mesh_tester_.init(&sample_tile_mesh_);

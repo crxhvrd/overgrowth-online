@@ -66,8 +66,8 @@ class ZipFile {
 void ZipFile::Load(const std::string& path, bool append) {
 #ifdef USEWIN32IOAPI
     zlib_filefunc64_def ffunc;
-    fill_win32_filefunc64A(&ffunc);
-    zf = zipOpen2_64(path.c_str(), append ? 2 : 0, NULL, &ffunc);
+    fill_win32_filefunc64W(&ffunc);  // (Overgrowth Online: any letters in the folder names)
+    zf = zipOpen2_64(UTF16fromUTF8(path).c_str(), append ? 2 : 0, NULL, &ffunc);
 #else
     zf = zipOpen64(path.c_str(), append ? 2 : 0);
 #endif
@@ -254,8 +254,8 @@ class UnZipFile {
 void UnZipFile::Load(const std::string& path) {
 #ifdef USEWIN32IOAPI
     zlib_filefunc64_def ffunc;
-    fill_win32_filefunc64A(&ffunc);
-    uf = unzOpen2_64(path.c_str(), &ffunc);
+    fill_win32_filefunc64W(&ffunc);  // (Overgrowth Online: any letters in the folder names)
+    uf = unzOpen2_64(UTF16fromUTF8(path).c_str(), &ffunc);
 #else
     uf = unzOpen64(path.c_str());
 #endif

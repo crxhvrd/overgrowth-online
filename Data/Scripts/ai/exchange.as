@@ -40,6 +40,7 @@ class AIOExchange {
     float feint_bonus;
 
     void Offer(const string &in action, const string &in reason, float value) {
+        value += AIOMisjudge();  // (the less skilled, the further off)
         if(option == "" || value > score + 0.06f || (abs(value - score) <= 0.06f && rand() % 2 == 0)) {
             option = action;
             why = reason;

@@ -33,6 +33,7 @@
 
 #include <Internal/path.h>
 
+#include <map>
 #include <vector>
 #include <string>
 
@@ -90,6 +91,7 @@ class NavMesh {
     // These arrays are only used for loading storage and don't represent internal state.
     vector<float> vertices_;
     vector<unsigned> faces_;
+    std::map<std::pair<const void*, const void*>, std::vector<int> > merged_;
 
     float meshBMin_[3];
     float meshBMax_[3];

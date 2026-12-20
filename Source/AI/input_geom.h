@@ -33,6 +33,7 @@
 #include <Math/vec3.h>
 
 #include <string>
+#include <vector>
 
 using std::string;
 
@@ -107,7 +108,7 @@ class InputGeom {
     int m_volumeCount;
     ///@}
    public:
-    bool loadMesh(class rcContext* ctx, const string& filepath);
+    bool loadMesh(class rcContext* ctx, const std::vector<float>& verts, const std::vector<unsigned>& faces);
 
    public:
     InputGeom();

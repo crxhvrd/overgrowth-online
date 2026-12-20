@@ -210,6 +210,8 @@ typedef OnlineMessageHandlerTemplate<
     BuilderPresence,
     BuildRequest,
     LevelFileChunk,
+    GeneratedMap,
+    GeneratedMapFiles,
     LobbyState,
     LobbyRequest,
     LobbyTransfer>
@@ -496,6 +498,12 @@ class Online {
     double last_hint_ms_ = -1e9;        // a refused F1's line, not more than one a second and a half
     void Hint(const std::string& text);
     // (a level file on its way from the host; the ones that arrived: the host's name -> ours)
+    void SendPacked(HSteamNetConnection conn, const std::string& name, const std::string& raw, int squeeze);
+    void SendGeneratedMapFiles();
+    std::string generated_ready_, generated_wanted_;  // guest: the generated level that lies here; the one whose files are on their way
+    bool generated_load_ = false, generated_preload_ = false;  // (and whether it was to be loaded meanwhile)
+    std::string generated_campaign_;
+    std::vector<std::pair<PeerID, std::string>> generated_asked_;  // host
     std::string incoming_level_;
     std::vector<std::string> incoming_parts_;
     std::map<std::string, std::string> received_levels_;
@@ -653,6 +661,13 @@ class Online {
     // keeps it in its write folder (Data/Levels/_online/) and loads that
     void SendLevelFile(HSteamNetConnection conn, const std::string& level);
     void ReceiveLevelChunk(const std::string& name, int part, int parts, const std::string& bytes);  // guest
+    // A generated map (MapGen/generated_arena.h): every machine makes it from the host's recipe and compares fingerprints; one
+    // where it came out otherwise asks the host for the files, and loads once they are here
+    void ReceiveGeneratedMap(const std::string& level, const std::string& recipe);                          // guest
+    void WantGeneratedMapFiles(PeerID from, const std::string& level);                                      // host, inside message handling
+    bool WaitForGeneratedMap(const std::string& level, const std::string& campaign, bool preload);         // guest: true, it loads later
+    void LoadHostLevel(const std::string& map_name, const std::string& campaign_id, bool preload);         // guest
+    int generated_maps_made = 0, generated_maps_sent = 0;  // (the test bridge's)
     std::string ReceivedLevel(const std::string& name) const;  // guest: ours for the host's name, or ""
     int level_files_sent = 0, level_files_received = 0;  // (the test bridge's)
     // The levels saved in the write folder (Data/Levels/..., the autosaves too), for the menu

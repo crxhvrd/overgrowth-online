@@ -42,7 +42,7 @@ void AIOMindRefreshSettings() {
         aio_bind_active = bind;
     }
     aio_personality = AIOCfgBool("aio_personality", true);
-    aio_adapt = AIOCfgBool("aio_adapt", true);
+    aio_adapt = aio_skill >= kSkillSense && AIOCfgBool("aio_adapt", true);
     if(aio_bind_active && !aio_adapt) {
         if(aio_attack !is null) aio_attack.learn = false;
         if(aio_stun !is null) aio_stun.learn = false;
@@ -51,7 +51,7 @@ void AIOMindRefreshSettings() {
     aio_breath = AIOCfgBool("aio_breath", true);
     aio_momentum = AIOCfgBool("aio_momentum", true);
     aio_footwork = AIOCfgBool("aio_footwork", true);
-    aio_combat = AIOCfgBool("aio_combat_sense", true);
+    aio_combat = aio_skill >= kSkillSense && AIOCfgBool("aio_combat_sense", true);
 }
 
 // ---- personality ------------------------------------------------------------

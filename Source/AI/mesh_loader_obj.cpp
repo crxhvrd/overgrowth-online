@@ -28,6 +28,7 @@
 #include "mesh_loader_obj.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
 #include <cstring>
 #define _USE_MATH_DEFINES
 #include <math.h>
@@ -191,6 +192,23 @@ bool rcMeshLoaderObj::load(const string& filename) {
 
     delete[] buf;
 
+    calcNormals();
+
+    m_filename = filename;
+    return true;
+}
+
+void rcMeshLoaderObj::set(const std::vector<float>& verts, const std::vector<unsigned>& faces) {
+    m_vertCount = (int)verts.size() / 3;
+    m_triCount = (int)faces.size() / 3;
+    m_verts = new float[m_vertCount * 3 + 1];
+    m_tris = new int[m_triCount * 3 + 1];
+    std::copy(verts.begin(), verts.begin() + m_vertCount * 3, m_verts);
+    std::copy(faces.begin(), faces.begin() + m_triCount * 3, m_tris);
+    calcNormals();
+}
+
+void rcMeshLoaderObj::calcNormals() {
     // Calculate normals.
     m_normals = new float[m_triCount * 3];
     for (int i = 0; i < m_triCount * 3; i += 3) {
@@ -214,7 +232,4 @@ bool rcMeshLoaderObj::load(const string& filename) {
             n[2] *= d;
         }
     }
-
-    m_filename = filename;
-    return true;
 }

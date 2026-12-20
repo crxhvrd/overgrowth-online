@@ -26,6 +26,7 @@
 #include "aschar.as"
 #include "situationawareness.as"
 #include "ai/brain.as"
+#include "ai/skill.as"
 #include "ai/mind.as"
 #include "ai/combat.as"
 #include "ai/condition.as"
@@ -225,7 +226,7 @@ bool ActiveDodging(int attacker_id) {
         }
     }
 
-    if(force_dodging && RangedRandomFloat(0.0f, 1.0f) <= game_difficulty) {
+    if(force_dodging && RangedRandomFloat(0.0f, 1.0f) <= AIODifficulty()) {
         dodging = true;
     } else {
         dodging = active_dodge_time > time - 0.2f;
@@ -881,7 +882,7 @@ void HandleAIEvent(AIEvent event) {
 
     switch(event) {
         case _ragdolled: {
-            float max_roll_delay = mix(2.0f, 1.0f, game_difficulty);
+            float max_roll_delay = mix(2.0f, 1.0f, AIODifficulty());
             roll_after_ragdoll_delay = RangedRandomFloat(0.1f, max_roll_delay);
             AIOOnRagdolled();
             break;
@@ -917,7 +918,7 @@ void HandleAIEvent(AIEvent event) {
             AIOMindOnAttackStart();
             break;
         case _thrown:
-            will_throw_counter = RangedRandomFloat(0.0f, 1.0f) < g_throw_counter_probability * (game_difficulty * game_difficulty);
+            will_throw_counter = RangedRandomFloat(0.0f, 1.0f) < g_throw_counter_probability * (AIODifficulty() * AIODifficulty());
             AIOMindOnThrown();
             break;
         case _can_climb:
@@ -1147,7 +1148,7 @@ AISubGoal PickAttackSubGoal() {
     if(aio_judge_exchange && on_ground && chase_target_id != -1 && MovementObjectExists(chase_target_id) &&
             AIOJudgingGround(ReadCharacterID(chase_target_id))) {
         target_goal = AIOHasExchange() && aio_exchange.hold ? _defend : _rush_and_attack;
-    } else if(game_difficulty < 0.25 || species == _wolf) {
+    } else if(AIODifficulty() < 0.25 || species == _wolf) {
         target_goal = _rush_and_attack;
     } else {
         bool is_group_leader = group_leader == -1 && followers.size() > 0;
@@ -1257,7 +1258,7 @@ bool instant_range_change = true;
 void SetSubGoal(AISubGoal sub_goal_) {
     if(sub_goal != sub_goal_) {
         if(aio_bind_active) will_counter_jump_kick = false;
-        sub_goal_pick_time = time + (game_difficulty >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
+        sub_goal_pick_time = time + (AIODifficulty() >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
         instant_range_change = true;
 
         if(sub_goal_ == _investigate_around) {
@@ -1733,7 +1734,7 @@ void UpdateBrain(const Timestep &in ts) {
                 } else if(sub_goal == _investigate_urgent) {
                     this_mo.SetRotationFromFacing(normalize(path_end - this_mo.position));
                     SetSubGoal(_investigate_body);
-                    investigate_body_time = time + RangedRandomFloat(mix(2.0, 1.0, game_difficulty), mix(4.0, 2.0, game_difficulty));
+                    investigate_body_time = time + RangedRandomFloat(mix(2.0, 1.0, AIODifficulty()), mix(4.0, 2.0, AIODifficulty()));
                 } else if(sub_goal == _investigate_attack) {
                     sub_goal = _investigate_around;
                     investigate_target_id = -1;
@@ -1971,7 +1972,7 @@ void UpdateBrain(const Timestep &in ts) {
                 case _surround_target:
                 case _escape_surround:
                     target_goal = PickAttackSubGoal();
-                    if(!AIOHasExchange()) sub_goal_pick_time = time + (game_difficulty >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
+                    if(!AIOHasExchange()) sub_goal_pick_time = time + (AIODifficulty() >= 0.25f ? RangedRandomFloat(0.35, 1.25) : 0.0f);
                     break;
             }
          }
@@ -1986,7 +1987,7 @@ void UpdateBrain(const Timestep &in ts) {
         if(!target.GetBoolVar("on_ground") && species != _wolf && target.GetIntVar("state") != _ragdoll_state) {
             if(target.QueryIntFunction("int IsOnLedge()") == 1) {
                 target_goal = _knock_off_ledge;
-            } else if((group_leader == -1 && followers.size() == 0) || game_difficulty > 0.25f) {
+            } else if((group_leader == -1 && followers.size() == 0) || AIODifficulty() > 0.25f) {
                 target_goal = _avoid_jump_kick;
             }
         } else if(sub_goal == _avoid_jump_kick || sub_goal == _knock_off_ledge) {
@@ -2046,7 +2047,7 @@ void UpdateBrain(const Timestep &in ts) {
             break;
         case _avoid_jump_kick:
             if(might_avoid_jump_kick) {
-                float cureved_game_difficulty = mix(0.1, 1.0, 1.0f - (game_difficulty - 1.0f) * (game_difficulty - 1.0f));
+                float cureved_game_difficulty = mix(0.1, 1.0, 1.0f - (AIODifficulty() - 1.0f) * (AIODifficulty() - 1.0f));
 
                 float temp_block_skill = p_block_skill * cureved_game_difficulty;
                 float jump_kicks_seen = got_hit_by_leg_cannon_count + (aio_on ? aio_jk_lessons * 0.5f : 0.0f);
@@ -2337,7 +2338,7 @@ bool WantsToThrowItem() {
 
     if(species == _cat && chase_target_id != -1 &&
             (secondary_weapon_id != -1 || (primary_weapon_id != -1 && ReadItemID(primary_weapon_id).GetLabel() == "knife"))) {
-        if(RangedRandomFloat(0.0f, 1.0f) > p_aggression * game_difficulty * 0.04) {
+        if(RangedRandomFloat(0.0f, 1.0f) > p_aggression * AIODifficulty() * 0.04) {
             return false;
         }
 
@@ -2497,7 +2498,7 @@ bool DeflectWeapon() {
             knife_catch_probability *= 0.4;
         }
 
-        knife_catch_probability *= g_weapon_catch_skill * mix(0.5, 1.0, game_difficulty);
+        knife_catch_probability *= g_weapon_catch_skill * mix(0.5, 1.0, AIODifficulty());
 
         if(RangedRandomFloat(0.0f, 1.0f) > knife_catch_probability) {
             return false;
@@ -2539,7 +2540,7 @@ bool WantsToStartActiveBlock(const Timestep &in ts) {
         }
 
         // DebugText("temp_block_skill", "temp_block_skill: " + temp_block_skill, 2.0f);
-        temp_block_skill *= mix(0.1, 1.0, game_difficulty * game_difficulty);
+        temp_block_skill *= mix(0.1, 1.0, AIODifficulty() * AIODifficulty());
 
         if(RangedRandomFloat(0.0f, 1.0f) > temp_block_skill) {
             block_delay += 0.4f;
@@ -2578,6 +2579,8 @@ bool WantsToDodge(const Timestep &in ts) {
         }
 
         temp_block_skill = 1.0 - pow((1.0 - temp_block_skill), temp_block_skill_power);
+
+        if(aio_on) temp_block_skill *= aio_skill_scale;  // (its own skill: ai/skill.as)
 
         if(RangedRandomFloat(0.0f, 1.0f) > temp_block_skill) {
             dodge_delay += 0.4f;
@@ -3232,7 +3235,7 @@ vec3 GetDodgeDirection() {
 }
 
 vec3 GetChaseTargetPosition(vec3 &out target_react_pos) {
-    float target_react_time = aio_on ? mix(0.15f, 0.04f, game_difficulty) : 0.1f;  // How slow AI is to react to changes
+    float target_react_time = aio_on ? mix(0.15f, 0.04f, AIODifficulty()) : 0.1f;  // How slow AI is to react to changes
     target_react_pos = target_history.GetPos(time - target_react_time);
     vec3 target_react_vel = target_history.GetVel(time - target_react_time);
 

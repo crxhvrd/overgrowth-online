@@ -45,7 +45,53 @@ namespace {
 const char* suffix = "_image_sample_cache";
 }
 
-ImageSampler::ImageSampler(AssetManager* owner, uint32_t asset_id) : Asset(owner, asset_id) {
+// The colour of a DXT1 or DXT5 file's largest picture, RGBA, rows as in the file. The game ships some
+// textures only so (the machete's and the rats' throwing blade's sharpness), and stb can't read them:
+// these weapons crashed the game.
+static bool ReadCompressed(const char* path, int* width, int* height, std::vector<uint8_t>* rgba) {
+    FILE* file = my_fopen(path, "rb");
+    if (!file) return false;
+    CacheFile::ScopedFileCloser file_closer(file);
+    uint8_t head[128];
+    if (fread(head, 1, sizeof(head), file) != sizeof(head) || std::memcmp(head, "DDS ", 4) != 0) return false;
+    uint32_t h, w;
+    std::memcpy(&h, head + 12, 4);
+    std::memcpy(&w, head + 16, 4);
+    size_t block_size = std::memcmp(head + 84, "DXT1", 4) == 0 ? 8 : std::memcmp(head + 84, "DXT5", 4) == 0 ? 16 : 0;
+    if (block_size == 0 || w == 0 || h == 0 || w > 16384 || h > 16384) return false;
+    uint32_t across = (w + 3) / 4, down = (h + 3) / 4;
+    std::vector<uint8_t> blocks((size_t)across * down * block_size);
+    if (fread(blocks.data(), 1, blocks.size(), file) != blocks.size()) return false;
+    rgba->assign((size_t)w * h * 4, 255);
+    for (uint32_t by = 0; by < down; ++by) {
+        for (uint32_t bx = 0; bx < across; ++bx) {
+            const uint8_t* b = &blocks[((size_t)by * across + bx) * block_size + block_size - 8];  // (DXT5: alpha first)
+            int c[2] = {b[0] | b[1] << 8, b[2] | b[3] << 8};
+            uint8_t colours[4][3];
+            for (int i = 0; i < 2; ++i) {
+                colours[i][0] = (uint8_t)((c[i] >> 11) * 255 / 31);
+                colours[i][1] = (uint8_t)((c[i] >> 5 & 63) * 255 / 63);
+                colours[i][2] = (uint8_t)((c[i] & 31) * 255 / 31);
+            }
+            bool four = block_size == 16 || c[0] > c[1];
+            for (int k = 0; k < 3; ++k) {
+                int p = colours[0][k], q = colours[1][k];
+                colours[2][k] = (uint8_t)(four ? (2 * p + q) / 3 : (p + q) / 2);
+                colours[3][k] = (uint8_t)(four ? (p + 2 * q) / 3 : 0);
+            }
+            for (uint32_t y = 0; y < 4 && by * 4 + y < h; ++y) {
+                for (uint32_t x = 0; x < 4 && bx * 4 + x < w; ++x) {
+                    std::memcpy(&(*rgba)[((size_t)(by * 4 + y) * w + bx * 4 + x) * 4], colours[b[4 + y] >> (2 * x) & 3], 3);
+                }
+            }
+        }
+    }
+    *width = w;
+    *height = h;
+    return true;
+}
+
+ImageSampler::ImageSampler(AssetManager* owner, uint32_t asset_id) : Asset(owner, asset_id), sub_error(0) {
 }
 
 vec4 ImageSampler::GetInterpolatedColorUV(float x, float y) const {
@@ -103,7 +149,7 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
     if (loaded_cache == false) {
         char abs_path[kPathSize];
         ModID modsource;
-        if (FindImagePath(path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kWriteDir | kModWriteDirs, true, NULL, false, false, &modsource) == -1) {
+        if (FindImagePath(path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kWriteDir | kModWriteDirs, true, NULL, false, true, &modsource) == -1) {  // (a texture shipped converted only: see ReadCompressed)
             return kLoadErrorMissingFile;
         }
         LOGI << "Loading " << abs_path << std::endl;
@@ -113,6 +159,19 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
         }
         */
 
+        std::vector<uint8_t> rgba;
+        if (ReadCompressed(abs_path, &width_, &height_, &rgba)) {
+            // (GetPixel goes down a column at a time, from the bottom: as the game's own cache files)
+            pixels_.resize((size_t)width_ * height_);
+            for (int x = 0; x < width_; ++x) {
+                for (int y = 0; y < height_; ++y) {
+                    std::memcpy(&pixels_[(size_t)x * height_ + y], &rgba[((size_t)(height_ - 1 - y) * width_ + x) * 4], 4);
+                }
+            }
+            modsource_ = modsource;
+            return kLoadOk;
+        }
+
         int n = 0;
         // Tell stb_image that we want 4 components (RGBA)
         stbi_uc* data = stbi_load(abs_path, &width_, &height_, &n, 4);
@@ -120,6 +179,7 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
         // stbi will always ensure that the total output channels will match the specified (4); 'n' will contain the source images' channels
         // So we only need to throw an error if the data doesn't exist, it's format is guaranteed
         if (data == nullptr) {  // || n != 4
+            sub_error = 1;
             return kLoadErrorGeneralFileError;
         }
 
@@ -141,7 +201,7 @@ const char* ImageSampler::GetLoadErrorString() {
         case 0:
             return "";
         default:
-            return stbi_failure_reason();
+            return stbi_failure_reason() ? stbi_failure_reason() : "";
     }
 }
 

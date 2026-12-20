@@ -16,6 +16,8 @@ vsync:                  0
 limit_fps_in_game:      false
 max_frame_rate:         60
 simple_shadows:         1
+cull_areas:             1
+cull_check:             0
 blood:                  2
 blood_color:            0.4 0 0
 multisample:            1

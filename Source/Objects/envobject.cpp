@@ -28,6 +28,7 @@
 #include <Utility/assert.h>
 #include <Utility/compiler_macros.h>
 
+#include <Graphics/temporal.h>
 #include <Graphics/graphics.h>
 #include <Graphics/particles.h>
 #include <Graphics/camera.h>
@@ -171,6 +172,7 @@ EnvObject::EnvObject() : bullet_object_(NULL),
 }
 
 void EnvObject::UpdateParentHierarchy() {
+    if (scenegraph_) scenegraph_->EnvChanged(this);
     bool found_movement_object = false;
     Object* obj = this;
     while (obj->parent) {
@@ -205,6 +207,11 @@ const MaterialEvent& EnvObject::GetMaterialEvent(const std::string& the_event, c
     MaterialRef material = ofr_material;
     return material->GetEvent(the_event, mod);
 }
+
+bool EnvObject::hide_small = false;
+float EnvObject::lod_band = 0.0f;
+vec3 EnvObject::lod_shift(0.0f);
+bool EnvObject::own_centred_models = false;
 
 EnvObject::~EnvObject() {
     ++g_grass_occluders_version;
@@ -309,7 +316,7 @@ static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, V
 
 void AfterDrawInstancesImpl();
 
-void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type) {
+void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type, EnvInstanceData* shared) {
     if (g_debug_runtime_disable_env_object_draw_instances) {
         return;
     }
@@ -572,6 +579,18 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         model->createVBO();
     }
 
+    if (hide_small) {  // (Overgrowth Online: DrawLimits, for envobject.vert's LOD_FADE)
+        shaders->SetUniformVec4("lod_range", vec4(ofr->draw_near, ofr->draw_far, lod_band, ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f));
+        shaders->SetUniformVec3("lod_eye", ActiveCameras::Get()->GetPos() + lod_shift);
+        static int lod_frame = 0;
+        static float lod_time = -1.0f;
+        if (lod_time != timer->wall_time) {  // (another pattern each frame where a temporal pass averages them)
+            lod_time = timer->wall_time;
+            lod_frame = (lod_frame + 1) % 64;
+        }
+        shaders->SetUniformFloat("lod_frame", Temporal::Enabled() ? (float)lod_frame : 0.0f);
+    }
+
     int vertex_version_major, vertex_version_minor, fragment_version_major, fragment_version_minor;
     shaders->GetProgramOvergrowthVersion(the_shader, vertex_version_major, vertex_version_minor, fragment_version_major, fragment_version_minor);
     bool shader_is_v1_5_or_greater = vertex_version_major >= 1 && vertex_version_minor >= 5 && fragment_version_major >= 1 && fragment_version_minor >= 5;
@@ -659,106 +678,124 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
             }
 
             int to_draw = min(kBatchSize, num_instances - i);
-            PROFILER_ENTER(g_profiler_ctx, "Setup batch data");
-            for (int j = 0; j < to_draw; ++j) {
-                EnvObject* obj = instance_array[i + j];
-                PlantComponent* plant_component = obj->plant_component_.get();
-                {
+            {
+                PROFILER_ZONE(g_profiler_ctx, "Setup batch data");
+                for (int j = 0; j < to_draw; ++j) {
+                    EnvObject* obj = instance_array[i + j];
+                    EnvInstanceData* data = shared && shader_is_v1_5_or_greater ? &shared[i + j] : nullptr;
+                    if (data && data->ready) {
+                        *model_translation_attrib = data->translation;
+                        *model_scale = data->scale;
+                        *model_rotation_quat = data->rotation;
+                        *color_tint = data->tint;
+                        *detail_scale = data->detail;
+                    } else {
+                        PlantComponent* plant_component = obj->plant_component_.get();
+                        {
+                            if (shader_is_v1_5_or_greater) {
+                                // For shaders v1.5 or greater
+                                *model_scale = obj->scale_;
+                                *model_rotation_quat = *(vec4*)&obj->GetRotation();
+                                *model_translation_attrib = obj->translation_;
+                                if (plant_component && plant_component->IsActive()) {
+                                    // TODO: This used to calculate a pivot. Is that important anymore, or can it just rotate around its origin?
+                                    // if(!plant_component->IsPivotCalculated()){
+                                    //    plant_component->SetPivot(*scenegraph_->bullet_world_,
+                                    //        obj->sphere_center_, obj->sphere_radius_);
+                                    //}
+                                    quaternion plant_rotation = plant_component->GetQuaternion(obj->sphere_radius_) * obj->GetRotation();
+                                    *model_rotation_quat = *(vec4*)&plant_rotation;
+                                }
+                            } else {
+                                // For legacy shaders
+                                *model_mat = obj->transform_;
+                                if (plant_component && plant_component->IsActive()) {
+                                    if (!plant_component->IsPivotCalculated()) {
+                                        plant_component->SetPivot(*scenegraph_->bullet_world_,
+                                                                  obj->sphere_center_, obj->sphere_radius_);
+                                    }
+                                    const vec3& pivot = plant_component->GetPivot();
+
+                                    mat4 base_mat = obj->transform_;
+                                    vec3 base_trans = base_mat.GetTranslationPart();
+                                    base_mat.SetTranslationPart(base_trans - pivot);
+                                    mat4 transform = plant_component->GetTransform(obj->sphere_radius_) * base_mat;
+                                    transform.AddTranslation(pivot - base_trans);
+                                    transform.AddTranslation(base_trans);
+                                    *model_mat = transform;
+                                }
+                            }
+                        }
+                        {
+                            *color_tint = obj->GetDisplayTint();
+                            if (plant_component) {
+                                (*color_tint)[3] = plant_component->GetPlantShake(obj->sphere_radius_);
+                            } else {
+                                (*color_tint)[3] = 0.0f;
+                            }
+                            if (attached_ != NULL) {
+                                (*color_tint)[3] = -1.0f;
+                            }
+                        }
+                        {
+                            vec4 scale = obj->GetScale();
+                            float scaled_up = max(scale[0], max(scale[1], scale[2]));
+                            float texel_scale = scaled_up / model->texel_density * 0.15f;
+                            vec4 scale_vec(1.0f);
+                            for (int k = 0; k < (int)ofr->m_detail_map_scale.size(); ++k) {
+                                scale_vec[k] = texel_scale * ofr->m_detail_map_scale[k];
+                            }
+                            *detail_scale = scale_vec;
+                        }
+                        if (data) {
+                            data->translation = *model_translation_attrib;
+                            data->scale = *model_scale;
+                            data->rotation = *model_rotation_quat;
+                            data->tint = *color_tint;
+                            data->detail = *detail_scale;
+                            data->ready = true;
+                        }
+                    }
+
                     if (shader_is_v1_5_or_greater) {
                         // For shaders v1.5 or greater
-                        *model_scale = obj->scale_;
-                        *model_rotation_quat = *(vec4*)&obj->GetRotation();
-                        *model_translation_attrib = obj->translation_;
-                        if (plant_component && plant_component->IsActive()) {
-                            // TODO: This used to calculate a pivot. Is that important anymore, or can it just rotate around its origin?
-                            // if(!plant_component->IsPivotCalculated()){
-                            //    plant_component->SetPivot(*scenegraph_->bullet_world_,
-                            //        obj->sphere_center_, obj->sphere_radius_);
-                            //}
-                            quaternion plant_rotation = plant_component->GetQuaternion(obj->sphere_radius_) * obj->GetRotation();
-                            *model_rotation_quat = *(vec4*)&plant_rotation;
+                        ++model_translation_attrib;
+
+                        if (attrib_envobj_instancing) {
+                            ++model_scale;
+                            ++model_rotation_quat;
+                            ++color_tint;
+                            ++detail_scale;
+                        } else {
+                            model_scale = (vec3*)((uintptr_t)model_scale + 64);
+                            model_rotation_quat = (vec4*)((uintptr_t)model_rotation_quat + 64);
+                            color_tint = (vec4*)((uintptr_t)color_tint + 64);
+                            detail_scale = (vec4*)((uintptr_t)detail_scale + 64);
                         }
                     } else {
                         // For legacy shaders
-                        *model_mat = obj->transform_;
-                        if (plant_component && plant_component->IsActive()) {
-                            if (!plant_component->IsPivotCalculated()) {
-                                plant_component->SetPivot(*scenegraph_->bullet_world_,
-                                                          obj->sphere_center_, obj->sphere_radius_);
+                        memcpy(&model_rotation_mat[0], &(obj->rotation_mat_), sizeof(vec4) * 3);
+
+                        model_mat = (mat4*)((uintptr_t)model_mat + 144);
+                        model_rotation_mat = (vec4*)((uintptr_t)model_rotation_mat + 144);
+                        color_tint = (vec4*)((uintptr_t)color_tint + 144);
+                        detail_scale = (vec4*)((uintptr_t)detail_scale + 144);
+                    }
+
+                    if (g_draw_collision) {
+                        if (obj->normal_override_buffer_dirty) {
+                            if (!obj->normal_override_buffer.valid()) {
+                                obj->normal_override_buffer = Textures::Instance()->makeBufferTexture(obj->normal_override.size() * 4 * 3, GL_RGB32F);
                             }
-                            const vec3& pivot = plant_component->GetPivot();
-
-                            mat4 base_mat = obj->transform_;
-                            vec3 base_trans = base_mat.GetTranslationPart();
-                            base_mat.SetTranslationPart(base_trans - pivot);
-                            mat4 transform = plant_component->GetTransform(obj->sphere_radius_) * base_mat;
-                            transform.AddTranslation(pivot - base_trans);
-                            transform.AddTranslation(base_trans);
-                            *model_mat = transform;
+                            UpdateNormalOverride(obj, model);
+                            PROFILER_ZONE(g_profiler_ctx, "UpdateNormalOverride buffer texture");
+                            Textures::Instance()->updateBufferTexture(obj->normal_override_buffer, obj->normal_override.size() * 4 * 3, &obj->normal_override[0]);
+                            obj->normal_override_buffer_dirty = false;
                         }
+                        textures->bindTexture(obj->normal_override_buffer, TEX_LIGHT_DECAL_DATA_BUFFER);
                     }
-                }
-                {
-                    *color_tint = obj->GetDisplayTint();
-                    if (plant_component) {
-                        (*color_tint)[3] = plant_component->GetPlantShake(obj->sphere_radius_);
-                    } else {
-                        (*color_tint)[3] = 0.0f;
-                    }
-                    if (attached_ != NULL) {
-                        (*color_tint)[3] = -1.0f;
-                    }
-                }
-                {
-                    vec4 scale = obj->GetScale();
-                    float scaled_up = max(scale[0], max(scale[1], scale[2]));
-                    float texel_scale = scaled_up / model->texel_density * 0.15f;
-                    vec4 scale_vec(1.0f);
-                    for (int k = 0; k < (int)ofr->m_detail_map_scale.size(); ++k) {
-                        scale_vec[k] = texel_scale * ofr->m_detail_map_scale[k];
-                    }
-                    *detail_scale = scale_vec;
-                }
-
-                if (shader_is_v1_5_or_greater) {
-                    // For shaders v1.5 or greater
-                    ++model_translation_attrib;
-
-                    if (attrib_envobj_instancing) {
-                        ++model_scale;
-                        ++model_rotation_quat;
-                        ++color_tint;
-                        ++detail_scale;
-                    } else {
-                        model_scale = (vec3*)((uintptr_t)model_scale + 64);
-                        model_rotation_quat = (vec4*)((uintptr_t)model_rotation_quat + 64);
-                        color_tint = (vec4*)((uintptr_t)color_tint + 64);
-                        detail_scale = (vec4*)((uintptr_t)detail_scale + 64);
-                    }
-                } else {
-                    // For legacy shaders
-                    memcpy(&model_rotation_mat[0], &(obj->rotation_mat_), sizeof(vec4) * 3);
-
-                    model_mat = (mat4*)((uintptr_t)model_mat + 144);
-                    model_rotation_mat = (vec4*)((uintptr_t)model_rotation_mat + 144);
-                    color_tint = (vec4*)((uintptr_t)color_tint + 144);
-                    detail_scale = (vec4*)((uintptr_t)detail_scale + 144);
-                }
-
-                if (g_draw_collision) {
-                    if (obj->normal_override_buffer_dirty) {
-                        if (!obj->normal_override_buffer.valid()) {
-                            obj->normal_override_buffer = Textures::Instance()->makeBufferTexture(obj->normal_override.size() * 4 * 3, GL_RGB32F);
-                        }
-                        UpdateNormalOverride(obj, model);
-                        PROFILER_ZONE(g_profiler_ctx, "UpdateNormalOverride buffer texture");
-                        Textures::Instance()->updateBufferTexture(obj->normal_override_buffer, obj->normal_override.size() * 4 * 3, &obj->normal_override[0]);
-                        obj->normal_override_buffer_dirty = false;
-                    }
-                    textures->bindTexture(obj->normal_override_buffer, TEX_LIGHT_DECAL_DATA_BUFFER);
                 }
             }
-            PROFILER_LEAVE(g_profiler_ctx);  // Setup batch data
             {
                 if (shader_is_v1_5_or_greater) {
                     env_object_model_translation_instance_vbo.Fill(sizeof(vec3) * to_draw, &model_translation_buffer[0]);
@@ -847,9 +884,7 @@ void EnvObject::PreDrawCamera(float curr_game_time) {
         return;
     }
 
-    for (auto& detail_object_surface : detail_object_surfaces) {
-        detail_object_surface->PreDrawCamera(transform_);
-    }
+    DetailObjectSurface::PreDrawLayers(detail_object_surfaces, transform_);
 }
 
 void EnvObject::UpdateDetailScale() {
@@ -922,6 +957,7 @@ void EnvObject::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_plan
 void EnvObject::SetEnabled(bool val) {
     if (val != enabled_) {
         Object::SetEnabled(val);
+        if (scenegraph_) scenegraph_->EnvChanged(this);
         if (!enabled_) {
             RemovePhysicsShape();
         } else {
@@ -1175,6 +1211,7 @@ void EnvObject::UpdateBoundingSphere() {
     vec3 radius_vec = box_.dims * 0.5f;
     sphere_radius_ = length(transform_.GetRotatedvec3(radius_vec));
     sphere_center_ = GetTranslation();
+    if (scenegraph_) scenegraph_->EnvChanged(this);
 }
 
 int EnvObject::lineCheck(const vec3& start, const vec3& end, vec3* point, vec3* normal) {
@@ -1279,6 +1316,7 @@ const MaterialParticle& EnvObject::GetMaterialParticle(const std::string& type, 
 }
 
 bool EnvObject::Load(const std::string& type_file) {
+    if (scenegraph_) scenegraph_->EnvChanged(this, true);
     bool ret = true;
     Textures* textures = Textures::Instance();
     textures->setWrap(GL_REPEAT);
@@ -1460,13 +1498,14 @@ void EnvObject::LoadModel() {
     if (!csg_modified_) {
         int old_model_id = model_id_;
         if (NeedsWindingFlip(GetScale())) {
-            model_id_ = Models::Instance()->loadFlippedModel(ofr->model_name.c_str(), flags);
+            model_id_ = own_centred_models ? Models::Instance()->loadModel(ofr->model_name, flags | _MDL_FLIP_FACES, ofr->model_name + "_centred_flipped") : Models::Instance()->loadFlippedModel(ofr->model_name.c_str(), flags);
             winding_flip = true;
         } else {
-            model_id_ = Models::Instance()->loadModel(ofr->model_name.c_str(), flags);
+            model_id_ = Models::Instance()->loadModel(ofr->model_name, flags, own_centred_models ? ofr->model_name + "_centred" : std::string());
             winding_flip = false;
         }
         if (old_model_id != -1 && old_model_id != model_id_) {
+            if (scenegraph_) scenegraph_->EnvChanged(this, true);
             physics_recalc = true;
         }
     }
@@ -1480,6 +1519,7 @@ void EnvObject::LoadModel() {
 }
 
 void EnvObject::SetCSGModified() {
+    if (scenegraph_) scenegraph_->EnvChanged(this);
     csg_modified_ = true;
     RemovePhysicsShape();
 
@@ -1489,6 +1529,7 @@ void EnvObject::SetCSGModified() {
 }
 
 void EnvObject::Reload() {
+    if (scenegraph_) scenegraph_->EnvChanged(this, true);
     if (ofr->color_tint != base_color_tint) {
         base_color_tint = ofr->color_tint;
     }
@@ -1794,6 +1835,7 @@ bool EnvObject::SetFromDesc(const EntityDescription& desc) {
             vec3 max = model.max_coords;
             box_.center = model.center_coords;
             box_.dims = max - min;
+            if (scenegraph_) UpdateBoundingSphere();
         }
     }
     return ret;
@@ -1825,6 +1867,7 @@ void EnvObject::ReceiveObjectMessageVAList(OBJECT_MSG::Type type, va_list args) 
 }
 
 void EnvObject::CalculateDisplayTint_() {
+    if (scenegraph_) scenegraph_->EnvChanged(this);
     cached_combined_tint_ = color_tint_component_.tint_ * (1.0f + color_tint_component_.overbright_ * 0.3f) * base_color_tint;
 }
 
