@@ -340,10 +340,15 @@ def players(inst):
 def unit_tests(ctx):
     """The engine unit tests (tut), ours included."""
     import subprocess
-    from .instance import EXE, ROOT, RUN_DIR
+    from .instance import exe_and_dir, RUN_DIR
+    exe, work = exe_and_dir()
     wd = f"{RUN_DIR}/unittests/writedir/"
     os.makedirs(wd, exist_ok=True)
-    res = subprocess.run([EXE, "--write-dir", wd, "--working-dir", ROOT + "/", "--run-unit-tests"],
+    args = [exe, "--write-dir", wd, "--working-dir", work + "/", "--run-unit-tests"]
+    extra = os.environ.get("OGMP_EXTRA", "")
+    if extra:
+        args = subprocess.list2cmdline(args) + " " + extra
+    res = subprocess.run(args, cwd=work,
                          capture_output=True, text=True, timeout=120)
     out = res.stdout + res.stderr
     open(f"{ctx.out_dir}/unit_tests.txt", "w", encoding="utf-8").write(out)
@@ -353,9 +358,11 @@ def unit_tests(ctx):
             name, marks = line.split(":", 1)
             groups[name.strip()] = marks.strip()
     summary = next((l for l in out.splitlines() if l.startswith("tests summary")), "no summary")
-    ours = {k: v for k, v in groups.items() if k in ("ClockSync", "CharSnapshot")}
+    ours = {k: v for k, v in groups.items() if k in ("ClockSync", "CharSnapshot", "Jobs")}
     upstream_known = {"Modloading"}  # already failing upstream (error-string test)
     failed = [k for k, v in groups.items() if ("F" in v or "E" in v) and k not in upstream_known]
+    if "Jobs" not in ours:
+        failed.append("Jobs (missing)")
     passed = bool(ours) and not failed
     return {"passed": passed, "metrics": {"summary": summary, **{f"group_{k}": v for k, v in groups.items()}},
             "notes": [f"failed group: {k}" for k in failed] or ["ours: " + ", ".join(ours)]}
@@ -870,18 +877,16 @@ def _coop_weapons(ctx):
 SCENARIOS["coop_weapons"] = _coop_weapons
 
 
-def _perf_scenes(ctx):
-    from .perf_suite import perf_scenes
-    return perf_scenes(ctx)
+def _perf(name):
+    def run(ctx):
+        from .perf_suite import benchmark
+        return benchmark(ctx, name)
+    return run
 
 
-def _perf_profile(ctx):
-    from .perf_suite import perf_profile
-    return perf_profile(ctx)
-
-
-SCENARIOS["perf_scenes"] = _perf_scenes
-SCENARIOS["perf_profile"] = _perf_profile
+for _case in ("scenes", "profile", "story", "land", "land_walk", "forest", "battle_16", "battle_48",
+              "battle_96", "ragdolls", "particles", "rt", "online", "stucco"):
+    SCENARIOS["perf_" + _case] = _perf(_case)
 
 
 def _arena_stress(ctx):

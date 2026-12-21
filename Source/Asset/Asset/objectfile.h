@@ -42,6 +42,9 @@ class ObjectFile : public AssetInfo {
     std::string color_map;
     std::string normal_map;
     std::string translucency_map;
+    std::string pbr_map;  // Overgrowth Online: <MaterialMap>, or the one beside the colour map (Graphics/pbr_material.h)
+    bool pbr_always = false;  // (its file names a <MaterialMap>: physically based in every level)
+    std::vector<std::string> m_detail_pbr_maps;  // (a layer's, "" for none)
     std::string shader_name;
     std::string wind_map;
     std::string sharpness_map;
@@ -74,6 +77,7 @@ class ObjectFile : public AssetInfo {
     TextureAssetRef color_map_texture;
     TextureAssetRef normal_map_texture;
     TextureAssetRef translucency_map_texture;
+    TextureAssetRef pbr_map_texture;
 
     ObjectFile(AssetManager* owner, uint32_t asset_id);
 

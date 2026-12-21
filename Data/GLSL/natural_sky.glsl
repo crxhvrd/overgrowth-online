@@ -103,7 +103,10 @@ float cloud_phase(float mu) {
     return mix(q, p, 0.45) / (4.0 * kPi);
 }
 
+float sky_clear = 1.0;  // how much of what lies behind the clouds is seen, after natural_sky: the sun's disc goes there
+
 vec3 natural_sky(vec3 d, vec3 sun, float seed) {
+    sky_clear = 1.0;
     const float kSun = 7.4;  // (with the film curve of the final step: the sky overhead as the reference has it)
     d = normalize(vec3(d.x, max(d.y, 0.0005), d.z));
     vec3 o = vec3(0.0, kEarth + 300.0, 0.0), through;
@@ -124,6 +127,7 @@ vec3 natural_sky(vec3 d, vec3 sun, float seed) {
         float ice = smoothstep(0.42, 0.95, wisps) * patches * 0.75 * smoothstep(0.0, 0.10, d.y);
         vec3 lit = sun_here * (0.075 + 0.13 * cloud_phase(mu) * 4.0) + overhead * 0.6;
         sky = mix(sky, lit, ice);
+        sky_clear *= 1.0 - 0.7 * ice;
     }
 
     // the heaps
@@ -161,6 +165,7 @@ vec3 natural_sky(vec3 d, vec3 sun, float seed) {
                 vec3 air_through, air = sky_air(d, sun, seen / weight, air_through) * kSun;
                 float far_fade = smoothstep(45000.0, 22000.0, start);
                 sky = mix(sky, sky * clear + (light * air_through + air * (1.0 - clear)), far_fade);
+                sky_clear *= mix(1.0, clear, far_fade);
             }
         }
     }

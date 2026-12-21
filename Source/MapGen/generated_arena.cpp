@@ -43,7 +43,7 @@ void DeleteGeneratedArenas() {
 }
 
 std::string EnsureForestTrees() {
-    static const char* kVersion = "5";  // (change it with tree_baker.cpp: players' trees are then made again)
+    static const char* kVersion = "6";  // (change it with tree_baker.cpp: players' trees are then made again)
     const std::string write = GetWritePath(CoreGameModID), list = write + "Data/Objects/Forest/trees.json", stamp = write + "Data/Objects/Forest/version.txt";
     std::string have;
     std::ifstream(std::filesystem::u8path(stamp)) >> have;

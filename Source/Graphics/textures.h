@@ -69,6 +69,8 @@
 #define TEX_BONES 20  // Overgrowth Online: GPU skinning's bones (a buffer texture over the frame ring)
 #define TEX_RT_LIGHTING 21  // Overgrowth Online (RT): the sun's shadow and ambient occlusion, ray traced (Raytrace, envobject #RT_LIGHTING)
 #define TEX_RT_GI 22        // Overgrowth Online (RT): global illumination, ray traced and denoised (Raytrace, envobject #RT_GI): SH0
+#define TEX_PBR 24           // Overgrowth Online: the material map (occlusion, roughness, metalness)
+#define TEX_PBR_LAYERS 25    // ... the layers', an array
 #define TEX_RT_GI_SH1 23    // ... and its SH1 (the colour pass resolves the two with its own normals)
 
 //-----------------------------------------------------------------------------
@@ -207,6 +209,7 @@ class Textures {
 
     TextureRef detail_color_texture_ref;
     TextureRef detail_normal_texture_ref;
+    TextureRef detail_pbr_texture_ref;
 
     std::list<GLuint> deferred_delete_textures;
 
@@ -340,6 +343,7 @@ class Textures {
 
     TextureRef getDetailColorArray();
     TextureRef getDetailNormalArray();
+    TextureRef getDetailPbrArray();  // Overgrowth Online: the layers' material maps (Graphics/pbr_material.h)
 
     std::string generateTextureName(const char* pre);
 

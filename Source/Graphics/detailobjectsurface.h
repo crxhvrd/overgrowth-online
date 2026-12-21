@@ -155,6 +155,10 @@ class DetailObjectSurface {
     std::vector<Tile> tiles;
     struct Work;
     void PrepareTiles(const mat4& transform, Work& work);
+    template <typename Covered, typename Emit>
+    void GenerateGrass(const TriInt& coords, const DOPatch& patch, const mat4& transform, float keep,
+                       const ImageSampler& sampler, bool reduced, const Covered& covered, const Emit& emit) const;
+    void CommitGrass(const TriInt& coords, DOPatch& patch);
     int bounding_box[6];
     DrawBatch batch;
     TextureAssetRef base_color_ref;
@@ -180,6 +184,7 @@ class DetailObjectSurface {
     int occluder_generation = 0;  // (Overgrowth Online: which props its grass was placed around)
     bool double_sided;
     bool merged_patch = false;  // (Overgrowth Online: its model is many blades in one mesh: IsBladePatch)
+    bool big_plant = false;     // (a plant over 1.5 m across: out of the RT scene, as a merged patch is)
     bool is_plant = false;  // (Overgrowth Online: grass and ground cover; thinned far out)
 
    public:
@@ -195,7 +200,7 @@ class DetailObjectSurface {
     void Cluster();
     // (depth_only: the depth prepass's, its cut-out alone: Overgrowth Online RT traces from it)
     void Draw(const mat4 &transform, DetailObjectShaderType shader_type, vec3 color_tint, const TextureRef &light_cube, LightProbeCollection *light_probe_collection, SceneGraph *scenegraph, bool depth_only = false);
-    TriInt GetTriInt(const vec3 &pos);
+    static TriInt GetTriInt(const vec3 &pos);
     void GetTrisInPatches(mat4 transform);
     void CalcPatchInstances(const TriInt &coords, DOPatch &patch, mat4 transform);
     void ClearPatch(DOPatch &patch);
@@ -221,7 +226,9 @@ class DetailObjectSurface {
     float BatchHeight() const { return bm.height; }
     float ViewDist() const { return view_dist; }
     void DrawDistances(float& near_dist, float& far_dist) const;  // (this frame's, the field of view in)
+    float SinkDistanceLimit() const;  // zero for plants, otherwise the denominator of DistanceSink
     float DistanceSink(float d) const;                            // (as envobject.vert sinks a blade at d)
     bool DoubleSided() const { return double_sided; }
     bool MergedPatch() const { return merged_patch; }
+    bool RtLeftOut() const { return merged_patch || big_plant; }  // (not in the RT prepass or scene: it takes its ground's light)
 };

@@ -22,6 +22,7 @@
 //-----------------------------------------------------------------------------
 #include "itemobject.h"
 
+#include <Graphics/pbr_material.h>
 #include <Graphics/shaders.h>
 #include <Graphics/models.h>
 #include <Graphics/sky.h>
@@ -1326,6 +1327,9 @@ void ItemObject::DrawItem(const mat4& proj_view_matrix, Object::DrawType type) {
     batch_.SetStartState();
 
     if (type == Object::kFullDraw) {
+        if (g_pbr_level) {
+            shaders->SetUniformVec4("pbr_material", vec4(0.5f, 0.0f, 0.04f, ofc_->pbr_map_texture.valid() ? 1.0f : 0.0f));
+        }
         TextureRef blood_tex = blood_surface_.blood_tex;
         if (blood_tex.valid()) {
             Textures::Instance()->bindTexture(blood_tex, 6);
@@ -1526,6 +1530,9 @@ void ItemObject::Load(const std::string& item_path) {
         TextureAssetRef tex = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofc_->color_map, PX_SRGB, 0x0);
         batch_.texture_ref[0] = tex->GetTextureRef();
         textures_.push_back(tex);
+    }
+    if (ofc_->pbr_map_texture.valid()) {  // (Overgrowth Online: read where #PBR is on)
+        batch_.texture_ref[TEX_PBR] = ofc_->pbr_map_texture->GetTextureRef();
     }
     if (!ofc_->normal_map.empty()) {
         TextureAssetRef tex = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofc_->normal_map);

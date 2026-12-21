@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "riggedobject.h"
 
+#include <Graphics/pbr_material.h>
 #include <map>
 
 #include <Graphics/vboringcontainer.h>
@@ -93,6 +94,8 @@
 #include <Logging/logdata.h>
 #include <Utility/assert.h>
 #include <Threading/thread_sanity.h>
+#include <Threading/job_system.h>
+#include <algorithm>
 #include <Sound/sound.h>
 #include <Editors/map_editor.h>
 #include <Memory/allocation.h>
@@ -478,7 +481,13 @@ mat4 RiggedObject::NetworkAttachMatrix(int bone, const quaternion& rotation, con
     return mat;
 }
 
+static bool MorphJobsEnabled() {
+    static const bool enabled = Jobs::EnabledByDefault("OGMP_MORPH_JOBS");
+    return enabled;
+}
+
 void RiggedObject::PreDrawFrame(float curr_game_time) {
+    PROFILER_RANGE_IF(rig_sample, "Rig pre-draw", 64, MorphJobsEnabled());
     Online* online = Online::Instance();
 
     if (g_debug_runtime_disable_rigged_object_pre_draw_frame) {
@@ -790,6 +799,7 @@ void RiggedObject::ClientBeforeDraw() {
 }
 
 void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawType type) {
+    PROFILER_RANGE_IF(rig_sample, "Rig draw CPU", 64, MorphJobsEnabled());
     if (g_debug_runtime_disable_rigged_object_draw) {
         return;
     }
@@ -990,6 +1000,13 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             }
             if (normal_texture_ref.valid()) {
                 textures->bindTexture(normal_texture_ref, 1);
+            }
+            if (g_pbr_level) {
+                const bool has_map = ofc.valid() && ofc->pbr_map_texture.valid();
+                shaders->SetUniformVec4("pbr_material", vec4(0.7f, 0.0f, 0.03f, has_map ? 1.0f : 0.0f));
+                if (has_map) {
+                    textures->bindTexture(ofc->pbr_map_texture, TEX_PBR);
+                }
             }
             TextureAssetRef catcher_ref;
             TextureAssetRef caster_ref;
@@ -1538,6 +1555,7 @@ void RiggedObject::ComputePose() {
 }
 
 void RiggedObject::UpdateAfterPose(float timestep) {
+    PROFILER_RANGE_IF(rig_sample, "Rig after pose", 64, MorphJobsEnabled());
     if (pose_step_ != kPoseNone) {
         // (Overgrowth Online, perf B5: ragdolled, or back on its feet, since BeforePose: another
         // character's script did it in between. The pose was for the other state: not applied,
@@ -2353,6 +2371,7 @@ bool RiggedObject::GetOnlineIncomingMorphTargetState(MorphTargetStateStorage& de
 }
 
 void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
+    PROFILER_RANGE_IF(rig_sample, "Rig morphs", 64, MorphJobsEnabled());
     Model* model = &Models::Instance()->GetModel(model_id[lod_level]);
     Online* online = Online::Instance();
 
@@ -2392,36 +2411,68 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
             }
         }
 
-        // Initialize per-vertex morph accumulators
-        for (int j = 0, len = model->vertices.size() / 3; j < len; j++) {
-            model->tex_transform_vec[j] = 0.0f;
-            model->morph_transform_vec[j] = 0.0f;
-        }
-
-        // Accumulate the effect of all active morphs
+        // Resolve model handles after PreDrawCamera (which can write the
+        // source models). Each job owns a vertex interval across ALL targets,
+        // so every vertex accumulates weights in the original order.
         Models* mi = Models::Instance();
-        int vert_id, vert_id_index;
-        for (auto morph : active_morph_targets) {
-            const Model* morph_model = &mi->GetModel(morph->model_id[lod_level]);
-            const std::vector<int>& modified_tc = morph->modified_tc[lod_level];
-            for (int j : modified_tc) {
-                vert_id = j;
-                vert_id_index = vert_id * 2;
-                model->tex_transform_vec[vert_id] +=
-                    vec2(morph_model->tex_coords[vert_id_index + 0],
-                         morph_model->tex_coords[vert_id_index + 1]) *
-                    morph->disp_weight;
+        const int vertices = (int)(model->vertices.size() / 3);
+        bool parallel = MorphJobsEnabled() && vertices >= 8192 && Jobs::WorkerCount() > 0;
+        std::vector<const Model*> sources;
+        if (parallel) {
+            sources.reserve(active_morph_targets.size());
+            for (auto morph : active_morph_targets) {
+                const auto& uv = morph->modified_tc[lod_level];
+                const auto& xyz = morph->modified_verts[lod_level];
+                // Generated in ascending order, but also loaded from cache.
+                if (!std::is_sorted(uv.begin(), uv.end()) || !std::is_sorted(xyz.begin(), xyz.end())) {
+                    parallel = false;
+                    break;
+                }
+                sources.push_back(&mi->GetModel(morph->model_id[lod_level]));
             }
-            const std::vector<int>& modified_vert = morph->modified_verts[lod_level];
-
-            for (int j : modified_vert) {
-                vert_id = j;
-                vert_id_index = vert_id * 3;
-
-                model->morph_transform_vec[vert_id][0] += morph_model->vertices[vert_id_index + 0] * morph->disp_weight;
-                model->morph_transform_vec[vert_id][1] += morph_model->vertices[vert_id_index + 1] * morph->disp_weight;
-                model->morph_transform_vec[vert_id][2] += morph_model->vertices[vert_id_index + 2] * morph->disp_weight;
+        }
+        auto blend = [&](int begin, int end) {
+            // Initialize per-vertex morph accumulators
+            for (int j = begin; j < end; j++) {
+                model->tex_transform_vec[j] = 0.0f;
+                model->morph_transform_vec[j] = 0.0f;
             }
+
+            // Accumulate the effect of all active morphs
+            size_t source = 0;
+            int vert_id, vert_id_index;
+            for (auto morph : active_morph_targets) {
+                const Model* morph_model = parallel ? sources[source++] : &mi->GetModel(morph->model_id[lod_level]);
+                const std::vector<int>& modified_tc = morph->modified_tc[lod_level];
+                auto first_modified_tc = parallel ? std::lower_bound(modified_tc.begin(), modified_tc.end(), begin) : modified_tc.begin();
+                for (auto it = first_modified_tc; it != modified_tc.end() && (!parallel || *it < end); ++it) {
+                    const int j = *it;
+                    vert_id = j;
+                    vert_id_index = vert_id * 2;
+                    model->tex_transform_vec[vert_id] +=
+                        vec2(morph_model->tex_coords[vert_id_index + 0],
+                             morph_model->tex_coords[vert_id_index + 1]) *
+                        morph->disp_weight;
+                }
+                const std::vector<int>& modified_vert = morph->modified_verts[lod_level];
+
+                auto first_modified_vert = parallel ? std::lower_bound(modified_vert.begin(), modified_vert.end(), begin) : modified_vert.begin();
+                for (auto it = first_modified_vert; it != modified_vert.end() && (!parallel || *it < end); ++it) {
+                    const int j = *it;
+                    vert_id = j;
+                    vert_id_index = vert_id * 3;
+
+                    model->morph_transform_vec[vert_id][0] += morph_model->vertices[vert_id_index + 0] * morph->disp_weight;
+                    model->morph_transform_vec[vert_id][1] += morph_model->vertices[vert_id_index + 1] * morph->disp_weight;
+                    model->morph_transform_vec[vert_id][2] += morph_model->vertices[vert_id_index + 2] * morph->disp_weight;
+                }
+            }
+        };
+        if (parallel) {
+            PROFILER_ZONE(g_profiler_ctx, "Morph vertex jobs");
+            Jobs::ParallelFor(Jobs::JobCategory::Poses, vertices, 2048, blend);
+        } else {
+            blend(0, vertices);
         }
 
         if (online->IsHosting()) {

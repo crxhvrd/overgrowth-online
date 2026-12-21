@@ -376,7 +376,7 @@ void Level::HandleCollisions(CollisionPtrMap& col_map, SceneGraph& scenegraph) {
 
     // Convert old collision ids into pointers
     {
-        PROFILER_ZONE(g_profiler_ctx, "A");
+        PROFILER_ZONE(g_profiler_ctx, "Resolve previous collisions");
         old_col_ptr_map.clear();
         {
             CollisionMap& map = old_col_map_;
@@ -397,7 +397,7 @@ void Level::HandleCollisions(CollisionPtrMap& col_map, SceneGraph& scenegraph) {
     }
 
     {
-        PROFILER_ZONE(g_profiler_ctx, "B");
+        PROFILER_ZONE(g_profiler_ctx, "Find ended collisions");
         // Check for collisions that used to be happening, and are now gone
         CollisionPtrMap::iterator oci = old_col_ptr_map.begin();
         for (; oci != old_col_ptr_map.end(); ++oci) {
@@ -438,7 +438,7 @@ void Level::HandleCollisions(CollisionPtrMap& col_map, SceneGraph& scenegraph) {
     }
 
     {
-        PROFILER_ZONE(g_profiler_ctx, "C");
+        PROFILER_ZONE(g_profiler_ctx, "Find new collisions");
         // Check for collisions that now exist
         CollisionPtrMap::iterator ci = col_map.begin();
         for (; ci != col_map.end(); ++ci) {
@@ -483,7 +483,7 @@ void Level::HandleCollisions(CollisionPtrMap& col_map, SceneGraph& scenegraph) {
     }
 
     {
-        PROFILER_ZONE(g_profiler_ctx, "D");
+        PROFILER_ZONE(g_profiler_ctx, "Store collision IDs");
         // Convert old collision pointers to ids
         CollisionPtrMap& map = col_map;
         old_col_map_.clear();
@@ -498,7 +498,7 @@ void Level::HandleCollisions(CollisionPtrMap& col_map, SceneGraph& scenegraph) {
     }
 
     {
-        PROFILER_ZONE(g_profiler_ctx, "E");
+        PROFILER_ZONE(g_profiler_ctx, "Dispatch hotspot collisions");
         // Do the delayed calls
         std::vector<std::pair<Hotspot*, MovementObject*> >::iterator exit_call_queue_it = exit_call_queue.begin();
         Online::Instance()->hotspot_event_depth++;

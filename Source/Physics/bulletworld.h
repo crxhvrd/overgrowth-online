@@ -206,6 +206,7 @@ class BulletWorld {
 
     typedef std::list<BulletObject *> BulletObjectList;
     BulletObjectList dynamic_objects_;
+    std::vector<BulletObject *> display_objects_;
     BulletObjectList static_objects_;
 
     std::vector<std::pair<BulletObject *, btTypedConstraint *> > temp_constraints_;

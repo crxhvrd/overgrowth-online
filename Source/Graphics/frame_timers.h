@@ -16,6 +16,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <Threading/job_system.h>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,50 @@ struct Zone {
     bool cpu_only = false;  // (PROFILER_ZONE: no GPU time)
 };
 
+// Render-thread totals for a completed window. Multiple views count separately.
+struct Workload {
+    uint64_t env_visited = 0, env_candidates = 0, plants_updated = 0, messages_consumed = 0;
+    uint64_t frame_visited = 0, frame_callbacks = 0, camera_visited = 0, camera_callbacks = 0;
+    uint64_t transparent_visited = 0, transparent_drawn = 0, visible_meshes = 0;
+    uint64_t grass_tiles = 0, grass_instances = 0, rt_instances = 0, particles = 0;
+};
+extern Workload workload;
+
+// Main-thread totals per CPU profiling window. These are native entry
+// points shared by AI, player scripts and, for variable reads, replication.
+struct ScriptQueries {
+    uint64_t sphere_calls = 0;
+    uint64_t sphere_contacts = 0;
+    uint64_t paths = 0;
+    uint64_t nav_rays = 0;
+    uint64_t nav_slides = 0;
+    uint64_t nav_points = 0;
+    uint64_t world_rays = 0;
+    uint64_t plant_rays = 0;
+    uint64_t character_reads = 0;
+    uint64_t int_callbacks = 0;
+    uint64_t team_checks = 0;
+    uint64_t int_reads = 0;
+    uint64_t state_reads = 0;
+    uint64_t array_reads = 0;
+    uint64_t float_reads = 0;
+    uint64_t bool_reads = 0;
+    uint64_t path_batches = 0;
+    uint64_t batched_paths = 0;
+    uint64_t closest_queries = 0;
+    uint64_t closest_candidates = 0;
+    uint64_t visibility_tests = 0;
+    uint64_t visibility_batches = 0;
+    uint64_t visibility_segments = 0;
+};
+extern ScriptQueries queries;
+extern bool count_queries;
+
 struct Snapshot {
+    uint64_t window_id = 0;
+    Jobs::Stats jobs;
+    Workload work;
+    ScriptQueries queries;
     double window_s = 0.0;
     int frames = 0;           // frames whose GPU times arrived
     double frame_ms = 0.0;    // wall time from one frame to the next

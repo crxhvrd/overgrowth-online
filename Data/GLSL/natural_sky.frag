@@ -11,5 +11,6 @@ in vec3 direction;
 out vec4 out_color;
 
 void main() {
-    out_color = vec4(natural_sky(normalize(direction), normalize(sun_dir), sky_seed), 1.0);
+    vec3 sky = natural_sky(normalize(direction), normalize(sun_dir), sky_seed);
+    out_color = vec4(sky, sky_clear);  // (read only where the sky itself is drawn, envobject.frag)
 }

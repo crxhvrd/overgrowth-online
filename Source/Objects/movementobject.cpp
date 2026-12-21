@@ -43,6 +43,7 @@
 #include <Internal/comma_separated_list.h>
 #include <Internal/checksum.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 
 #include <Math/vec2math.h>
 #include <Math/vec3math.h>
@@ -1188,58 +1189,64 @@ bool MovementObject::UpdateBeforePose(float timestep) {
     // Overgrowth Online: sounds our characters' scripts play are shared
     OwnedScriptScope owned_scope(online->IsActive() && !network_proxy);
 
-    while (message_queue.empty() == false) {
-        ReceiveMessage(message_queue.front());
-        message_queue.pop();
-    }
-
-    std::list<VoiceQueue>::iterator iter;
-    for (iter = voice_queue.begin(); iter != voice_queue.end();) {
-        VoiceQueue& vq = (*iter);
-        vq.delay -= timestep;
-        if (vq.delay <= 0.0f) {
-            si->SetVolume(voice_sound, 0.0f);
-            // si->Stop(voice_sound);
-            // SoundGroupRef sgr = SoundGroups::Instance()->ReturnRef(vq.path);
-            SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(vq.path);
-            std::string snd_path = sgr->GetSoundPath();
-            // printf("%s\n",snd_path.c_str());
-            std::string lpsnc_path = snd_path.substr(0, snd_path.size() - 4) + ".txt";
-            // printf("%s\n",lpsnc_path.c_str());
-            if (FileExistsCached(lpsnc_path, kDataPaths | kModPaths)) {  // (Overgrowth Online: remembered)
-                // LipSyncFileRef lsf_ref = LipSyncFiles::Instance()->ReturnRef(lpsnc_path.c_str());
-                LipSyncFileRef lsf_ref = Engine::Instance()->GetAssetManager()->LoadSync<LipSyncFile>(lpsnc_path.c_str());
-                rigged_object_->lipsync_reader.AttachTo(lsf_ref);
-            }
-            SoundGroupPlayInfo sgpi(*sgr, rigged_object_->GetAvgIKChainPos("head"));
-            sgpi.specific_path = snd_path;
-            sgpi.created_by_id = GetID();
-            sgpi.pitch_shift = vq.pitch;
-            sgpi.priority = _sound_priority_high;
-            if (controlled) {
-                sgpi.priority = _sound_priority_very_high;
-            }
-            voice_sound = si->CreateHandle(__FUNCTION__);
-            si->PlayGroup(voice_sound, sgpi);
-            attached_sounds.push_back(voice_sound);
-            iter = voice_queue.erase(iter);
-        } else {
-            ++iter;
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Character messages");
+        while (message_queue.empty() == false) {
+            ReceiveMessage(message_queue.front());
+            message_queue.pop();
         }
     }
 
-    for (int i = (int)attached_sounds.size() - 1; i >= 0; --i) {
-        if (!si->IsHandleValid(attached_sounds[i])) {
-            attached_sounds.erase(attached_sounds.begin() + i);
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Character voice update");
+        std::list<VoiceQueue>::iterator iter;
+        for (iter = voice_queue.begin(); iter != voice_queue.end();) {
+            VoiceQueue& vq = (*iter);
+            vq.delay -= timestep;
+            if (vq.delay <= 0.0f) {
+                si->SetVolume(voice_sound, 0.0f);
+                // si->Stop(voice_sound);
+                // SoundGroupRef sgr = SoundGroups::Instance()->ReturnRef(vq.path);
+                SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(vq.path);
+                std::string snd_path = sgr->GetSoundPath();
+                // printf("%s\n",snd_path.c_str());
+                std::string lpsnc_path = snd_path.substr(0, snd_path.size() - 4) + ".txt";
+                // printf("%s\n",lpsnc_path.c_str());
+                if (FileExistsCached(lpsnc_path, kDataPaths | kModPaths)) {  // (Overgrowth Online: remembered)
+                    // LipSyncFileRef lsf_ref = LipSyncFiles::Instance()->ReturnRef(lpsnc_path.c_str());
+                    LipSyncFileRef lsf_ref = Engine::Instance()->GetAssetManager()->LoadSync<LipSyncFile>(lpsnc_path.c_str());
+                    rigged_object_->lipsync_reader.AttachTo(lsf_ref);
+                }
+                SoundGroupPlayInfo sgpi(*sgr, rigged_object_->GetAvgIKChainPos("head"));
+                sgpi.specific_path = snd_path;
+                sgpi.created_by_id = GetID();
+                sgpi.pitch_shift = vq.pitch;
+                sgpi.priority = _sound_priority_high;
+                if (controlled) {
+                    sgpi.priority = _sound_priority_very_high;
+                }
+                voice_sound = si->CreateHandle(__FUNCTION__);
+                si->PlayGroup(voice_sound, sgpi);
+                attached_sounds.push_back(voice_sound);
+                iter = voice_queue.erase(iter);
+            } else {
+                ++iter;
+            }
         }
-    }
-    if (!rigged_object_->animated) {
-        velocity = rigged_object_->GetAvgVelocity();
-    }
-    for (unsigned long& attached_sound : attached_sounds) {
-        si->SetOcclusionPosition(attached_sound, position);
-        si->TranslatePosition(attached_sound, velocity * timestep);
-        // DebugDraw::Instance()->AddWireSphere(si->GetPosition(attached_sounds[i]), 1.0f, vec4(1.0f), _delete_on_update);
+
+        for (int i = (int)attached_sounds.size() - 1; i >= 0; --i) {
+            if (!si->IsHandleValid(attached_sounds[i])) {
+                attached_sounds.erase(attached_sounds.begin() + i);
+            }
+        }
+        if (!rigged_object_->animated) {
+            velocity = rigged_object_->GetAvgVelocity();
+        }
+        for (unsigned long& attached_sound : attached_sounds) {
+            si->SetOcclusionPosition(attached_sound, position);
+            si->TranslatePosition(attached_sound, velocity * timestep);
+            // DebugDraw::Instance()->AddWireSphere(si->GetPosition(attached_sounds[i]), 1.0f, vec4(1.0f), _delete_on_update);
+        }
     }
 
     // Overgrowth Online: not for a character another machine runs (online every
@@ -1279,6 +1286,7 @@ bool MovementObject::UpdateBeforePose(float timestep) {
     // Overgrowth Online: show the owner's stream (another player's character,
     // or on clients the host's NPCs)
     if (network_proxy) {
+        PROFILER_ZONE(g_profiler_ctx, "Proxy sample");
         CharSnapshot::Frame pose;
         if (net_buffer.Sample(OnlineClockMs(), pose)) {
             ApplyNetworkPose(pose);
@@ -1286,17 +1294,20 @@ bool MovementObject::UpdateBeforePose(float timestep) {
         }
     }
 
-    if (online->IsClient()) {
-        for (auto& it : angelscript_update) {
-            as_context->CallMPCallBack(it.first, it.second);
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Multiplayer callbacks");
+        if (online->IsClient()) {
+            for (auto& it : angelscript_update) {
+                as_context->CallMPCallBack(it.first, it.second);
+            }
+            angelscript_update.clear();
         }
-        angelscript_update.clear();
-    }
 
-    if (as_context->HasFunction(as_funcs.update_multiplayer)) {
-        ASArglist args;
-        args.Add(update_script_period);
-        as_context->CallScriptFunction(as_funcs.update_multiplayer, &args);
+        if (as_context->HasFunction(as_funcs.update_multiplayer)) {
+            ASArglist args;
+            args.Add(update_script_period);
+            as_context->CallScriptFunction(as_funcs.update_multiplayer, &args);
+        }
     }
 
     if (online->IsClient()) {
@@ -1335,21 +1346,24 @@ bool MovementObject::UpdateBeforePose(float timestep) {
         }
         return false;
     } else {
-        ActiveCameras::Set(0);
+        {
+            PROFILER_ZONE(g_profiler_ctx, "Local movement integration");
+            ActiveCameras::Set(0);
 
-        if (rigged_object_->animated) {
-            position += velocity * timestep;
-        } else {
-            position = rigged_object_->GetAvgPosition();
-            velocity = rigged_object_->GetAvgVelocity();
+            if (rigged_object_->animated) {
+                position += velocity * timestep;
+            } else {
+                position = rigged_object_->GetAvgPosition();
+                velocity = rigged_object_->GetAvgVelocity();
+            }
+
+            // if(controlled){
+            //     ApplyCameraControls();
+            // }
+            vec3 ground_pos = position - vec3(0.0f, _leg_sphere_size + rigged_object_->floor_height, 0.0f);
+            rigged_object_->SetTranslation(ground_pos);
+            rigged_object_->static_char = static_char;
         }
-
-        // if(controlled){
-        //     ApplyCameraControls();
-        // }
-        vec3 ground_pos = position - vec3(0.0f, _leg_sphere_size + rigged_object_->floor_height, 0.0f);
-        rigged_object_->SetTranslation(ground_pos);
-        rigged_object_->static_char = static_char;
         {
             PROFILER_ZONE(g_profiler_ctx, "RiggedObject Update()");
             rigged_object_->UpdateBeforePose(timestep);
@@ -1589,6 +1603,8 @@ bool MovementObject::HasFunction(const std::string& function_definition) {
 }
 
 int MovementObject::QueryIntFunction(const std::string& func) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.int_callbacks;
+    PROFILER_RANGE_IF(binding, "Character script query", 64, FrameTimers::count_queries);
     ASArglist args;
     int val;
     ASArg return_val;
@@ -1843,6 +1859,8 @@ void MovementObject::Reset() {
 }
 
 bool MovementObject::ASOnSameTeam(MovementObject* other) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.team_checks;
+    PROFILER_RANGE_IF(binding, "Character team test", 64, FrameTimers::count_queries);
     if (other) {
         for (const std::string& team : Teams()) {
             if (other->OnTeam(team)) {
@@ -5017,18 +5035,33 @@ bool MovementObject::ASHasVar(const std::string& name) {
 }
 
 int MovementObject::ASGetIntVar(const std::string& name) {
+    if (FrameTimers::count_queries) {
+        ++FrameTimers::queries.int_reads;
+        if (name == "state" || name == "knocked_out") {
+            ++FrameTimers::queries.state_reads;
+            PROFILER_RANGE(state, "Character state read", 64);
+            return *((int*)as_context->GetVarPtr(name.c_str()));
+        }
+    }
+    PROFILER_RANGE_IF(binding, "Character Int read", 64, FrameTimers::count_queries);
     return *((int*)as_context->GetVarPtr(name.c_str()));
 }
 
 int MovementObject::ASGetArrayIntVar(const std::string& name, int index) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.array_reads;
+    PROFILER_RANGE_IF(binding, "Character ArrayInt read", 64, FrameTimers::count_queries);
     return *((int*)as_context->GetArrayVarPtr(name, index));
 }
 
 float MovementObject::ASGetFloatVar(const std::string& name) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.float_reads;
+    PROFILER_RANGE_IF(binding, "Character Float read", 64, FrameTimers::count_queries);
     return *((float*)as_context->GetVarPtr(name.c_str()));
 }
 
 bool MovementObject::ASGetBoolVar(const std::string& name) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.bool_reads;
+    PROFILER_RANGE_IF(binding, "Character Bool read", 64, FrameTimers::count_queries);
     return *((bool*)as_context->GetVarPtr(name.c_str()));
 }
 

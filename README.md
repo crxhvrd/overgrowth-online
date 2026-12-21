@@ -14,7 +14,7 @@ Overgrowth Online is not affiliated with or endorsed by Wolfire Games.
 - **Generated maps:** a new arena for every match, and landscapes of nine kinds to explore, alone or online.
 - **The Insane difficulty:** a fourth difficulty with a new AI.
 - **Cheats and weather** in the pause menu, and a **HUD** and **camera** with their own settings pages. All of them work offline too.
-- **A rebuilt renderer** on OpenGL 4.6 and Vulkan 1.3, with DLSS, FSR and ray tracing on Vulkan.
+- **A rebuilt renderer** on OpenGL 4.6 and Vulkan 1.3, with DLSS, FSR and ray tracing on Vulkan, that spreads its work over all processor cores.
 
 ## Playing online
 
@@ -80,6 +80,8 @@ The renderer is being rebuilt under the original look. Every step is checked aga
 | Character skinning | On the CPU. The optional GPU path was slow on NVIDIA GPUs in big battles (10-12 ms a frame with 96 characters on an RTX 5070 Ti) | On the GPU, the bones read from a buffer filled each frame |
 | Depth buffer | 24-bit | Reversed-Z with 32-bit float depth: more precision in the distance |
 | What is drawn | Every object checked one by one on one processor core | Found by areas of the map on all cores, and shared by the depth, colour and shadow passes |
+| Processor cores | Almost everything on one core | Grass, draw lists, the ray-tracing scene, lights and decals, physics positions, particles, faces, the AI's path searches and sight checks, and online snapshots are prepared on all cores |
+| Materials | Colour and normal maps with a fixed shine per shader | The same on the game's levels; physically based (roughness, metalness, occlusion) on generated maps, and for any mod that asks for it. Height maps give parallax, with the sun shadowing the bumps |
 | Anti-aliasing | MSAA (2x to 8x) | MSAA, or TAA on either renderer, with a sharpness slider. Characters and items write their own motion vectors; the rest of the scene is reprojected from the camera |
 | Upscaling | None | On Vulkan: NVIDIA DLSS on GeForce RTX GPUs and AMD FSR 3.1 on any GPU, at native resolution as anti-aliasing (DLAA, FSR Native AA) or in Quality, Balanced, Performance and Ultra Performance modes. They use the same motion vectors as TAA |
 | Ray tracing | None | On Vulkan, on graphics cards that support it: sun shadows, lamp and fire shadows, ambient occlusion, reflections and global illumination, each with its own switch. Denoised by NVIDIA NRD, DLSS Ray Reconstruction or a built-in denoiser |

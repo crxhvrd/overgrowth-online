@@ -921,6 +921,7 @@ void UploadBarrier(VkCommandBuffer cmd) {
 
 // The pending BLASes built, as many as the scene's scratch allows
 void BuildPending(VkCommandBuffer cmd) {
+    PROFILER_ZONE(g_profiler_ctx, "RT prepare BLAS");
     if (s.pending.empty()) {
         return;
     }
@@ -1087,6 +1088,7 @@ void CompactBuilt(VkCommandBuffer cmd) {
 
 // The scene's instances (those whose BLAS is built) in the next TLAS, built now; NULL: none
 Tlas* BuildTlas(VkCommandBuffer cmd, Tlas& t) {
+    PROFILER_ZONE(g_profiler_ctx, "RT prepare TLAS");
     std::vector<VkAccelerationStructureInstanceKHR> ready;
     ready.reserve(s.instances.size());
     for (size_t i = 0; i < s.instances.size(); ++i) {
@@ -1130,6 +1132,7 @@ Tlas* BuildTlas(VkCommandBuffer cmd, Tlas& t) {
         t.capacity = capacity;
     }
     if (count > 0) {
+        PROFILER_ZONE(g_profiler_ctx, "RT instance upload");
         memcpy(t.instances.mapped, ready.data(), count * sizeof(VkAccelerationStructureInstanceKHR));
         vmaFlushAllocation(VkBackend::Allocator(), t.instances.alloc, 0, VK_WHOLE_SIZE);
     }
@@ -1284,6 +1287,7 @@ bool MakeSkinned(const Model& m, SkinnedBlas* b) {
 
 // The scene's characters skinned and their BLASes built or refitted (before the TLAS)
 void SkinAndRefit(VkCommandBuffer cmd, Tlas* t) {
+    PROFILER_ZONE(g_profiler_ctx, "RT prepare skinned");
     if (s.skins.empty() || s.skin == VK_NULL_HANDLE) {
         return;
     }
@@ -1444,6 +1448,7 @@ bool MakePlant(const Model& m, const Blas& source, PlantBlas* b) {
 
 // The scene's near plants moved and their BLASes built or refitted (before the TLAS)
 void DeformAndRefit(VkCommandBuffer cmd, Tlas* t) {
+    PROFILER_ZONE(g_profiler_ctx, "RT prepare plants");
     // (a plant whose model's geometry isn't in VRAM yet, its shared BLAS not built: later;
     // its instance stays out of the TLAS meanwhile, its own BLAS not built either)
     s.plant_work.erase(std::remove_if(s.plant_work.begin(), s.plant_work.end(),

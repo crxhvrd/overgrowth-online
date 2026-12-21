@@ -94,6 +94,8 @@ struct MaterialParticle;
 
 class EnvObject : public Object {
    public:
+    uint64_t scene_order = 0;  // link order, independent of ID reuse and draw sorting
+    bool NeedsOnlineUpdate() const;
     float timestamp_for_sendoff = 0.0f;
     std::unique_ptr<PlantComponent> plant_component_;
     ObjectFileRef ofr;
@@ -116,6 +118,8 @@ class EnvObject : public Object {
     TextureAssetRef weight_map_ref_;
     std::vector<unsigned int> detail_texture_color_indices_;
     std::vector<unsigned int> detail_texture_normal_indices_;
+    // Overgrowth Online (Graphics/pbr_material.h); maps: the slice, -1 none
+    vec4 pbr_material_, pbr_layer_roughness_, pbr_layer_reflectance_, pbr_layer_maps_;
     std::vector<vec4> detail_texture_color_;
     std::vector<vec4> detail_texture_color_srgb_;
 
@@ -177,7 +181,7 @@ class EnvObject : public Object {
 
     // Drawing
     void Draw() override;
-    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type, EnvInstanceData *shared = nullptr);
+    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type, EnvInstanceData *shared = nullptr, bool prepared = false);
     static void AfterDrawInstances();
     bool HasDetailObjectSurfaces() const { return !detail_object_surfaces.empty(); }
     // Overgrowth Online (RT): its grass and other detail objects, for the ray-traced scene
@@ -229,12 +233,12 @@ class EnvObject : public Object {
     typedef std::vector<DetailObjectSurface *> DOSList;
     // Overgrowth Online (RT): the colour tint its draw gives it (reflections see it)
     vec3 RtDisplayTint() { return GetDisplayTint(); }
+    vec3 GetDisplayTint() const;
 
    protected:
     EntityType GetType() const override { return _env_object; }
     DOSList detail_object_surfaces;
 
-    vec3 GetDisplayTint();
     ColorTintComponent color_tint_component_;
     vec3 base_color_tint;
     vec3 cached_combined_tint_;

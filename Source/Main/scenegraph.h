@@ -130,7 +130,12 @@ class SceneGraph {
     object_list collide_objects_;
     object_list visible_objects_;  // Objects that have a Draw() function
     object_list non_env_objects_;
+    bool full_scans = false;  // bridge reference path
+    void PreDrawFrame(float time);
     void PreDrawCamera(float time);
+    void UpdateOnlineEnv(float timestep);
+    void QueueOnlineEnv(EnvObject *obj);
+    void EnvLoaded(EnvObject *obj);
     void EnvChanged(EnvObject *obj, bool batch_changed = false);
     RayVisibility *CullRays(const vec3 &eye);
     std::vector<EnvObject *> visible_static_meshes_;
@@ -294,7 +299,11 @@ class SceneGraph {
 
    private:
     std::unique_ptr<SceneVisibility> visibility_;
+    object_list frame_objects_;
     object_list camera_objects_;
+    std::vector<EnvObject *> online_env_, transparent_env_;
+    uint64_t next_env_order_ = 0;
+    bool transparent_dirty_ = false;
     bool camera_list_dirty_ = false;
     bool visible_objects_need_sort = false;
     void PrepareVisibility();

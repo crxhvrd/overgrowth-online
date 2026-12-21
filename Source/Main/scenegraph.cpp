@@ -22,6 +22,8 @@
 //-----------------------------------------------------------------------------
 #include "scenegraph.h"
 
+#include <cstdlib>
+#include <Graphics/pbr_material.h>
 #include <Graphics/decaltextures.h>
 #include <Graphics/flares.h>
 #include <Graphics/graphics.h>
@@ -36,6 +38,12 @@
 #include <Graphics/geometry.h>
 
 #include <Objects/envobject.h>
+#include <Objects/ambientsoundobject.h>
+#include <Objects/dynamiclightobject.h>
+#include <Objects/lightprobeobject.h>
+#include <Objects/pathpointobject.h>
+#include <Objects/placeholderobject.h>
+#include <typeinfo>
 #include <Objects/cameraobject.h>
 #include <Objects/terrainobject.h>
 #include <Objects/decalobject.h>
@@ -61,6 +69,7 @@
 #include <Internal/snprintf.h>
 #include <Internal/common.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Internal/config.h>
 #include <Threading/job_system.h>
 #include <Internal/timer.h>
@@ -174,6 +183,27 @@ struct DetailObjectSurfaceDrawCall {
 
 #define NUM_GRID_COMPONENTS 2
 
+extern bool g_debug_runtime_disable_env_object_draw_instances;
+
+static bool UseRenderPackets() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("OGMP_RENDER_PACKETS");
+        return !value || strcmp(value, "0") != 0;
+    }();
+    return enabled;
+}
+
+// A range in the sorted visible list. As in the original loops the last object
+// supplies the material, winding, model and attachment override for the run.
+// Shader selection and the GPU batch size still belong to each individual pass.
+struct EnvDrawPacket {
+    int first, end;
+    float texel_density;
+    const std::vector<float>* scales;
+    bool attached;
+};
+
+
 struct SceneVisibility {
     struct Slot {
         uint32_t index, order;
@@ -188,6 +218,30 @@ struct SceneVisibility {
     std::vector<uint8_t> draw_mask;
     RayVisibility rays;
     std::vector<EnvInstanceData> instances;
+    std::vector<size_t> offsets;
+    std::vector<EnvDrawPacket> packets;
+    bool use_packets = false, prepared = false;
+    void Collect(bool check);
+    void PreparePackets(bool reuse, bool check);
+    template <typename Draw>
+    void ForEachBatch(const Draw& draw) {
+        if (use_packets) {
+            for (const auto& packet : packets) draw(packet.first, packet.end);
+            return;
+        }
+        DiscoverBatches(draw);
+    }
+    template <typename Draw>
+    void DiscoverBatches(const Draw& draw) const {
+        int first = 0;
+        for (int i = 1, n = (int)meshes.size(); i <= n; ++i) {
+            if (i == n || meshes[i]->ofr->path_ != meshes[i - 1]->ofr->path_ ||
+                meshes[i]->winding_flip != meshes[i - 1]->winding_flip) {
+                draw(first, i);
+                first = i;
+            }
+        }
+    }
     bool hide_small = false, indexed = false, pending = false, share = false;
     float band = 0, time = 0;
     vec3 eye, shift;
@@ -328,13 +382,58 @@ bool SceneGraph::addObject(Object* new_object) {
     return true;
 }
 
+// Skip only exact classes with empty callbacks. Subclasses keep their virtual calls.
+static bool NeedsFrame(Object* obj) {
+    const auto& t = typeid(*obj);
+    return t != typeid(EnvObject) && t != typeid(CameraObject) && t != typeid(AmbientSoundObject) &&
+           t != typeid(DynamicLightObject) && t != typeid(LightProbeObject) && t != typeid(LightVolumeObject) &&
+           t != typeid(NavmeshConnectionObject) && t != typeid(NavmeshHintObject) && t != typeid(NavmeshRegionObject) &&
+           t != typeid(PathPointObject) && t != typeid(PlaceholderObject) && t != typeid(ReflectionCaptureObject);
+}
+
 static bool NeedsCamera(Object* obj) {
-    switch (obj->GetType()) {
-        case _env_object: return static_cast<EnvObject*>(obj)->HasDetailObjectSurfaces();
-        case _terrain_type:
-        case _movement_object:
-        case _rigged_object: return true;
-        default: return obj->IsGroupDerived();
+    const auto& t = typeid(*obj);
+    if (t == typeid(EnvObject)) return static_cast<EnvObject*>(obj)->HasDetailObjectSurfaces();
+    return t != typeid(DecalObject) && t != typeid(Hotspot) && t != typeid(ItemObject) && NeedsFrame(obj);
+}
+
+void SceneGraph::QueueOnlineEnv(EnvObject* obj) {
+    if (!obj->scene_order) return;
+    auto it = std::lower_bound(online_env_.begin(), online_env_.end(), obj,
+                               [](EnvObject* a, EnvObject* b) { return a->scene_order < b->scene_order; });
+    if (it == online_env_.end() || *it != obj) online_env_.insert(it, obj);
+}
+
+void SceneGraph::EnvLoaded(EnvObject* obj) {
+    transparent_dirty_ = true;
+    if (obj->NeedsOnlineUpdate()) QueueOnlineEnv(obj);
+}
+
+void SceneGraph::UpdateOnlineEnv(float timestep) {
+    PROFILER_ZONE(g_profiler_ctx, full_scans ? "Online environment reference" : "Online environment candidates");
+    auto& list = full_scans ? visible_static_meshes_ : online_env_;
+    if (FrameTimers::g_on) FrameTimers::workload.env_visited += list.size();
+    size_t keep = 0;
+    for (EnvObject* obj : list) {
+        if (FrameTimers::g_on && obj->NeedsOnlineUpdate()) ++FrameTimers::workload.env_candidates;
+        obj->Update(timestep);
+        // Keep all plants, including ones also updated by the regular object loop.
+        if (!full_scans && obj->NeedsOnlineUpdate()) online_env_[keep++] = obj;
+    }
+    if (!full_scans) online_env_.resize(keep);
+}
+
+void SceneGraph::PreDrawFrame(float time) {
+    PROFILER_ZONE(g_profiler_ctx, full_scans ? "Frame callbacks reference" : "Frame callbacks candidates");
+    const auto& list = full_scans ? objects_ : frame_objects_;
+    // Scripts can append more callbacks to this pass.
+    for (size_t i = 0; i < list.size(); ++i) {
+        Object* obj = list[i];
+        if (FrameTimers::g_on) ++FrameTimers::workload.frame_visited;
+        if (!obj->parent) {
+            if (FrameTimers::g_on && (!full_scans || NeedsFrame(obj))) ++FrameTimers::workload.frame_callbacks;
+            obj->PreDrawFrame(time);
+        }
     }
 }
 
@@ -349,10 +448,16 @@ void SceneGraph::PreDrawCamera(float time) {
         camera_list_dirty_ = false;
     }
     // (Overgrowth Online: character scripts may append objects during this loop.)
-    const auto& list = config["cull_areas"].toNumber<bool>() ? camera_objects_ : objects_;
+    const bool cached = !full_scans && config["cull_areas"].toNumber<bool>();
+    PROFILER_ZONE(g_profiler_ctx, cached ? "Camera candidates" : "Camera reference");
+    const auto& list = cached ? camera_objects_ : objects_;
     for (size_t i = 0; i < list.size(); ++i) {
         Object* obj = list[i];
-        if (!obj->parent) obj->PreDrawCamera(time);
+        if (FrameTimers::g_on) ++FrameTimers::workload.camera_visited;
+        if (!obj->parent) {
+            if (FrameTimers::g_on && (cached || NeedsCamera(obj))) ++FrameTimers::workload.camera_callbacks;
+            obj->PreDrawCamera(time);
+        }
     }
 }
 
@@ -370,6 +475,7 @@ void SceneGraph::LinkObject(Object* new_object) {
     }
 
     objects_.push_back(new_object);
+    if (NeedsFrame(new_object)) frame_objects_.push_back(new_object);
     if (NeedsCamera(new_object)) camera_objects_.push_back(new_object);
     if (new_object->GetType() != _env_object) non_env_objects_.push_back(new_object);
     if (new_object->collidable) {
@@ -378,7 +484,10 @@ void SceneGraph::LinkObject(Object* new_object) {
     if (new_object->GetType() != _light_probe_object || new_object->GetType() != _dynamic_light_object) {
         visible_objects_.push_back(new_object);
         if (new_object->GetType() == _env_object) {
-            visible_static_meshes_.push_back((EnvObject*)new_object);
+            EnvObject* env = static_cast<EnvObject*>(new_object);
+            visible_static_meshes_.push_back(env);
+            env->scene_order = ++next_env_order_;
+            EnvLoaded(env);
             ShadowCacheObjectLightBounds env_object_light_bounds = {0};
             visible_static_meshes_shadow_cache_bounds_.push_back(env_object_light_bounds);
             visible_static_mesh_indices_.push_back(visible_static_mesh_indices_.size());
@@ -631,7 +740,7 @@ void SceneVisibility::Cull(const Visibility::View& view, bool check, bool colour
         PROFILER_ZONE(g_profiler_ctx, "Cull mesh areas");
         mask.assign(ordered.size(), 0);
         // (Overgrowth Online: each slot has just one writer. Jobs read copied bounds only, never scene objects.)
-        Jobs::ParallelFor((int)areas.size(), 8, [&](int begin, int end) {
+        Jobs::ParallelFor(Jobs::JobCategory::Visibility, (int)areas.size(), 8, [&](int begin, int end) {
             for (int i = begin; i < end; ++i) areas[i].Cull(view, mask.data());
         });
     }
@@ -668,6 +777,134 @@ RayVisibility* SceneGraph::CullRays(const vec3& eye) {
     return &s.rays;
 }
 
+void SceneVisibility::Collect(bool check) {
+    PROFILER_ZONE(g_profiler_ctx, "Collect visible indices");
+    const size_t grain = 4096;
+    const size_t n = ordered.size();
+    if (!UseRenderPackets() || n < grain * 4 || !Jobs::WorkerCount()) {
+        for (size_t i = 0; i < n; ++i)
+            if (draw_mask[i]) meshes.push_back(ordered[i]);
+        return;
+    }
+    const int ranges = (int)((n + grain - 1) / grain);
+    offsets.resize(ranges);
+    Jobs::ParallelFor(Jobs::JobCategory::Visibility, ranges, 1, [&](int begin, int end) {
+        for (int r = begin; r < end; ++r) {
+            size_t count = 0;
+            const size_t limit = std::min(n, (r + 1) * grain);
+            for (size_t i = r * grain; i < limit; ++i) count += draw_mask[i] != 0;
+            offsets[r] = count;  // loose meshes have mask 2
+        }
+    });
+    size_t total = 0;
+    for (auto& offset : offsets) {
+        size_t count = offset;
+        offset = total;
+        total += count;
+    }
+    meshes.resize(total);
+    Jobs::ParallelFor(Jobs::JobCategory::Visibility, ranges, 1, [&](int begin, int end) {
+        for (int r = begin; r < end; ++r) {
+            size_t dst = offsets[r];
+            const size_t limit = std::min(n, (r + 1) * grain);
+            for (size_t i = r * grain; i < limit; ++i)
+                if (draw_mask[i]) meshes[dst++] = ordered[i];
+        }
+    });
+    if (check) {
+        size_t j = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (!draw_mask[i]) continue;
+            if (j >= meshes.size() || meshes[j++] != ordered[i]) {
+                LOGE << "cull_check mesh order at id " << ordered[i]->GetID() << std::endl;
+                return;
+            }
+        }
+        if (j != meshes.size()) LOGE << "cull_check mesh count " << j << " vs " << meshes.size() << std::endl;
+    }
+}
+
+void SceneVisibility::PreparePackets(bool reuse, bool check) {
+    PROFILER_ZONE(g_profiler_ctx, "Prepare environment packets");
+    // Only the matching eye pair may share ranges. EnvChanged (including
+    // material/winding changes), reindexing and intervening draws cancel pending.
+    if (reuse && use_packets && !g_draw_collision) {
+        if (check) {
+            size_t index = 0;
+            DiscoverBatches([&](int first, int end) {
+                if (index >= packets.size() || packets[index].first != first || packets[index].end != end)
+                    LOGE << "cull_check reused packet at " << first << std::endl;
+                ++index;
+            });
+            if (index != packets.size()) LOGE << "cull_check reused packet count" << std::endl;
+        }
+        return;
+    }
+    use_packets = prepared = false;
+    packets.clear();
+    if (!UseRenderPackets() || g_draw_collision || meshes.empty() || g_debug_runtime_disable_env_object_draw_instances) return;
+    prepared = meshes.size() >= 512 && Jobs::WorkerCount() > 0;
+    DiscoverBatches([&](int first, int end) {
+        EnvObject* owner = meshes[end - 1];
+        const auto& scales = owner->ofr->m_detail_map_scale;
+        if (owner->model_id_ < 0 || scales.size() > 4) prepared = false;
+        packets.push_back({first, end, prepared ? Models::Instance()->GetModel(owner->model_id_).texel_density : 0.0f,
+                           &scales, owner->attached_ != nullptr});
+    });
+    use_packets = true;
+    if (!prepared) return;
+    instances.resize(meshes.size());
+
+    // The scene is frozen through the join. Only read plain transform and cached
+    // tint fields. Never touch asset handles, plant state, shaders or GL on jobs.
+    Jobs::ParallelFor(Jobs::JobCategory::RenderPackets, (int)meshes.size(), 128, [&](int begin, int end) {
+        auto p = std::lower_bound(packets.begin(), packets.end(), begin + 1,
+                                  [](const EnvDrawPacket& packet, int i) { return packet.end < i; });
+        for (int i = begin; i < end; ++i) {
+            if (i == p->end) ++p;
+            auto& data = instances[i];
+            const EnvObject& obj = *meshes[i];
+            data.translation = obj.GetTranslation();
+            data.scale = obj.GetScale();
+            memcpy(&data.rotation, &obj.GetRotation(), sizeof(vec4));
+            data.tint = vec4(obj.GetDisplayTint(), p->attached ? -1.0f : 0.0f);
+            const vec3& s = data.scale;
+            const float texel_scale = max(s[0], max(s[1], s[2])) / p->texel_density * 0.15f;
+            data.detail = vec4(1.0f);
+            for (int k = 0; k < (int)p->scales->size(); ++k)
+                data.detail[k] = texel_scale * (*p->scales)[k];
+            // Only plants require an owner-side transition on first use.
+            data.ready = !obj.plant_component_;
+        }
+    });
+    if (check) {
+        // Compare with the scalar draw inputs before IsActive changes any plant.
+        for (const auto& packet : packets) {
+            const EnvObject& owner = *meshes[packet.end - 1];
+            const Model& model = Models::Instance()->GetModel(owner.model_id_);
+            for (int i = packet.first; i < packet.end; ++i) {
+                const EnvObject& obj = *meshes[i];
+                const auto& data = instances[i];
+                vec4 scale = obj.GetScale();
+                float scaled_up = max(scale[0], max(scale[1], scale[2]));
+                float texel_scale = scaled_up / model.texel_density * 0.15f;
+                vec4 detail(1.0f);
+                for (int k = 0; k < (int)owner.ofr->m_detail_map_scale.size(); ++k)
+                    detail[k] = texel_scale * owner.ofr->m_detail_map_scale[k];
+                vec4 tint(obj.GetDisplayTint(), owner.attached_ ? -1.0f : 0.0f);
+                if (memcmp(&data.translation, &obj.GetTranslation(), sizeof(vec3)) ||
+                    memcmp(&data.scale, &obj.GetScale(), sizeof(vec3)) ||
+                    memcmp(&data.rotation, &obj.GetRotation(), sizeof(vec4)) ||
+                    memcmp(&data.tint, &tint, sizeof(vec4)) || memcmp(&data.detail, &detail, sizeof(vec4)) ||
+                    data.ready != !obj.plant_component_) {
+                    LOGE << "cull_check packet input at id " << obj.GetID() << std::endl;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* planes, int count, bool colour, bool prepass) {
     PROFILER_ZONE(g_profiler_ctx, "Mesh visibility");
     PrepareVisibility();
@@ -682,26 +919,27 @@ std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* pla
     s.share = reuse;
     if (reuse) {
         PROFILER_ZONE(g_profiler_ctx, "Reuse eye batches");
+        s.PreparePackets(true, check);
         if (check) s.Check(view, true);
         return out;
     }
     out.clear();
-    if (skip) return out;
+    if (skip) {
+        s.PreparePackets(false, check);
+        return out;
+    }
     if (!s.indexed) {
         PROFILER_ZONE(g_profiler_ctx, "Linear mesh cull");
         for (uint32_t i : visible_static_mesh_indices_) {
             auto* obj = visible_static_meshes_[i];
             if (ReferenceVisible(obj, view, colour)) out.push_back(obj);
         }
+        s.PreparePackets(false, check);
         return out;
     }
     s.Cull(view, check, colour);
-    {
-        PROFILER_ZONE(g_profiler_ctx, "Collect mesh batches");
-        for (size_t i = 0; i < s.ordered.size(); ++i) {
-            if (s.draw_mask[i]) out.push_back(s.ordered[i]);
-        }
-    }
+    s.Collect(check);
+    s.PreparePackets(false, check);
     if (prepass && count == 6 && !g_draw_collision) {
         s.pending = s.share = true;
         s.camera = ActiveCameras::Get();
@@ -709,8 +947,10 @@ std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* pla
         s.eye = eye;
         s.shift = view.shift;
         memcpy(s.planes, planes, sizeof(s.planes));
-        s.instances.resize(out.size());
-        for (auto& data : s.instances) data.ready = false;
+        if (!s.prepared) {
+            s.instances.resize(out.size());
+            for (auto& data : s.instances) data.ready = false;
+        }
     }
     return out;
 }
@@ -874,6 +1114,7 @@ static void UpdateShaderSuffix(SceneGraph* scenegraph, Object::DrawType object_d
         ;
 
     FormatString(global_shader_suffix_storage, kGlobalShaderSuffixLen, "%s", shader_str[0]);
+    g_pbr_level = strstr(global_shader_suffix_storage, "#PBR") != NULL;
 }
 
 extern bool last_ofr_is_valid;
@@ -922,7 +1163,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     for (int i = 0; i < 4; ++i) {
         shadow_matrix[i] = camera->biasMatrix * graphics->cascade_shadow_mat[i];
     }
-    int batch_start = 0;
+    if (FrameTimers::g_on) FrameTimers::workload.visible_meshes += static_meshes_to_draw.size();
 
     if (!graphics->drawing_shadow && !(graphics->queued_screenshot && graphics->screenshot_mode == 1)) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw sky");
@@ -941,17 +1182,13 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     last_ofr_is_valid = false;
     {  // (Overgrowth Online: a frame-timer zone)
     PROFILER_GPU_ZONE(g_profiler_ctx, "Static meshes");
-    for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-        if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                         static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-            static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw,
-                visibility_->share ? &visibility_->instances[batch_start] : nullptr);
-            if (static_meshes_to_draw[i - 1]->HasDetailObjectSurfaces()) {
-                detail_objects_surfaces_to_draw.push_back({static_meshes_to_draw[i - 1], &static_meshes_to_draw[batch_start], i - batch_start});
-            }
-            batch_start = i;
-        }
-    }
+    visibility_->ForEachBatch([&](int first, int end) {
+        EnvObject* owner = static_meshes_to_draw[end - 1];
+        owner->DrawInstances(&static_meshes_to_draw[first], end - first, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw,
+                             visibility_->share || visibility_->prepared ? &visibility_->instances[first] : nullptr, visibility_->prepared);
+        if (owner->HasDetailObjectSurfaces())
+            detail_objects_surfaces_to_draw.push_back({owner, &static_meshes_to_draw[first], end - first});
+    });
     EnvObject::AfterDrawInstances();
     }
     {
@@ -961,7 +1198,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         }
     }
     if (g_draw_collision) {
-        batch_start = 0;
+        int batch_start = 0;
         last_ofr_is_valid = false;
         for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
             if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
@@ -1052,6 +1289,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
 
         bool draw_transparent = false;
         if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
+            PROFILER_ZONE(g_profiler_ctx, "Transparent scan");
             // Iterating backwards because transparent objects are last in the list
             for (std::vector<uint32_t>::reverse_iterator it = visible_static_mesh_indices_.rbegin(); it != visible_static_mesh_indices_.rend(); ++it) {
                 uint32_t index = *it;
@@ -1108,9 +1346,21 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
 
             {
                 PROFILER_GPU_ZONE(g_profiler_ctx, "Draw transparent objects");
-                for (auto& visible_static_meshe : visible_static_meshes_) {
+                if (transparent_dirty_ && !full_scans) {
+                    PROFILER_ZONE(g_profiler_ctx, "Transparent rebuild");
+                    transparent_env_.clear();
+                    for (EnvObject* obj : visible_static_meshes_) {
+                        if (obj->transparent) transparent_env_.push_back(obj);
+                    }
+                    transparent_dirty_ = false;
+                }
+                PROFILER_ZONE(g_profiler_ctx, full_scans ? "Transparent reference" : "Transparent candidates");
+                auto& list = full_scans ? visible_static_meshes_ : transparent_env_;
+                if (FrameTimers::g_on) FrameTimers::workload.transparent_visited += list.size();
+                for (auto& visible_static_meshe : list) {
                     EnvObject& obj = *visible_static_meshe;
                     if (obj.enabled_ && obj.transparent) {
+                        if (FrameTimers::g_on) ++FrameTimers::workload.transparent_drawn;
                         PROFILER_ZONE(g_profiler_ctx, "%s %d draw", CStringFromEntityType(((Object*)&obj)->GetType()), obj.GetID());
                         // Avoid calling EnvObject::Draw repeatedly, so matrices etc can be shared instead of reacquired for every draw call
                         // TODO: last_ofr_is_valid is set to false in EnvObject::Draw - is it important?
@@ -1247,39 +1497,45 @@ void SceneGraph::Update(float timestep, float curr_game_time) {
             }
             if (!twisting_.empty()) {
                 PROFILER_ZONE(g_profiler_ctx, "Ragdoll twist bones");
-                Jobs::ParallelFor((int)twisting_.size(), 2, [&](int begin, int end) {
+                Jobs::ParallelFor(Jobs::JobCategory::Ragdolls, (int)twisting_.size(), 2, [&](int begin, int end) {
                     for (int k = begin; k < end; ++k) {
                         twisting_[k]->UpdateRagdollTwistAhead();
                     }
                 });
             }
         }
-        for (int i = 0; i < num_update_objects; ++i) {
-            Object* obj = update_objects_[i];
-            PROFILER_ZONE(g_profiler_ctx, "%s %d update", CStringFromEntityType(obj->GetType()), obj->GetID());
-            if (split && obj->GetType() == _movement_object) {
-                MovementObject* mo = (MovementObject*)obj;
-                if (mo->UpdateBeforePose(timestep)) {
-                    posing_.push_back(PosingCharacter{mo, mo->GetID(), mo->rigged_object()});
+        {
+            PROFILER_ZONE(g_profiler_ctx, "Character serial preparation");
+            for (int i = 0; i < num_update_objects; ++i) {
+                Object* obj = update_objects_[i];
+                PROFILER_ZONE(g_profiler_ctx, "%s %d update", CStringFromEntityType(obj->GetType()), obj->GetID());
+                if (split && obj->GetType() == _movement_object) {
+                    MovementObject* mo = (MovementObject*)obj;
+                    if (mo->UpdateBeforePose(timestep)) {
+                        posing_.push_back(PosingCharacter{mo, mo->GetID(), mo->rigged_object()});
+                    }
+                    mo->walltime_last_update = game_timer.GetWallTime();
+                    continue;
                 }
-                mo->walltime_last_update = game_timer.GetWallTime();
-                continue;
+                obj->ReceiveObjectMessage(OBJECT_MSG::UPDATE, timestep);
             }
-            obj->ReceiveObjectMessage(OBJECT_MSG::UPDATE, timestep);
         }
         if (!posing_.empty()) {
             // (a script may have deleted a character, or given it a new rigged object, in between)
             auto still_here = [this](const PosingCharacter& p) {
                 return DoesObjectWithIdExist(p.id) && GetObjectFromID(p.id) == p.mo;
             };
-            for (PosingCharacter& p : posing_) {
-                if (!still_here(p) || p.mo->rigged_object() != p.rigged) {
-                    p.rigged = nullptr;
+            {
+                PROFILER_ZONE(g_profiler_ctx, "Pose validation");
+                for (PosingCharacter& p : posing_) {
+                    if (!still_here(p) || p.mo->rigged_object() != p.rigged) {
+                        p.rigged = nullptr;
+                    }
                 }
             }
             {
                 PROFILER_ZONE(g_profiler_ctx, "Character poses");
-                Jobs::ParallelFor((int)posing_.size(), 1, [&](int begin, int end) {
+                Jobs::ParallelFor(Jobs::JobCategory::Poses, (int)posing_.size(), 1, [&](int begin, int end) {
                     for (int k = begin; k < end; ++k) {
                         if (posing_[k].rigged) {
                             posing_[k].rigged->ComputePose();
@@ -1384,6 +1640,7 @@ void SceneGraph::Update(float timestep, float curr_game_time) {
     }
 
     if (objects_.size() > 0) {
+        PROFILER_ZONE(g_profiler_ctx, "Infrequent updates");
         for (int c = 0; c < 64; c++) {
             if (infreq_update_index >= objects_.size()) {
                 infreq_update_index = 0;
@@ -1474,8 +1731,12 @@ void SceneGraph::UnlinkObject(Object* o) {
     }
 
     RemoveObjFromList(o, &visible_objects_);
+    RemoveObjFromList(o, &frame_objects_);
     RemoveObjFromList(o, &camera_objects_);
     if (o->GetType() == _env_object) {
+        static_cast<EnvObject*>(o)->scene_order = 0;
+        RemoveDerivedObjFromList(_env_object, o, &online_env_);
+        RemoveDerivedObjFromList(_env_object, o, &transparent_env_);
         visibility_->indexed = visibility_->pending = false;
     } else {
         RemoveObjFromList(o, &non_env_objects_);
@@ -2117,32 +2378,24 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
         PROFILER_ENTER(g_profiler_ctx, "Draw env object batches (depth only)");
         auto& static_meshes_to_draw = CullMeshes(cam_pos, cull_planes, num_cull_planes, false, depth_type == kDepthPrePass);
         PROFILER_ENTER(g_profiler_ctx, "Issue draw calls");
-        int batch_start = 0;
         last_ofr_is_valid = false;
-        for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-            if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                             static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type,
-                    visibility_->share ? &visibility_->instances[batch_start] : nullptr);
-                batch_start = i;
-            }
-        }
+        visibility_->ForEachBatch([&](int first, int end) {
+            static_meshes_to_draw[end - 1]->DrawInstances(&static_meshes_to_draw[first], end - first, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type,
+                visibility_->share || visibility_->prepared ? &visibility_->instances[first] : nullptr, visibility_->prepared);
+        });
         EnvObject::AfterDrawInstances();
         // (Overgrowth Online RT: the prepass draws the grass too where it's ray traced)
         if (object_draw_type != Object::kDrawDepthOnly || Raytrace::GrassInPrepass()) {
-            // Batch and draw detail objects
             static std::vector<DetailObjectSurfaceDrawCall> detail_objects_surfaces_to_draw;
-            detail_objects_surfaces_to_draw.clear();
-            detail_objects_surfaces_to_draw.reserve(visible_static_meshes_.size());
-            batch_start = 0;
-            for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-                if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                                 static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                    if (static_meshes_to_draw[i - 1]->HasDetailObjectSurfaces()) {
-                        detail_objects_surfaces_to_draw.push_back({static_meshes_to_draw[i - 1], &static_meshes_to_draw[batch_start], i - batch_start});
-                    }
-                    batch_start = i;
-                }
+            {
+                PROFILER_ZONE(g_profiler_ctx, "Build batch ranges");
+                detail_objects_surfaces_to_draw.clear();
+                detail_objects_surfaces_to_draw.reserve(visible_static_meshes_.size());
+                visibility_->ForEachBatch([&](int first, int end) {
+                    EnvObject* owner = static_meshes_to_draw[end - 1];
+                    if (owner->HasDetailObjectSurfaces())
+                        detail_objects_surfaces_to_draw.push_back({owner, &static_meshes_to_draw[first], end - first});
+                });
             }
             for (auto current : detail_objects_surfaces_to_draw) {
                 current.draw_owner->DrawDetailObjectInstances(current.instance_array, current.num_instances, object_draw_type);
@@ -2206,6 +2459,9 @@ void SceneGraph::Dispose() {
     *visibility_ = SceneVisibility();
     camera_objects_.clear();
     non_env_objects_.clear();
+    frame_objects_.clear();
+    online_env_.clear();
+    transparent_env_.clear();
     for (auto& object : objects_) {
         object->Dispose();
     }
@@ -2368,6 +2624,123 @@ float ZCLUSTERFUNC(float val, float z_near, float z_mult) {
     return log(-1.0f * (val)-z_near + 1.0f) * z_mult;
 }
 
+namespace {
+
+bool ClusterJobs() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("OGMP_CLUSTERS");
+        return !value || strcmp(value, "0") != 0;
+    }();
+    return enabled && Jobs::WorkerCount() > 0;
+}
+
+struct alignas(16) DecalBounds {
+    alignas(16) mat4 transform;
+    Box box;
+    bool enabled;
+};
+
+static_assert(alignof(DecalBounds) >= 16 && sizeof(DecalBounds) % 16 == 0, "Cluster decal matrix stride");
+
+struct ClusterRange {
+    unsigned x0, x1, y0, y1, z0, z1;
+    bool visible;
+};
+
+// Both paths use the same clipping, half-open bounds and original last-Z clamp.
+// Visibility is separate from coverage: even an empty range can consume a TBO index.
+struct ClusterProjection {
+    const mat4& view;
+    const mat4& cluster;
+    vec3 lower, upper;
+    float z_near, z_mult;
+    unsigned depth;
+    bool disabled;
+
+    ClusterRange Project(vec3 lo, vec3 hi) const {
+        if (lo.z() > -z_near) return {};
+        hi.z() = min(-z_near, hi.z());
+        Box box;
+        box.center = (lo + hi) * 0.5f;
+        box.dims = hi - lo;
+        vec2 proj_min(FLT_MAX, FLT_MAX);
+        vec2 proj_max(-FLT_MAX, -FLT_MAX);
+        for (int point = 0; point < Box::NUM_POINTS; ++point) {
+            const vec4 p = cluster * vec4(box.GetPoint(point), 1.0f);
+            const vec2 xy = p.xy() * (1.0f / p.w());
+            proj_min = components_min2(proj_min, xy);
+            proj_max = components_max2(proj_max, xy);
+        }
+        vec3 a(proj_min, lo.z()), b(proj_max, hi.z());
+        if (disabled || a.x() > upper.x() || b.x() < lower.x() || a.y() > upper.y() || b.y() < lower.y()) return {};
+        a = components_min(components_max(a, lower), upper);
+        b = components_min(components_max(b, lower), upper);
+        return {(unsigned)a.x(), (unsigned)ceil(b.x()), (unsigned)a.y(), (unsigned)ceil(b.y()),
+                (unsigned)ZCLUSTERFUNC(b.z(), z_near, z_mult),
+                min((unsigned)ceil(ZCLUSTERFUNC(a.z(), z_near, z_mult)), depth - 1), true};
+    }
+
+    ClusterRange Decal(const mat4& transform, const Box& box) const {
+        alignas(16) const mat4 mv = view * transform;
+        vec3 lo(FLT_MAX, FLT_MAX, FLT_MAX), hi(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+        for (int point = 0; point < Box::NUM_POINTS; ++point) {
+            const vec3 p = (mv * vec4(box.GetPoint(point), 1.0f)).xyz();
+            lo = components_min(lo, p);
+            hi = components_max(hi, p);
+        }
+        return Project(lo, hi);
+    }
+
+    ClusterRange Light(const DynamicLight& light) const {
+        const vec3 pos = view * light.pos;
+        return Project(pos - vec3(light.radius * 0.5f), pos + vec3(light.radius * 0.5f));
+    }
+};
+
+// The owner has compacted visible ranges to their shader indices. A job owns
+// entire Y rows in both passes, so overlapping items never race on a cursor.
+template <typename Count>
+void BuildClusterRows(const std::vector<ClusterRange>& ranges, unsigned width, unsigned height, unsigned depth,
+                      std::vector<Count>& counts, std::vector<uint32_t>& cursors,
+                      std::vector<uint32_t>& lookup, std::vector<unsigned>& items) {
+    size_t links = 0;
+    for (const auto& r : ranges) {
+        if (r.z1 > r.z0) links += size_t(r.x1 - r.x0) * (r.y1 - r.y0) * (r.z1 - r.z0);
+    }
+    auto pass = [&](bool fill) {
+        auto rows = [&](int begin, int end) {
+            for (unsigned i = 0; i < ranges.size(); ++i) {
+                const auto& r = ranges[i];
+                const unsigned last = min(r.y1, (unsigned)end);
+                for (unsigned y = max(r.y0, (unsigned)begin); y < last; ++y) {
+                    for (unsigned x = r.x0; x < r.x1; ++x) {
+                        const unsigned base = (y * width + x) * depth;
+                        for (unsigned z = r.z0; z < r.z1; ++z) {
+                            if (fill) items[--cursors[base + z]] = i;
+                            else ++counts[base + z];
+                        }
+                    }
+                }
+            }
+        };
+        if (height > 1 && links >= 4096)
+            Jobs::ParallelFor(Jobs::JobCategory::Clusters, (int)height, 1, rows);
+        else
+            rows(0, (int)height);
+    };
+    pass(false);
+    unsigned total = 0;
+    for (size_t i = 0; i < counts.size(); ++i) {
+        lookup[i] = SetCount(SetIndex(0, total), counts[i]);
+        total += counts[i];
+        cursors[i] = total;  // fill backwards to match linked-list head insertion
+    }
+    items.resize(total);
+    pass(true);
+}
+
+}  // namespace
+
 void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_screen_end, vec2 screen_dims) {
     if (g_debug_runtime_disable_scene_graph_prepare_lights_and_decals) {
         return;
@@ -2402,11 +2775,11 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     LOG_ASSERT(camera);
     mat4 proj_mat = camera->GetProjMatrix();
     mat4 inv_proj_mat = invert(proj_mat);
-    mat4 view_mat = camera->GetViewMatrix();
+    alignas(16) mat4 view_mat = camera->GetViewMatrix();
     mat4 proj_view_mat = proj_mat * view_mat;
     float z_near = camera->GetNearPlane();
     float z_far = camera->GetFarPlane();
-    mat4 cluster_mat;
+    alignas(16) mat4 cluster_mat;
 
     {
         const vec3 screen_start(active_screen_start, 0.0f);
@@ -2485,12 +2858,62 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     LOG_ASSERT_EQ(light_grid_lookup.size(), cluster_decal_counts.size());
     LOG_ASSERT_EQ(cluster_light_counts.size(), cluster_decal_counts.size());
 
+    const ClusterProjection projection{view_mat, cluster_mat, cluster_min_bound, cluster_max_bound,
+                                       z_near, z_mult, num_z_clusters, g_no_decal_elements};
+    const bool jobs = ClusterJobs();
+    static std::vector<ClusterRange> ranges;
+
+    // Small collections and switch-off retain immediate linked-list insertion.
+    auto assign = [&](const ClusterRange& r, unsigned item, auto& counts, bool parallel) {
+        LOG_ASSERT_LTEQ(r.x0, r.x1);
+        LOG_ASSERT_LTEQ(r.y0, r.y1);
+        LOG_ASSERT_LTEQ(r.z0, r.z1);
+        LOG_ASSERT_LTEQ(r.x1, grid_width);
+        LOG_ASSERT_LTEQ(r.y1, grid_height);
+        LOG_ASSERT_LTEQ(r.z1, num_z_clusters);
+        if (parallel) {
+            ranges[item] = r;
+            return;
+        }
+        for (unsigned x = r.x0; x < r.x1; ++x) {
+            for (unsigned y = r.y0; y < r.y1; ++y) {
+                for (unsigned z = r.z0; z < r.z1; ++z) {
+                    const unsigned cell = (y * grid_width + x) * num_z_clusters + z;
+                    ++counts[cell];
+                    ClusterData node;
+                    node.item = item;
+                    node.next = cluster_list_heads[cell];
+                    cluster_list_heads[cell] = (uint32_t)cluster_list_contents.size();
+                    cluster_list_contents.push_back(node);
+                }
+            }
+        }
+    };
+    auto finish = [&](bool parallel, unsigned alive, auto& counts, auto& lookup, auto& items) {
+        if (parallel) {
+            ranges.resize(alive);
+            BuildClusterRows(ranges, grid_width, grid_height, num_z_clusters, counts, cluster_list_heads, lookup, items);
+            return;
+        }
+        items.clear();
+        for (unsigned i = 0; i < numclusters; ++i) {
+            unsigned count = 0;
+            lookup[i] = SetIndex(0, (uint32_t)items.size());
+            for (uint32_t index = cluster_list_heads[i]; index; index = cluster_list_contents[index].next) {
+                items.push_back(cluster_list_contents[index].item);
+                ++count;
+            }
+            lookup[i] = SetCount(lookup[i], count);
+        }
+    };
+
     // number of decals alive (visible on screen) in current frame
     unsigned int num_alive_decals = 0;
 
     {
         PROFILER_ZONE(g_profiler_ctx, "Cluster decals");
 
+        PROFILER_RANGE(gather_timer, "Gather decals", 1);
         int num_decals = decal_objects_.size();
         LOG_ASSERT_LTEQ(num_decals, (int)kMaxDecals);
 
@@ -2505,104 +2928,46 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         }
 
         ShaderDecal decal;
+        const bool decal_normals = config["decal_normals"].toNumber<bool>();
+        const bool parallel = jobs && num_decals >= 128;
+        static std::vector<DecalBounds> inputs;
+        if (parallel) {
+            inputs.resize(num_decals);
+            ranges.resize(num_decals);
+            for (int i = 0; i < num_decals; ++i) {
+                const auto* dec = static_cast<const DecalObject*>(decal_objects_[i]);
+                inputs[i].enabled = dec->enabled_;
+                if (!dec->enabled_) continue;
+                inputs[i].transform = dec->GetTransform();
+                inputs[i].box = dec->box_;
+            }
+            // The old path leaves these unused lanes unspecified when normals are off.
+            if (!decal_normals) memset(decal.decal_normal, 0, sizeof(decal.decal_normal));
+        } else {
+            std::fill(cluster_list_heads.begin(), cluster_list_heads.end(), 0u);
+            cluster_list_contents.clear();
+            cluster_list_contents.push_back(ClusterData());
+        }
 
-        bool decal_normals = config["decal_normals"].toNumber<bool>();
-
-        memset(&cluster_list_heads[0], 0, sizeof(uint32_t) * cluster_list_heads.size());
-        cluster_list_contents.clear();
-        cluster_list_contents.push_back(ClusterData());
-
-        // assign decals into clusters
+        PROFILER_RANGE_END(gather_timer);
+        PROFILER_RANGE(decal_timer, "Project decals", 1);
+        if (parallel) {
+            Jobs::ParallelFor(Jobs::JobCategory::Clusters, num_decals, 32, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) {
+                    const DecalBounds& d = inputs[i];
+                    ranges[i] = d.enabled ? projection.Decal(d.transform, d.box) : ClusterRange{};
+                }
+            });
+        }
+        // Exclusive prefix in input order. Only the owner reads atlas and file
+        // references, and only for surviving decals. Writes never overtake reads.
         for (int i = 0; i < num_decals; ++i) {
             DecalObject* dec = static_cast<DecalObject*>(decal_objects_[i]);
-            if (dec->enabled_ == false) {
-                continue;
-            }
-
+            if (!dec->enabled_) continue;
+            const ClusterRange r = parallel ? ranges[i] : projection.Decal(dec->GetTransform(), dec->box_);
+            if (!r.visible) continue;
+            const unsigned decal_index = num_alive_decals++;
             decal.decal_tint[3] = dec->decal_file_ref->special_type + 0.5f;
-
-            mat4 mv_mat = view_mat * dec->GetTransform();
-
-            // calculate decal bounding box in view space
-            vec3 decal_view_min(FLT_MAX, FLT_MAX, FLT_MAX);
-            vec3 decal_view_max(-FLT_MAX, -FLT_MAX, -FLT_MAX);
-
-            Box decal_box = dec->box_;
-            for (int point = 0; point < Box::NUM_POINTS; point++) {
-                // strange thing: view space z decreases farther away
-                vec3 view_point = (mv_mat * vec4(decal_box.GetPoint(point), 1.0f)).xyz();
-                decal_view_min = components_min(decal_view_min, view_point);
-                decal_view_max = components_max(decal_view_max, view_point);
-            }
-
-            // LOGI << "decal " << i << std::endl;
-
-            // drop it if it's entirely behind the camera
-            if (decal_view_min.z() > -z_near) {
-                continue;
-            }
-            /*
-            LOGI << "decal_view_min: " << decal_view_min << std::endl;
-            LOGI << "decal_view_max: " << decal_view_max << std::endl;
-            */
-
-            // cap at near plane
-            decal_view_max.z() = min(-z_near, decal_view_max.z());
-
-            Box view_box;
-            view_box.center = (decal_view_min + decal_view_max) * 0.5f;
-            view_box.dims = decal_view_max - decal_view_min;
-
-            // calculate projection space bounding box
-            vec2 decal_proj_min(FLT_MAX, FLT_MAX);
-            vec2 decal_proj_max(-FLT_MAX, -FLT_MAX);
-
-            // TODO: we probably don't need to do the whole box, just the
-            // four points on the near face
-            for (int point = 0; point < Box::NUM_POINTS; point++) {
-                vec4 proj_point = cluster_mat * vec4(view_box.GetPoint(point), 1.0f);
-                // we know it's in front of the screen since we capped it at near plane
-                LOG_ASSERT_GTEQ(proj_point.w(), 0.0f);
-                vec2 proj_point2 = proj_point.xy() * (1.0f / proj_point.w());
-
-                decal_proj_min = components_min2(decal_proj_min, proj_point2);
-                decal_proj_max = components_max2(decal_proj_max, proj_point2);
-            }
-
-            /*
-            LOGI << "decal_proj_min: " << decal_proj_min << std::endl;
-            LOGI << "decal_proj_max: " << decal_proj_max << std::endl;
-            */
-
-            // we use projection-space .xy and view-space .z for clustering
-            vec3 decal_cluster_min(decal_proj_min, decal_view_min.z());
-            vec3 decal_cluster_max(decal_proj_max, decal_view_max.z());
-
-            // drop the decal if it's entirely off-screen
-            if (decal_cluster_min.x() > cluster_max_bound.x() || decal_cluster_max.x() < cluster_min_bound.x() || decal_cluster_min.y() > cluster_max_bound.y() || decal_cluster_max.y() < cluster_min_bound.y()) {
-                continue;
-            }
-
-            decal_cluster_min = components_max(decal_cluster_min, cluster_min_bound);
-            decal_cluster_max = components_max(decal_cluster_max, cluster_min_bound);
-            decal_cluster_min = components_min(decal_cluster_min, cluster_max_bound);
-            decal_cluster_max = components_min(decal_cluster_max, cluster_max_bound);
-
-            /*
-            LOGI << "decal_cluster_min: " << decal_cluster_min << std::endl;
-            LOGI << "decal_cluster_max: " << decal_cluster_max << std::endl << std::endl;
-            LOGI << "view_point " << point << ": " << view_point << std::endl;
-            LOGI << "proj_point " << point << ": " << proj_point << std::endl;
-            LOGI << "screen_point " << point << ": " << screen_point << std::endl;
-            */
-
-            if (g_no_decal_elements) {
-                continue;
-            }
-
-            unsigned int decal_index = num_alive_decals;
-            num_alive_decals++;
-
             vec3 combined_tint = dec->color_tint_component_.tint_ * (1.0f + dec->color_tint_component_.overbright_ * 0.3f);
             memcpy(&decal.decal_tint, &combined_tint, 4 * 3);
 
@@ -2633,81 +2998,14 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
 
             memcpy(&decal_tbo[sizeof(ShaderDecal) / sizeof(float) * decal_index], &decal, sizeof(ShaderDecal));
 
-            unsigned int x_min = (unsigned int)decal_cluster_min.x();
-            unsigned int x_max = (unsigned int)ceil(decal_cluster_max.x());
-
-            unsigned int y_min = (unsigned int)decal_cluster_min.y();
-            unsigned int y_max = (unsigned int)ceil(decal_cluster_max.y());
-
-            // since z is "reversed" and min is actually the farthest value
-            // we swap min and max
-            unsigned int z_min = (unsigned int)(ZCLUSTERFUNC(decal_cluster_max.z(), z_near, z_mult));
-            unsigned int z_max = (unsigned int)ceil(ZCLUSTERFUNC(decal_cluster_min.z(), z_near, z_mult));
-
-            z_min = max(0u, z_min);
-            z_max = min(z_max, num_z_clusters - 1);
-
-            LOG_ASSERT_LTEQ(x_min, x_max);
-            LOG_ASSERT_LTEQ(y_min, y_max);
-            LOG_ASSERT_LTEQ(z_min, z_max);
-
-            // these can be equal to the max since they're used in a C-style loop
-            LOG_ASSERT_LTEQ(x_max, grid_width);
-            LOG_ASSERT_LTEQ(y_max, grid_height);
-            LOG_ASSERT_LTEQ(z_max, num_z_clusters);
-
-            /*
-            LOGI << "decal " << i << std::endl;
-            LOGI << " min:  " << decal_cluster_min << std::endl;
-            LOGI << " max:  " << decal_cluster_max << std::endl;
-            LOGI << "  z:" << z_min << " - " << z_max << std::endl;
-            LOGI << std::endl;
-            */
-
-            for (unsigned int x = x_min; x < x_max; x++) {
-                for (unsigned int y = y_min; y < y_max; y++) {
-                    for (unsigned int z = z_min; z < z_max; z++) {
-                        // TODO: we might get better results with something like morton order
-                        // it might increase cache locality in the shader
-                        unsigned int decal_cluster_index = (y * grid_width + x) * num_z_clusters + z;
-                        LOG_ASSERT_LT(decal_cluster_index, numclusters);
-
-                        unsigned int count = cluster_decal_counts[decal_cluster_index];
-                        cluster_decal_counts[decal_cluster_index]++;
-
-                        // write new to 1d buffer and update 3d buffer
-                        ClusterData new_data;
-                        new_data.item = decal_index;
-                        new_data.next = cluster_list_heads[decal_cluster_index];
-                        cluster_list_heads[decal_cluster_index] = cluster_list_contents.size();
-                        cluster_list_contents.push_back(new_data);
-                    }
-                }
-            }
+            assign(r, decal_index, cluster_decal_counts, parallel);
         }
-
-        // fill lookup buffer
-        // TODO: try to reuse buffer contents
-        cluster_decals.clear();
-        for (int unsigned i = 0; i < numclusters; i++) {
-            unsigned int cluster_num_decals = 0;
-            decal_grid_lookup[i] = SetIndex(0, cluster_decals.size());
-
-            uint32_t index = cluster_list_heads[i];
-            while (index != 0) {
-                const ClusterData& data = cluster_list_contents[index];
-                cluster_decals.push_back(data.item);
-                cluster_num_decals++;
-                index = data.next;
-            }
-
-            decal_grid_lookup[i] = SetCount(decal_grid_lookup[i], cluster_num_decals);
-        }
-
-        // LOGI << "decal buffer size: " << cluster_decals.size() << std::endl;
+        PROFILER_RANGE_END(decal_timer);
+        PROFILER_RANGE(decal_lists_timer, "Build cluster lists", 1);
+        finish(parallel, num_alive_decals, cluster_decal_counts, decal_grid_lookup, cluster_decals);
     }
 
-    std::vector<DynamicLight>& dynamic_lights = dynamic_light_collection.dynamic_lights;
+    const std::vector<DynamicLight>& dynamic_lights = dynamic_light_collection.dynamic_lights;
     std::vector<float> light_data_buffer;
     unsigned int num_alive_lights = 0;
 
@@ -2726,82 +3024,24 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         cluster_light_counts[i] = 0;
     }
 
-    memset(&cluster_list_heads[0], 0, sizeof(uint32_t) * cluster_list_heads.size());
-    cluster_list_contents.clear();
-    cluster_list_contents.push_back(ClusterData());
-
-    for (unsigned int light_index = 0; light_index < num_lights; light_index++) {
+    // DynamicLight is already a frozen value array for the duration of this join.
+    const bool parallel_lights = jobs && num_lights >= 128;
+    PROFILER_RANGE(light_timer, "Project lights", 1);
+    if (parallel_lights) {
+        ranges.resize(num_lights);
+        Jobs::ParallelFor(Jobs::JobCategory::Clusters, (int)num_lights, 32, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) ranges[i] = projection.Light(dynamic_lights[i]);
+        });
+    } else {
+        std::fill(cluster_list_heads.begin(), cluster_list_heads.end(), 0u);
+        cluster_list_contents.clear();
+        cluster_list_contents.push_back(ClusterData());
+    }
+    for (unsigned light_index = 0; light_index < num_lights; ++light_index) {
         const DynamicLight& dl = dynamic_lights[light_index];
-        const vec3 world_pos = dl.pos;
-        vec3 view_pos = view_mat * world_pos;
-
-        // TODO: don't use bounding box, there's a sphere algorithm in the paper
-
-        // FIXME: not correct, doesn't account for projection
-        vec3 view_min = view_pos - vec3(dl.radius * 0.5f);
-        vec3 view_max = view_pos + vec3(dl.radius * 0.5f);
-
-        // drop it if it's entirely behind the camera
-        if (view_min.z() > -z_near) {
-            continue;
-        }
-
-        // cap at near plane
-        view_max.z() = min(-z_near, view_max.z());
-
-        Box view_box;
-        view_box.center = (view_min + view_max) * 0.5f;
-        view_box.dims = view_max - view_min;
-
-        // calculate projection space bounding box
-        vec2 proj_min(FLT_MAX, FLT_MAX);
-        vec2 proj_max(-FLT_MAX, -FLT_MAX);
-
-        // TODO: we probably don't need to do the whole box, just the
-        // four points on the near face
-        for (int point = 0; point < Box::NUM_POINTS; point++) {
-            vec4 proj_point = cluster_mat * vec4(view_box.GetPoint(point), 1.0f);
-            // we know it's in front of the screen since we capped it at near plane
-            LOG_ASSERT_GTEQ(proj_point.w(), 0.0f);
-            vec2 proj_point2 = proj_point.xy() * (1.0f / proj_point.w());
-
-            proj_min = components_min2(proj_min, proj_point2);
-            proj_max = components_max2(proj_max, proj_point2);
-        }
-
-        /*
-        LOGI << "proj_min: " << proj_min << std::endl;
-        LOGI << "proj_max: " << proj_max << std::endl;
-        */
-
-        // we use projection-space .xy and view-space .z for clustering
-        vec3 cluster_min(proj_min, view_min.z());
-        vec3 cluster_max(proj_max, view_max.z());
-
-        // drop the light if it's entirely off-screen
-        if (cluster_min.x() > cluster_max_bound.x() || cluster_max.x() < cluster_min_bound.x() || cluster_min.y() > cluster_max_bound.y() || cluster_max.y() < cluster_min_bound.y()) {
-            continue;
-        }
-
-        cluster_min = components_max(cluster_min, cluster_min_bound);
-        cluster_max = components_max(cluster_max, cluster_min_bound);
-        cluster_min = components_min(cluster_min, cluster_max_bound);
-        cluster_max = components_min(cluster_max, cluster_max_bound);
-
-        if (g_no_decal_elements) {
-            continue;
-        }
-        /*
-        LOGI << "cluster_min: " << cluster_min << std::endl;
-        LOGI << "cluster_max: " << cluster_max << std::endl << std::endl;
-        LOGI << "view_point " << point << ": " << view_point << std::endl;
-        LOGI << "proj_point " << point << ": " << proj_point << std::endl;
-        LOGI << "screen_point " << point << ": " << screen_point << std::endl;
-        */
-
-        unsigned int light_buf_index = num_alive_lights;
-        num_alive_lights++;
-
+        const ClusterRange r = parallel_lights ? ranges[light_index] : projection.Light(dl);
+        if (!r.visible) continue;
+        const unsigned light_buf_index = num_alive_lights++;
         memcpy(l.pos, dl.pos.entries, 3 * sizeof(float));
         // the bounding box and helper mesh have a size of 0.5 instead of 1.0
         // so we divide the radius by 2 to make it look right
@@ -2809,81 +3049,18 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         memcpy(l.color, dl.color.entries, 3 * sizeof(float));
         memcpy(&light_data_buffer[light_buf_index * light_params], &l, sizeof(ShaderLight));
 
-        unsigned int x_min = (unsigned int)cluster_min.x();
-        unsigned int x_max = (unsigned int)ceil(cluster_max.x());
-
-        unsigned int y_min = (unsigned int)cluster_min.y();
-        unsigned int y_max = (unsigned int)ceil(cluster_max.y());
-
-        // since z is "reversed" and min is actually the farthest value
-        // we swap min and max
-        unsigned int z_min = (unsigned int)(ZCLUSTERFUNC(cluster_max.z(), z_near, z_mult));
-        unsigned int z_max = (unsigned int)ceil(ZCLUSTERFUNC(cluster_min.z(), z_near, z_mult));
-
-        z_min = max(0u, z_min);
-        z_max = min(z_max, num_z_clusters - 1);
-
-        LOG_ASSERT_LTEQ(x_min, x_max);
-        LOG_ASSERT_LTEQ(y_min, y_max);
-        LOG_ASSERT_LTEQ(z_min, z_max);
-
-        // these can be equal to the max since they're used in a C-style loop
-        LOG_ASSERT_LTEQ(x_max, grid_width);
-        LOG_ASSERT_LTEQ(y_max, grid_height);
-        LOG_ASSERT_LTEQ(z_max, num_z_clusters);
-
-        /*
-        LOGI << "decal " << i << std::endl;
-        LOGI << " min:  " << cluster_min << std::endl;
-        LOGI << " max:  " << cluster_max << std::endl;
-        LOGI << "  z:" << z_min << " - " << z_max << std::endl;
-        LOGI << std::endl;
-        */
-
-        for (unsigned int x = x_min; x < x_max; x++) {
-            for (unsigned int y = y_min; y < y_max; y++) {
-                for (unsigned int z = z_min; z < z_max; z++) {
-                    unsigned int cluster_index = (y * grid_width + x) * num_z_clusters + z;
-                    LOG_ASSERT_LT(cluster_index, numclusters);
-
-                    unsigned int count = cluster_light_counts[cluster_index];
-                    cluster_light_counts[cluster_index]++;
-
-                    // write new to 1d buffer and update 3d buffer
-                    ClusterData new_data;
-                    new_data.item = light_buf_index;
-                    new_data.next = cluster_list_heads[cluster_index];
-                    cluster_list_heads[cluster_index] = cluster_list_contents.size();
-                    cluster_list_contents.push_back(new_data);
-                }
-            }
-        }
+        assign(r, light_buf_index, cluster_light_counts, parallel_lights);
     }
+    PROFILER_RANGE_END(light_timer);
 
-    // LOGI << "num_alive_lights: " << num_alive_lights << std::endl;
-
-    // fill the lookup buffer with data
-    // TODO: try to reuse buffer contents
-    cluster_lights.clear();
-    for (int unsigned j = 0; j < numclusters; j++) {
-        unsigned int cluster_num_lights = 0;
-        light_grid_lookup[j] = SetIndex(0, cluster_lights.size());
-
-        uint32_t index = cluster_list_heads[j];
-        while (index != 0) {
-            const ClusterData& data = cluster_list_contents[index];
-            cluster_lights.push_back(data.item);
-            cluster_num_lights++;
-            index = data.next;
-        }
-
-        light_grid_lookup[j] = SetCount(light_grid_lookup[j], cluster_num_lights);
-    }
-
+    PROFILER_RANGE(light_lists_timer, "Build cluster lists", 1);
+    finish(parallel_lights, num_alive_lights, cluster_light_counts, light_grid_lookup, cluster_lights);
+    PROFILER_RANGE_END(light_lists_timer);
     LOG_ASSERT_EQ(sizeof(ShaderDecal), (12 + 4 + 4 + 4) * 4);
     LOG_ASSERT_EQ(sizeof(ShaderClusterInfo), (8 * 4) * 4);
 
     {
+        PROFILER_RANGE(pack_timer, "Pack cluster buffers", 1);
         PROFILER_ENTER(g_profiler_ctx, "Setup batch data");
 
         clusterInfo.num_decals = num_alive_decals;
@@ -2949,6 +3126,7 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
 
         PROFILER_LEAVE(g_profiler_ctx);
 
+        PROFILER_RANGE_END(pack_timer);
         PROFILER_ZONE(g_profiler_ctx, "Upload buffer data");
         // ...and then send it to the GPU
         if (kBandwidthDisplay) {

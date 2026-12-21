@@ -21,6 +21,7 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <Graphics/pbr_material.h>
 #include <Physics/bulletobject.h>
 #include <Physics/bulletworld.h>
 #include <Physics/physics.h>
@@ -53,6 +54,8 @@
 #include <Internal/filesystem.h>
 #include <Internal/memwrite.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
+#include <typeinfo>
 #include <Internal/common.h>
 #include <Internal/config.h>
 #include <Internal/message.h>
@@ -316,7 +319,7 @@ static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, V
 
 void AfterDrawInstancesImpl();
 
-void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type, EnvInstanceData* shared) {
+void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type, EnvInstanceData* shared, bool prepared) {
     if (g_debug_runtime_disable_env_object_draw_instances) {
         return;
     }
@@ -480,6 +483,20 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         textures->bindTexture(normal_texture_ref_[0], TEX_NORMAL);
         if (!translucency_texture_ref_.empty()) {
             textures->bindTexture(translucency_texture_ref_[0], TEX_TRANSLUCENCY);
+        }
+        if (g_pbr_level || ofr->pbr_always) {
+            shaders->SetUniformVec4("pbr_material", pbr_material_);
+            if (pbr_material_[3] > 0.0f) {
+                textures->bindTexture(ofr->pbr_map_texture, TEX_PBR);
+            }
+            if (weight_map_ref_.valid()) {
+                shaders->SetUniformVec4("pbr_layer_roughness", pbr_layer_roughness_);
+                shaders->SetUniformVec4("pbr_layer_reflectance", pbr_layer_reflectance_);
+                shaders->SetUniformVec4("pbr_layer_maps", pbr_layer_maps_);
+                if (pbr_layer_maps_[0] >= 0.0f || pbr_layer_maps_[1] >= 0.0f || pbr_layer_maps_[2] >= 0.0f || pbr_layer_maps_[3] >= 0.0f) {
+                    textures->bindTexture(textures->getDetailPbrArray(), TEX_PBR_LAYERS);
+                }
+            }
         }
         if (weight_map_ref_.valid()) {
             textures->bindTexture(weight_map_ref_, 5);
@@ -679,10 +696,22 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
 
             int to_draw = min(kBatchSize, num_instances - i);
             {
-                PROFILER_ZONE(g_profiler_ctx, "Setup batch data");
+                PROFILER_ZONE(g_profiler_ctx, "Pack instance data");
                 for (int j = 0; j < to_draw; ++j) {
                     EnvObject* obj = instance_array[i + j];
                     EnvInstanceData* data = shared && shader_is_v1_5_or_greater ? &shared[i + j] : nullptr;
+                    if (data && prepared && !data->ready) {
+                        // IsActive consumes a transition and can clear the shake. Only
+                        // do this for a real draw, once across a shared eye pair.
+                        if (PlantComponent* plant = obj->plant_component_.get()) {
+                            if (plant->IsActive()) {
+                                quaternion rot = plant->GetQuaternion(obj->sphere_radius_) * obj->GetRotation();
+                                memcpy(&data->rotation, &rot, sizeof(vec4));
+                            }
+                            if (!attached_) data->tint[3] = plant->GetPlantShake(obj->sphere_radius_);
+                        }
+                        data->ready = true;
+                    }
                     if (data && data->ready) {
                         *model_translation_attrib = data->translation;
                         *model_scale = data->scale;
@@ -690,6 +719,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
                         *color_tint = data->tint;
                         *detail_scale = data->detail;
                     } else {
+                        PROFILER_RANGE(resolve_timer, "Resolve instance state", 64);
                         PlantComponent* plant_component = obj->plant_component_.get();
                         {
                             if (shader_is_v1_5_or_greater) {
@@ -797,6 +827,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
                 }
             }
             {
+                PROFILER_ZONE(g_profiler_ctx, "Upload instance data");
                 if (shader_is_v1_5_or_greater) {
                     env_object_model_translation_instance_vbo.Fill(sizeof(vec3) * to_draw, &model_translation_buffer[0]);
                 }
@@ -1150,6 +1181,7 @@ bool EnvObject::Initialize() {
     if (ofr->transparent) {
         transparent = true;
     }
+    if (scenegraph_) scenegraph_->EnvLoaded(this);
     if (ofr->terrain_fixed) {
         SetTranslation(Models::Instance()->GetModel(model_id_).old_center);
         permission_flags &= ~(Object::CAN_ROTATE |
@@ -1179,11 +1211,16 @@ void EnvObject::GetShaderNames(std::map<std::string, int>& shaders) {
     shaders[ofr->shader_name] = SceneGraph::kPreloadTypeAll;
 }
 
+bool EnvObject::NeedsOnlineUpdate() const {
+    return plant_component_ || !incoming_online_env_update.empty() || typeid(*this) != typeid(EnvObject);
+}
+
 void EnvObject::Update(float timestep) {
     Online* online = Online::Instance();
 
     if (plant_component_.get()) {
         if (plant_component_->IsActive()) {
+            if (FrameTimers::g_on) ++FrameTimers::workload.plants_updated;
             plant_component_->Update(timestep);
         } else {
             if (scenegraph_ && update_list_entry != -1) {
@@ -1196,12 +1233,14 @@ void EnvObject::Update(float timestep) {
     if (online->IsClient()) {
         list<OnlineMessageRef>& frames = incoming_online_env_update;
         if (parent != nullptr && parent->GetType() == _movement_object) {
+            if (FrameTimers::g_on) FrameTimers::workload.messages_consumed += frames.size();
             frames.clear();  // Overgrowth Online: gear follows its character's bones here
         } else if (frames.size() > 0) {
             EnvObjectUpdate* eou = static_cast<EnvObjectUpdate*>(frames.begin()->GetData());
             if (eou != nullptr) {
                 SetTransformationMatrix(eou->transform);
             }
+            if (FrameTimers::g_on) ++FrameTimers::workload.messages_consumed;
             frames.pop_front();
         }
     }
@@ -1349,6 +1388,18 @@ bool EnvObject::Load(const std::string& type_file) {
             for (unsigned i = 0; i < ofr->m_detail_normal_maps.size(); ++i) {
                 detail_texture_normal_indices_[i] = textures->loadArraySlice(detail_normal_map_ref_, ofr->m_detail_normal_maps[i]);
             }
+            pbr_material_ = PbrFromMaterial(ofr->material_path);
+            if (ofr->shader_name.find("PLANT") != std::string::npos || ofr->shader_name.compare(0, 5, "plant") == 0) {
+                pbr_material_ = vec4(0.50f, 0.0f, 0.040f, 0.0f);  // (a leaf's skin of wax)
+            }
+            pbr_material_[3] = ofr->pbr_map_texture.valid() ? 1.0f : 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                const vec4 layer = PbrFromMaterial(i < (int)ofr->m_detail_materials.size() ? ofr->m_detail_materials[i] : ofr->material_path);
+                pbr_layer_roughness_[i] = layer[0];
+                pbr_layer_reflectance_[i] = layer[2];
+                const bool has_map = i < (int)ofr->m_detail_pbr_maps.size() && !ofr->m_detail_pbr_maps[i].empty();
+                pbr_layer_maps_[i] = has_map ? (float)textures->loadArraySlice(textures->getDetailPbrArray(), ofr->m_detail_pbr_maps[i]) : -1.0f;
+            }
             PROFILER_LEAVE(g_profiler_ctx);
 
             PROFILER_ENTER(g_profiler_ctx, "Getting average colors");
@@ -1460,6 +1511,7 @@ bool EnvObject::Load(const std::string& type_file) {
                 plant_component_.reset(new PlantComponent());
             }
 
+            if (scenegraph_) scenegraph_->EnvLoaded(this);
             UpdateDetailObjectSurfaces(&detail_object_surfaces, ofr, texture_ref_[0],
                                        normal_texture_ref_[0], transform_, model_id_);
         } else {
@@ -1871,7 +1923,7 @@ void EnvObject::CalculateDisplayTint_() {
     cached_combined_tint_ = color_tint_component_.tint_ * (1.0f + color_tint_component_.overbright_ * 0.3f) * base_color_tint;
 }
 
-vec3 EnvObject::GetDisplayTint() {
+vec3 EnvObject::GetDisplayTint() const {
     return cached_combined_tint_;
 }
 

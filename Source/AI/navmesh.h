@@ -34,6 +34,7 @@
 #include <Internal/path.h>
 
 #include <map>
+#include <memory>
 #include <vector>
 #include <string>
 
@@ -68,6 +69,14 @@ class NavMesh {
     bool LoadFromAbs(const Path &level_path, const char *abs_meta_path, const char *abs_model_path, const char *abs_nav_path, const char *abs_zip_path, bool has_zip);
     void Update();
     NavPath FindPath(const vec3 &start, const vec3 &end, uint16_t include_filter, uint16_t exclude_filter);
+    // Bridge verification is scoped to the current mesh and a bounded
+    // number of actual batches, never a second pass over script callbacks.
+    struct PathCheck {
+        int remaining = 0;
+        uint64_t checked = 0, mismatches = 0;
+    } path_check;
+    bool TryFindPaths(const vec3 &start, const vector<vec3> &ends, uint16_t include_filter,
+                      uint16_t exclude_filter, vector<NavPath> &paths);
     vec3 RayCast(const vec3 &start, const vec3 &end);
     vec3 RayCastSlide(const vec3 &start, const vec3 &end, int depth);
     NavPoint GetNavPoint(const vec3 &point);
@@ -83,6 +92,8 @@ class NavMesh {
    private:
     bool loaded_;
     TileMesh sample_tile_mesh_;
+    using QueryPtr = std::unique_ptr<dtNavMeshQuery, void (*)(dtNavMeshQuery*)>;
+    vector<QueryPtr> path_queries_;  // index 0 for the owner, then one per worker
     InputGeom geom_;
     NavMeshParameters nav_mesh_parameters_;
     // TileMeshTesterTool nav_mesh_tester_;

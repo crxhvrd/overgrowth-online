@@ -59,6 +59,9 @@
 #include <tinyxml.h>
 #include <Recast.h>
 #include <DetourNavMeshQuery.h>
+#include <DetourNode.h>
+#include <cstring>
+#include <Threading/job_system.h>
 
 #include <float.h>
 #include <cmath>
@@ -881,22 +884,18 @@ bool NavMesh::LoadFromAbs(const Path& level_path, const char* abs_meta_path, con
     return true;
 }
 
-NavPath NavMesh::FindPath(const vec3& start, const vec3& end, uint16_t include_filter, uint16_t exclude_filter) {
+// The only mutable Detour state is in the query's node pools and queue.
+// Single and batch calls share all search, straightening and flag logic.
+static NavPath FindPathWithQuery(dtNavMeshQuery* mesh, const vec3& start, const vec3& end,
+                                 uint16_t include_filter, uint16_t exclude_filter) {
     NavPath nav_path;
     nav_path.success = false;
-    if (!loaded_) {
-        nav_path.waypoints.push_back(end);
-        nav_path.success = true;
-        return nav_path;
-    }
-
     const float extents[] = {2.0f, 4.0f, 2.0f};
 
     dtQueryFilter filter;
     filter.setIncludeFlags(include_filter);
     filter.setExcludeFlags(exclude_filter);
 
-    dtNavMeshQuery* mesh = sample_tile_mesh_.getNavMeshQuery();
     dtPolyRef start_poly_ref;
     dtStatus status;
     status = mesh->findNearestPoly(start.entries,
@@ -966,7 +965,72 @@ NavPath NavMesh::FindPath(const vec3& start, const vec3& end, uint16_t include_f
     return nav_path;
 }
 
+NavPath NavMesh::FindPath(const vec3& start, const vec3& end, uint16_t include_filter, uint16_t exclude_filter) {
+    PROFILER_ZONE(g_profiler_ctx, "Navigation path");
+    NavPath nav_path;
+    nav_path.success = false;
+    if (!loaded_) {
+        nav_path.waypoints.push_back(end);
+        nav_path.success = true;
+        return nav_path;
+    }
+
+    return FindPathWithQuery(sample_tile_mesh_.getNavMeshQuery(), start, end, include_filter, exclude_filter);
+}
+
+bool NavMesh::TryFindPaths(const vec3& start, const vector<vec3>& ends, uint16_t include_filter,
+                           uint16_t exclude_filter, vector<NavPath>& paths) {
+    if (!loaded_ || ends.size() < 4 || !Jobs::WorkerCount()) return false;
+    auto* original = sample_tile_mesh_.getNavMeshQuery();
+    if (!original || !original->getAttachedNavMesh() || !original->getNodePool()) return false;
+    PROFILER_ZONE(g_profiler_ctx, "Navigation path jobs");
+    const dtNavMesh* nav = original->getAttachedNavMesh();
+    const int capacity = original->getNodePool()->getMaxNodes();
+    // Allocate and release Detour scratch on the owner, with the mesh.
+    // Rebind on every batch, including reloads at the same address. init()
+    // reuses the existing pools and queue. No job touches the shared query.
+    const size_t slots = (size_t)Jobs::WorkerCount() + 1;
+    while (path_queries_.size() < slots) {
+        QueryPtr query(dtAllocNavMeshQuery(), dtFreeNavMeshQuery);
+        if (!query) return false;
+        path_queries_.push_back(std::move(query));
+    }
+    for (auto& query : path_queries_) {
+        if (dtStatusFailed(query->init(nav, capacity)) || query->getNodePool()->getMaxNodes() != capacity) {
+            path_queries_.clear();
+            return false;
+        }
+    }
+    paths.resize(ends.size());
+    Jobs::ParallelFor(Jobs::JobCategory::Navigation, (int)ends.size(), 1, [&](int begin, int end) {
+        dtNavMeshQuery* query = path_queries_[Jobs::ThreadIndex()].get();
+        for (int i = begin; i < end; ++i) {
+            paths[i] = FindPathWithQuery(query, start, ends[i], include_filter, exclude_filter);
+        }
+    });
+    if (path_check.remaining > 0) {
+        PROFILER_ZONE(g_profiler_ctx, "Verify navigation paths");
+        --path_check.remaining;
+        for (size_t i = 0; i < ends.size(); ++i) {
+            NavPath reference = FindPath(start, ends[i], include_filter, exclude_filter);
+            NavPath& result = paths[i];
+            ++path_check.checked;
+            bool same = result.success == reference.success && result.flags == reference.flags &&
+                        result.waypoints.size() == reference.waypoints.size();
+            for (size_t j = 0; same && j < result.waypoints.size(); ++j) {
+                same = std::memcmp(result.waypoints[j].entries, reference.waypoints[j].entries, 3 * sizeof(float)) == 0;
+            }
+            if (!same) {
+                ++path_check.mismatches;
+                result = std::move(reference);
+            }
+        }
+    }
+    return true;
+}
+
 vec3 NavMesh::RayCast(const vec3& start, const vec3& end) {
+    PROFILER_ZONE(g_profiler_ctx, "Navigation raycast");
     if (!loaded_) {
         return vec3(0.0f);
     }
@@ -1089,6 +1153,7 @@ vec3 NavMesh::RayCastSlide(const vec3& start, const vec3& end, int depth) {
 }
 
 NavPoint NavMesh::GetNavPoint(const vec3& point) {
+    PROFILER_ZONE(g_profiler_ctx, "Navigation nearest point");
     if (!loaded_) {
         return NavPoint();
     }

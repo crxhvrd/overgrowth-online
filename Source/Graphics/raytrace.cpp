@@ -20,6 +20,7 @@
 #include <Editors/entity_type.h>
 #include <Internal/config.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Internal/timer.h>
 #include <Logging/logdata.h>
 #include <Main/scenegraph.h>
@@ -34,6 +35,8 @@
 #include <Objects/riggedobject.h>
 #include <Objects/terrainobject.h>
 
+#include <Threading/job_system.h>
+#include <cstdlib>
 #include <algorithm>
 #include <cfloat>
 #include <unordered_map>
@@ -48,6 +51,14 @@ extern Timer game_timer;
 
 namespace Raytrace {
 namespace {
+
+bool GatherJobs() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("OGMP_RT_GATHER");
+        return !value || strcmp(value, "0") != 0;
+    }();
+    return enabled && Jobs::WorkerCount() > 0;
+}
 
 struct State {
     // At the scene's size (VkRt::LightingPass): the raw result and the denoiser's history,
@@ -65,10 +76,11 @@ struct State {
     size_t grass_count = 0;
     // What glows (lava, #GLOW, #EMISSIVE), this scene's: its box (its model's, in its own
     // space) and where it is, for the lights by it (GatherLights: a lamp's, not a fill's)
-    struct Emitter {
-        mat4 transform, inverse;
+    struct alignas(16) Emitter {
+        alignas(16) mat4 transform, inverse;
         vec3 min, max;
     };
+    static_assert(alignof(Emitter) >= 16 && sizeof(Emitter) % 16 == 0, "RT emitter matrix stride");
     std::vector<Emitter> emitters;
     int current = 0;
     int width = 0, height = 0;
@@ -144,7 +156,13 @@ float Scroll(const std::string& shader) {
 
 // A plant as its draw places and moves it (EnvObject's batch: the bend a push gives it in
 // its rotation, its shake in the colour tint's alpha; envobject.vert #PLANT the wind)
-void AddPlant(EnvObject* eo, const Model& model, const VkRt::Surface& surface, const vec3& camera_pos, float plant_range) {
+struct alignas(16) PlantInput {
+    alignas(16) quaternion rotation;
+    vec3 translation, scale, center;
+    float radius, shake, time;
+};
+
+PlantInput ReadPlant(EnvObject* eo) {
     PlantComponent* plant = eo->plant_component_.get();
     quaternion rotation = eo->GetRotation();
     float shake = 0.0f;
@@ -157,14 +175,21 @@ void AddPlant(EnvObject* eo, const Model& model, const VkRt::Surface& surface, c
     if (eo->attached_ != NULL) {
         shake = 0.0f;  // (its draw's tint alpha -1: no shake)
     }
-    mat4 translation_mat;
-    translation_mat.SetTranslation(eo->GetTranslation());
-    mat4 scale_mat;
-    scale_mat.SetScale(eo->GetScale());
-    const mat4 transform = translation_mat * Mat4FromQuaternion(rotation) * scale_mat;
-    VkRt::PlantPose pose;
+    return {rotation, eo->GetTranslation(), eo->GetScale(), eo->sphere_center_,
+            eo->sphere_radius_, shake, game_timer.GetRenderTime()};
+}
+
+bool PreparePlant(const PlantInput& input, const VkRt::Surface& surface, const vec3& camera_pos,
+                  float plant_range, VkRt::PlantPose& pose) {
+    const quaternion& rotation = input.rotation;
+    const vec3& scale = input.scale;
+    const vec3& translation = input.translation;
+    alignas(16) mat4 translation_mat;
+    translation_mat.SetTranslation(translation);
+    alignas(16) mat4 scale_mat;
+    scale_mat.SetScale(scale);
+    alignas(16) const mat4 transform = translation_mat * Mat4FromQuaternion(rotation) * scale_mat;
     memcpy(pose.transform, transform.entries, sizeof(pose.transform));
-    const vec3 scale = eo->GetScale(), translation = eo->GetTranslation();
     for (int i = 0; i < 3; ++i) {
         pose.scale[i] = scale[i];
         pose.translation[i] = translation[i];
@@ -172,13 +197,12 @@ void AddPlant(EnvObject* eo, const Model& model, const VkRt::Surface& surface, c
     for (int i = 0; i < 4; ++i) {
         pose.rotation[i] = rotation.entries[i];
     }
-    pose.time = game_timer.GetRenderTime();
-    pose.shake = shake;
+    pose.time = input.time;
+    pose.shake = input.shake;
     pose.scroll = surface.scroll;
     pose.waterfall = surface.waterfall;
     // (moved where the camera is near: farther, the wind's flutter is under a pixel)
-    const bool deform = distance(camera_pos, eo->sphere_center_) - eo->sphere_radius_ < plant_range;
-    VkRt::AddPlant(eo, model, pose, surface, deform);
+    return distance(camera_pos, input.center) - input.radius < plant_range;
 }
 
 // What the colour pass draws: static meshes that aren't transparent or invisible, the
@@ -234,6 +258,7 @@ const ShaderTraits& Traits(const ObjectFile* file) {
 }
 
 bool MeshSurface(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surface) {
+    PROFILER_RANGE(material_timer, "RT material resolution", 64);
     if (traits.invisible) {
         return false;
     }
@@ -336,7 +361,157 @@ struct StaticScene {
     }
 };
 
+// CullRays and Begin have finished. Nothing changes the generation, slots or
+// objects until the join. Each range retains source order, including loose meshes.
+struct MeshRange {
+    std::vector<uint32_t> indices;
+};
+
+void SelectMeshes(const std::vector<EnvObject*>& meshes, const RayVisibility* rays,
+                  const StaticScene& cache, const vec3& eye, std::vector<MeshRange>& ranges) {
+    PROFILER_ZONE(g_profiler_ctx, "RT classify meshes");
+    const size_t grain = rays ? 2048 : 256;
+    ranges.resize((meshes.size() + grain - 1) / grain);
+    Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)ranges.size(), 1, [&](int begin, int end) {
+        for (int r = begin; r < end; ++r) {
+            auto& indices = ranges[r].indices;
+            indices.clear();
+            const size_t last = std::min(meshes.size(), (r + 1) * grain);
+            for (size_t i = r * grain; i < last; ++i) {
+                if (rays) {
+                    if (!rays->visible[i] || cache.slot[i] >= 0) continue;
+                } else {
+                    const EnvObject* eo = meshes[i];
+                    if (!eo->enabled_ || eo->transparent || !eo->ofr.valid() || !eo->InRayRange(eye)) continue;
+                }
+                indices.push_back((uint32_t)i);
+            }
+        }
+    });
+}
+
+// Keep the submission list small for ordinary props. Only deformed meshes
+// need pose storage. Emitter bounds and resource lookups stay with the owner.
+struct MovingMesh {
+    EnvObject* object;
+    const Model* model;
+    VkRt::Surface surface;
+    int plant, emitter;
+};
+struct alignas(16) PlantWork {
+    PlantInput input;
+    alignas(16) VkRt::PlantPose pose;
+    bool deform;
+};
+
+void GatherMoving(const std::vector<EnvObject*>& meshes, Models* models, const vec3& eye, float plant_range) {
+    static_assert(alignof(PlantWork) >= 16 && sizeof(PlantWork) % 16 == 0, "RT plant pose stride");
+    static std::vector<MovingMesh> draws;
+    static std::vector<PlantWork> plants;
+    draws.clear();
+    size_t count = 0;
+    for (EnvObject* eo : meshes) {
+        const ShaderTraits& traits = Traits(eo->ofr.operator->());
+        VkRt::Surface surface;
+        if (!MeshSurface(eo, traits, surface)) continue;
+        const Model& model = models->GetModel(eo->model_id_);
+        MovingMesh draw{eo, &model, surface, -1, -1};
+        if (surface.emitter) {
+            draw.emitter = (int)s.emitters.size();
+            s.emitters.emplace_back();
+            State::Emitter& e = s.emitters.back();
+            e.transform = eo->GetTransform();
+            ModelBox(eo->model_id_, model, &e.min, &e.max);
+        }
+        if (traits.plant || traits.waterfall) {
+            if (count == plants.size()) plants.emplace_back();
+            draw.plant = (int)count;
+            plants[count++].input = ReadPlant(eo);
+        }
+        draws.push_back(draw);
+    }
+    if (count || !s.emitters.empty()) {
+        PROFILER_ZONE(g_profiler_ctx, "RT prepare poses and emitters");
+        auto prepare = [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                const MovingMesh& draw = draws[i];
+                if (draw.emitter >= 0) {
+                    State::Emitter& e = s.emitters[draw.emitter];
+                    e.inverse = invert(e.transform);
+                }
+                if (draw.plant >= 0) {
+                    PlantWork& p = plants[draw.plant];
+                    p.deform = PreparePlant(p.input, draw.surface, eye, plant_range, p.pose);
+                }
+            }
+        };
+        if (count + s.emitters.size() >= 128)
+            Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)draws.size(), 32, prepare);
+        else
+            prepare(0, (int)draws.size());
+    }
+    for (const MovingMesh& draw : draws) {
+        if (draw.plant >= 0) {
+            const PlantWork& p = plants[draw.plant];
+            VkRt::AddPlant(draw.object, *draw.model, p.pose, draw.surface, p.deform);
+        } else {
+            VkRt::AddMesh(*draw.model, draw.object->GetTransform().entries, draw.surface);
+        }
+    }
+}
+
+// Pack bounded windows directly into the destination. Each chunk writes at
+// most its input length. Slide the surviving prefixes left in source order.
+// No atomic budget: a later chunk can never displace an earlier blade.
+size_t PackGrass(const std::vector<mat4>& transforms, const std::vector<DetailInstance>& instances,
+                 const vec3& camera_pos, float range, float height, float limit, size_t budget,
+                 std::vector<float>& packed) {
+    constexpr size_t grain = 512, window = 65536;
+    size_t counts[window / grain];
+    size_t used = 0;
+    for (size_t first = 0; first < transforms.size() && used < budget;) {
+        const size_t n = std::min({transforms.size() - first, window, std::max(grain * 4, budget - used)});
+        const int chunks = (int)((n + grain - 1) / grain);
+        // Keep the high-water size to avoid zeroing a multi-MB buffer every frame.
+        if (packed.size() < (used + n) * 16) packed.resize((used + n) * 16);
+        float* dst = packed.data() + used * 16;
+        auto pack = [&](int begin, int end) {
+            for (int r = begin; r < end; ++r) {
+                const size_t start = r * grain;
+                const size_t last = first + std::min(n, start + grain);
+                size_t count = 0;
+                for (size_t i = first + start; i < last; ++i) {
+                    const mat4& t = transforms[i];
+                    const vec3 origin(t.entries[12], t.entries[13], t.entries[14]);
+                    const float d = distance(origin, camera_pos);
+                    if (d > range) continue;
+                    const float sink = std::max(instances[i].embed, limit ? d / limit : 0.0f) * height * instances[i].height_scale;
+                    float* out = dst + (start + count++) * 16;
+                    memcpy(out, t.entries, sizeof(float) * 16);
+                    out[13] -= sink;
+                }
+                counts[r] = count;
+            }
+        };
+        if (chunks >= 4)
+            Jobs::ParallelFor(Jobs::JobCategory::RayTracing, chunks, 1, pack);
+        else
+            pack(0, chunks);
+        size_t kept = 0;
+        for (int r = 0; r < chunks && used + kept < budget; ++r) {
+            const size_t take = std::min(counts[r], budget - used - kept);
+            if (take && kept != r * grain)
+                memmove(dst + kept * 16, dst + r * grain * 16, take * 16 * sizeof(float));
+            kept += take;
+        }
+        used += kept;
+        first += n;
+    }
+    return used;
+}
+
 void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
+    PROFILER_ZONE(g_profiler_ctx, "RT gather scene");
     const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
     s.emitters.clear();
     Models* models = Models::Instance();
@@ -345,11 +520,18 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     static StaticScene cache;
     static std::vector<EnvObject*> moving;
     moving.clear();
+    const bool jobs = GatherJobs();
+    const bool classify = jobs && meshes.size() >= (rays ? 8192u : 1024u);
+    static std::vector<MeshRange> ranges;
     if (rays) {
         cache.Begin(meshes, *rays);
+    } else {
+        VkRt::BeginScene();
+    }
+    if (rays || classify) {
         PROFILER_ZONE(g_profiler_ctx, "RT entering meshes");
-        for (uint32_t i = 0; i < meshes.size(); ++i) {
-            if (!rays->visible[i] || cache.slot[i] >= 0) continue;
+        if (classify) SelectMeshes(meshes, rays, cache, camera_pos, ranges);
+        auto enter = [&](uint32_t i) {
             EnvObject* eo = meshes[i];
             const ShaderTraits& traits = Traits(eo->ofr.operator->());
             if (rays->visible[i] == 2 || traits.plant || traits.waterfall || traits.emission > 0) {
@@ -358,30 +540,47 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 VkRt::Surface surface;
                 if (MeshSurface(eo, traits, surface)) cache.Add(i, eo, models->GetModel(eo->model_id_), surface);
             }
+        };
+        if (classify) {
+            for (const auto& range : ranges) {
+                for (uint32_t i : range.indices) {
+                    if (rays) enter(i);
+                    else moving.push_back(meshes[i]);
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < meshes.size(); ++i) {
+                if (rays->visible[i] && cache.slot[i] < 0) enter(i);
+            }
         }
-        VkRt::FinishStaticMeshes();
-    } else {
-        VkRt::BeginScene();
+        if (rays) VkRt::FinishStaticMeshes();
     }
     {
         PROFILER_ZONE(g_profiler_ctx, "RT moving meshes and emitters");
-        for (EnvObject* eo : rays ? moving : meshes) {
-            if (!rays && (!eo->enabled_ || eo->transparent || !eo->ofr.valid() || !eo->InRayRange(camera_pos))) continue;
-            const ShaderTraits& traits = Traits(eo->ofr.operator->());
-            VkRt::Surface surface;
-            if (!MeshSurface(eo, traits, surface)) continue;
-            const Model& model = models->GetModel(eo->model_id_);
-            if (surface.emitter) {
-                State::Emitter e;
-                e.transform = eo->GetTransform();
-                e.inverse = invert(e.transform);
-                ModelBox(eo->model_id_, model, &e.min, &e.max);
-                s.emitters.push_back(e);
-            }
-            if (traits.plant || traits.waterfall) {
-                AddPlant(eo, model, surface, camera_pos, plant_range);
-            } else {
-                VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+        const bool selected = rays || classify;
+        if (jobs && selected && moving.size() >= 128) {
+            GatherMoving(moving, models, camera_pos, plant_range);
+        } else {
+            for (EnvObject* eo : selected ? moving : meshes) {
+                if (!selected && (!eo->enabled_ || eo->transparent || !eo->ofr.valid() || !eo->InRayRange(camera_pos))) continue;
+                const ShaderTraits& traits = Traits(eo->ofr.operator->());
+                VkRt::Surface surface;
+                if (!MeshSurface(eo, traits, surface)) continue;
+                const Model& model = models->GetModel(eo->model_id_);
+                if (surface.emitter) {
+                    State::Emitter e;
+                    e.transform = eo->GetTransform();
+                    e.inverse = invert(e.transform);
+                    ModelBox(eo->model_id_, model, &e.min, &e.max);
+                    s.emitters.push_back(e);
+                }
+                if (traits.plant || traits.waterfall) {
+                    alignas(16) VkRt::PlantPose pose;
+                    const bool deform = PreparePlant(ReadPlant(eo), surface, camera_pos, plant_range, pose);
+                    VkRt::AddPlant(eo, model, pose, surface, deform);
+                } else {
+                    VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+                }
             }
         }
     }
@@ -415,6 +614,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     // into the ground as its draw sinks it (envobject.vert: by its embedding, or more as it
     // fades out with the distance); the wind's sway left out
     if (config["rt_grass"].toNumber<bool>()) {
+        PROFILER_ZONE(g_profiler_ctx, "RT gather grass");
         const float range = std::max(0.0f, config["rt_grass_range"].toNumber<float>());
         const size_t most = (size_t)std::max(0, config["rt_grass_max"].toNumber<int>());
         size_t added = 0;
@@ -422,27 +622,40 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             const std::vector<mat4>& transforms = dos->DrawnTransforms();
             const std::vector<DetailInstance>& instances = dos->DrawnInstances();
             const TextureRef color = dos->ColorTexture();
-            if (dos->MergedPatch()) {
-                return;  // (thin blades in one mesh: its Draw says why)
+            if (dos->RtLeftOut()) {
+                return;  // (thin blades in one mesh, or a big plant that sways far: its Draw says why)
             }
             if (transforms.empty() || transforms.size() != instances.size() || !color.valid() || dos->DetailModelId() < 0 || added >= most) {
                 return;
             }
             const float height = dos->BatchHeight();
-            s.grass.clear();
-            for (size_t i = 0; i < transforms.size() && added + s.grass.size() / 16 < most; ++i) {
-                const mat4& t = transforms[i];
-                const vec3 origin(t.entries[12], t.entries[13], t.entries[14]);
-                const float d = distance(origin, camera_pos);
-                if (d > range) {
-                    continue;
+            const float* matrices;
+            size_t count;
+            {
+                PROFILER_ZONE(g_profiler_ctx, "RT pack grass");
+                if (jobs && transforms.size() >= 2048 && most - added >= 1024) {
+                    static std::vector<float> packed;
+                    count = PackGrass(transforms, instances, camera_pos, range, height, dos->SinkDistanceLimit(), most - added, packed);
+                    matrices = packed.data();
+                } else {
+                    s.grass.clear();
+                    for (size_t i = 0; i < transforms.size() && added + s.grass.size() / 16 < most; ++i) {
+                        const mat4& t = transforms[i];
+                        const vec3 origin(t.entries[12], t.entries[13], t.entries[14]);
+                        const float d = distance(origin, camera_pos);
+                        if (d > range) {
+                            continue;
+                        }
+                        const float sink = std::max(instances[i].embed, dos->DistanceSink(d)) * height * instances[i].height_scale;  // (as the draw sinks it)
+                        const size_t at = s.grass.size();
+                        s.grass.insert(s.grass.end(), t.entries, t.entries + 16);
+                        s.grass[at + 13] -= sink;
+                    }
+                    count = s.grass.size() / 16;
+                    matrices = s.grass.data();
                 }
-                const float sink = std::max(instances[i].embed, dos->DistanceSink(d)) * height * instances[i].height_scale;  // (as the draw sinks it)
-                const size_t at = s.grass.size();
-                s.grass.insert(s.grass.end(), t.entries, t.entries + 16);
-                s.grass[at + 13] -= sink;
             }
-            if (s.grass.empty()) {
+            if (!count) {
                 return;
             }
             VkRt::Surface surface;
@@ -450,8 +663,8 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             surface.alpha_tested = true;
             surface.double_sided = true;
             surface.grass = true;
-            VkRt::AddMeshInstances(models->GetModel(dos->DetailModelId()), s.grass.data(), s.grass.size() / 16, surface);
-            added += s.grass.size() / 16;
+            VkRt::AddMeshInstances(models->GetModel(dos->DetailModelId()), matrices, count, surface);
+            added += count;
         };
         for (Object* obj : scenegraph->terrain_objects_) {
             if (!obj->enabled_) {
@@ -472,6 +685,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
         }
         s.grass_count = added;
     }
+    PROFILER_ZONE(g_profiler_ctx, "RT gather characters");
     for (Object* obj : scenegraph->movement_objects_) {
         RiggedObject* ro = obj->enabled_ ? static_cast<MovementObject*>(obj)->rigged_object() : NULL;
         if (ro == NULL) {
@@ -493,6 +707,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
 // The point lights as the colour pass has them (SceneGraph's ShaderLight: its light reaches
 // half the radius), those whose reach is in view; the nearest kMaxLights if there are more
 void GatherLights(SceneGraph* scenegraph, const mat4& proj_view, const vec3& camera_pos) {
+    PROFILER_ZONE(g_profiler_ctx, "RT gather lights");
     const size_t kMaxLights = 256;
     s.lights.clear();
     // (the view's sides and its near plane, from the matrix's rows; the far plane is at infinity)
@@ -534,12 +749,13 @@ void GatherLights(SceneGraph* scenegraph, const mat4& proj_view, const vec3& cam
         }
     }
     const std::vector<DynamicLight>& lights = scenegraph->dynamic_light_collection.GetLights();
-    for (size_t i = 0; i < lights.size(); ++i) {
+    const bool jobs = GatherJobs();
+    auto consider = [&](size_t i, std::vector<Near>& result) {
         const DynamicLight& dl = lights[i];
         const float reach = dl.radius / 2.0f;
         const float luminance = 0.2126f * dl.color[0] + 0.7152f * dl.color[1] + 0.0722f * dl.color[2];
         if (reach <= 0.8f || luminance <= 0.0f) {
-            continue;  // (none of its light gets anywhere: CalculateLightContrib's falloff is 0 past 0.8)
+            return;  // (none of its light gets anywhere: CalculateLightContrib's falloff is 0 past 0.8)
         }
         bool in_view = true;
         for (const float* plane : planes) {
@@ -549,14 +765,34 @@ void GatherLights(SceneGraph* scenegraph, const mat4& proj_view, const vec3& cam
             }
         }
         if (in_view) {
-            near.push_back({distance(dl.pos, camera_pos) - reach, i});
+            result.push_back({distance(dl.pos, camera_pos) - reach, i});
+        }
+    };
+    {
+        PROFILER_ZONE(g_profiler_ctx, "RT select lights");
+        if (jobs && lights.size() >= 512) {
+            constexpr size_t grain = 128;
+            static std::vector<std::vector<Near>> ranges;
+            ranges.resize((lights.size() + grain - 1) / grain);
+            Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)ranges.size(), 1, [&](int begin, int end) {
+                for (int r = begin; r < end; ++r) {
+                    auto& result = ranges[r];
+                    result.clear();
+                    const size_t last = std::min(lights.size(), (r + 1) * grain);
+                    for (size_t i = r * grain; i < last; ++i) consider(i, result);
+                }
+            });
+            for (const auto& result : ranges) near.insert(near.end(), result.begin(), result.end());
+        } else {
+            for (size_t i = 0; i < lights.size(); ++i) consider(i, near);
         }
     }
     if (near.size() > kMaxLights) {
         std::nth_element(near.begin(), near.begin() + kMaxLights, near.end(), [](const Near& a, const Near& b) { return a.distance < b.distance; });
         near.resize(kMaxLights);
     }
-    for (const Near& n : near) {
+    PROFILER_ZONE(g_profiler_ctx, "RT pack lights");
+    auto pack = [&](const Near& n, float* out) {
         const DynamicLight& dl = lights[n.index];
         // (a flame's colour, orange with no blue in it, is a fire's or a torch's however it was
         // placed: the fills fake the sky's light, white or blue)
@@ -575,7 +811,16 @@ void GatherLights(SceneGraph* scenegraph, const mat4& proj_view, const vec3& cam
         const float luminance = 0.2126f * dl.color[0] + 0.7152f * dl.color[1] + 0.0722f * dl.color[2];
         const float entry[8] = {dl.pos[0], dl.pos[1], dl.pos[2], dl.radius / 2.0f, dl.color[0], dl.color[1], dl.color[2],
                                 fill ? -luminance : luminance};  // (negative: a fill light, its shadow not traced)
-        s.lights.insert(s.lights.end(), entry, entry + 8);
+        if (out) memcpy(out, entry, sizeof(entry));
+        else s.lights.insert(s.lights.end(), entry, entry + 8);
+    };
+    if (jobs && near.size() >= 64 && near.size() * (s.emitters.size() + fill_ids.size()) >= 4096) {
+        s.lights.resize(near.size() * 8);
+        Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)near.size(), 16, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) pack(near[i], s.lights.data() + i * 8);
+        });
+    } else {
+        for (const Near& n : near) pack(n, nullptr);
     }
 }
 
@@ -607,6 +852,7 @@ uint32_t HalfBits(float f) {
 // 0), started over when that changes and the probes aren't baking; a slice of points a
 // frame; the finished grid's version bumped
 void UpdateProbeGrid(SceneGraph* scenegraph) {
+    PROFILER_ZONE(g_profiler_ctx, "RT probe grid");
     State::ProbeGrid& g = s.probes;
     LightProbeCollection& lpc = scenegraph->light_probe_collection;
     // (what they are: their count, places and colours, hashed)
@@ -810,6 +1056,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     const mat4 proj_view = proj * view;
     const vec3 camera_pos = camera->GetPos();
     GatherScene(scenegraph, camera_pos);
+    if (FrameTimers::g_on) FrameTimers::workload.rt_instances += VkRt::SceneInstances();
     {
         // (where the camera is, now and then: a player's log says where to look)
         static float logged_at = -1000.0f;

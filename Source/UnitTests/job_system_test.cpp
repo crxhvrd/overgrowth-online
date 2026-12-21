@@ -9,6 +9,7 @@
 #include <tut/tut.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <set>
 #include <thread>
@@ -115,5 +116,65 @@ void jobs::test<4>() {
     Jobs::ParallelFor(8, 1, [&](int, int) { Jobs::CheckNotInJob("a unit test"); });
     ensure_equals("counted", Jobs::Violations() - before, 8);
     Jobs::Shutdown();
+}
+template <>
+template <>
+void jobs::test<5>() {
+    set_test_name("short generations, delayed workers and pool restarts");
+    bool ok = true;
+    std::atomic<bool> delayed(false);
+    for (int cycle = 0; cycle < 24 && ok; ++cycle) {
+        Jobs::Init(cycle % 6);
+        for (int i = 0; i < 256 && ok; ++i) {
+            ok = (i & 1) ? EachOnce(2, 1) : EachOnce(257, 1 + i % 127);
+        }
+        std::atomic<int> done(0);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        Jobs::ParallelFor(128, 1, [&](int, int) {
+            if (Jobs::ThreadIndex() != 0) {
+                delayed = true;
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+            } else if (cycle == 1) {
+                while (!delayed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+            }
+            ++done;
+        });
+        ok = ok && done == 128;
+        Jobs::Shutdown();
+    }
+    ensure("delayed a worker", delayed.load());
+    ensure("all indices completed before return", ok);
+}
+
+template <>
+template <>
+void jobs::test<6>() {
+    set_test_name("non-owner and nested calls stay inline, only outer dispatches counted");
+    Jobs::Init(3);
+    Jobs::TakeStats();
+    Jobs::SetDetailedStats(true);
+    std::atomic<int> matches(0);
+    std::thread other([&] {
+        auto caller = std::this_thread::get_id();
+        Jobs::ParallelFor(99, 2, [&](int b, int e) {
+            if (Jobs::InJob() && caller == std::this_thread::get_id() && b == 0 && e == 99) ++matches;
+        });
+    });
+    Jobs::ParallelFor(33, 4, [&](int, int) {
+        auto caller = std::this_thread::get_id();
+        Jobs::ParallelFor(8, 1, [&](int b, int e) {
+            if (Jobs::InJob() && caller == std::this_thread::get_id() && b == 0 && e == 8) ++matches;
+        });
+    });
+    other.join();
+    Jobs::Shutdown();
+    Jobs::Init(0);
+    bool once = EachOnce(5, 1);
+    Jobs::Shutdown();
+    Jobs::SetDetailedStats(false);
+    const auto sample = Jobs::TakeStats()[0];
+    ensure("every inline call ran whole", once && matches == 10);
+    ensure("two owner loops", sample.dispatches == 2 && sample.chunks == 10 && sample.items == 38);
+    ensure("counters drained", Jobs::TakeStats()[0].dispatches == 0);
 }
 }  // namespace tut

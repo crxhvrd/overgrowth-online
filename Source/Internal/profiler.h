@@ -166,7 +166,8 @@ class ProfilerContext {
     texture_mutex.unlock();
 
 #else
-struct ProfilerContext {
+class ProfilerContext {
+   public:
     void Init(StackAllocator* stack_allocator) {}
     void Dispose(StackAllocator* stack_allocator) {}
 };
@@ -187,9 +188,11 @@ void FrameTimerEndCpuZone(int depth);
 struct FrameTimerCpuZone {
     int depth;  // the timers' stack depth it opened (0: not timed)
     explicit FrameTimerCpuZone(int opened) : depth(opened) {}
-    ~FrameTimerCpuZone() {
+    ~FrameTimerCpuZone() { Close(); }
+    void Close() {
         if (depth > 0) {
             FrameTimerEndCpuZone(depth);
+            depth = 0;
         }
     }
     static int Open(const char* fmt, ...);
@@ -200,6 +203,13 @@ struct FrameTimerCpuZone {
 
 #define PROFILER_ENTER(ctx, ...)
 #define PROFILER_LEAVE(ctx)
+// Adjacent ranges sharing locals. Hot sites report one actual sample in 64.
+#define PROFILER_RANGE_IF(id, name, period, enabled)                                                                 \
+    static thread_local unsigned int MERGE(id, _sample) = 0;                                             \
+    FrameTimerCpuZone id(g_frame_timer_cpu_zones && (enabled) && ((period) == 1 || (MERGE(id, _sample)++ % (period)) == 0) \
+                             ? FrameTimerCpuZone::Open(name) : 0)
+#define PROFILER_RANGE(id, name, period) PROFILER_RANGE_IF(id, name, period, true)
+#define PROFILER_RANGE_END(id) id.Close()
 #define PROFILER_ZONE(ctx, ...) FrameTimerCpuZone MERGE(p, __LINE__)(g_frame_timer_cpu_zones ? FrameTimerCpuZone::Open(__VA_ARGS__) : 0);
 #define PROFILER_ZONE_STALL(ctx, str)
 #define PROFILER_ZONE_IDLE(ctx, str)
@@ -220,6 +230,12 @@ struct FrameTimerCpuZone {
 
 #endif
 
+#endif
+
+#ifndef PROFILER_RANGE
+#define PROFILER_RANGE_IF(id, name, period, enabled)
+#define PROFILER_RANGE(id, name, period)
+#define PROFILER_RANGE_END(id)
 #endif
 
 extern ProfilerContext* g_profiler_ctx;

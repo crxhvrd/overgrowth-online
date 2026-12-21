@@ -74,6 +74,7 @@ void EnvObjectUpdate::Execute(const OnlineMessageRef& ref, void* object, PeerID 
         Object* object = sg->GetObjectFromID(object_id);
         if (object != nullptr && object->GetType() == EntityType::_env_object) {
             EnvObject* eo = static_cast<EnvObject*>(object);
+            if (eo->incoming_online_env_update.empty()) sg->QueueOnlineEnv(eo);
             eo->incoming_online_env_update.push_back(ref);
         } else {
             LOGW << "Received EnvObjectUpdate, but couldn't find an EnvObject with ID of \"" << object_id << " (" << eou->id << ")\"" << std::endl;

@@ -23,6 +23,8 @@
 //-----------------------------------------------------------------------------
 #include "objectfile.h"
 
+#include <Graphics/pbr_material.h>
+#include <map>
 #include <Asset/Asset/character.h>
 #include <Asset/Asset/material.h>
 #include <Asset/AssetLoader/fallbackassetloader.h>
@@ -203,6 +205,34 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     }
 
     XmlHelper::getNodeValue(doc, "Object/TranslucencyMap", translucency_map);
+    pbr_map.clear();
+    pbr_always = XmlHelper::getNodeValue(doc, "Object/MaterialMap", pbr_map) && !pbr_map.empty();
+    m_detail_pbr_maps.clear();
+    for (const std::string& layer : m_detail_color_maps) {
+        m_detail_pbr_maps.push_back(PbrMapFor(layer));
+        // (a layer with a material map beside it, "<colour map>_pbr.png": physically based in every level, with its
+        // height in the map's alpha for parallax. Assets are given maps a few at a time, user 12-21)
+        pbr_always = pbr_always || !m_detail_pbr_maps.back().empty();
+    }
+    if (pbr_always && shader_name.find("#PBR") == std::string::npos) {
+        static const std::map<std::string, std::string> kOldNames = {  // (as EnvObject::Load writes them out)
+            {"cubemap", "envobject #TANGENT"}, {"cubemapobj", "envobject"}, {"cubemapalpha", "envobject #TANGENT #ALPHA"},
+            {"plant", "envobject #TANGENT #ALPHA #PLANT"}, {"plant_less_movement", "envobject #TANGENT #ALPHA #PLANT"},
+            {"plant_foliage", "envobject #TANGENT #ALPHA #PLANT #NO_DECALS"}, {"detailmap4", "envobject #DETAILMAP4 #TANGENT"},
+            {"detailmap4tangent", "envobject #DETAILMAP4 #TANGENT #BASE_TANGENT"}};
+        auto old = kOldNames.find(shader_name);
+        if (old != kOldNames.end()) {
+            shader_name = old->second;
+        }
+        if (shader_name.compare(0, 9, "envobject") == 0) {
+            shader_name += " #PBR";
+        } else {
+            pbr_always = false;
+        }
+    }
+    if (pbr_map.empty()) {
+        pbr_map = PbrMapFor(color_map);
+    }
     XmlHelper::getNodeValue(doc, "Object/WindMap", wind_map);
     XmlHelper::getNodeValue(doc, "Object/SharpnessMap", sharpness_map);
 
@@ -219,6 +249,13 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     normal_map_texture = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(normal_map);
     if (normal_map_texture.valid() == false) {
         return kLoadErrorMissingSubFile;
+    }
+
+    if (!pbr_map.empty()) {
+        pbr_map_texture = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(pbr_map);
+        if (!pbr_map_texture.valid()) {
+            return kLoadErrorMissingSubFile;
+        }
     }
 
     if (translucency_map.empty() == false) {

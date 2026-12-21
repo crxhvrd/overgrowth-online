@@ -12,6 +12,7 @@
 
 #include <Logging/logdata.h>
 #include <Internal/config.h>
+#include <Internal/profiler.h>
 #include <Internal/error.h>
 
 #include <SDL.h>
@@ -821,6 +822,7 @@ uint64_t QueryCompleted() {
 }
 
 void RunDeferred() {
+    PROFILER_ZONE(g_profiler_ctx, "VK deferred destruction");
     const uint64_t done = QueryCompleted();
     while (!s.deferred.empty() && s.deferred.front().serial <= done) {
         std::function<void()> destroy = std::move(s.deferred.front().destroy);
@@ -853,6 +855,7 @@ bool BeginCommandBuffer() {
 bool BeginFrame() {
     Frame& f = s.frames[s.frame_index];
     if (f.last_serial > QueryCompleted()) {
+        PROFILER_ZONE(g_profiler_ctx, "VK frame slot wait");
         VkSemaphoreWaitInfo wait = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wait.semaphoreCount = 1;
         wait.pSemaphores = &s.timeline;
@@ -876,6 +879,7 @@ bool BeginFrame() {
 // Ends the command buffer being recorded and submits it as the next serial, with the
 // swapchain's semaphores when it presents
 void Submit(VkSemaphore wait_acquired, VkSemaphore signal_rendered) {
+    PROFILER_ZONE(g_profiler_ctx, "VK submit");
     if (s.before_transfer) {
         s.before_transfer();  // (no pass is left open across a submit)
     }
@@ -1058,6 +1062,7 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
     uint32_t image = 0;
     bool have_image = false;
     if (s.swapchain != VK_NULL_HANDLE && !minimized) {
+        PROFILER_ZONE(g_profiler_ctx, "VK acquire");
         VkResult r = vkAcquireNextImageKHR(s.device, s.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &image);
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             have_image = true;
@@ -1100,14 +1105,18 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
         if (s.present_wait) {
             present.pNext = &present_id;
         }
-        r = vkQueuePresentKHR(s.queue, &present);
+        {
+            PROFILER_ZONE(g_profiler_ctx, "VK queue present");
+            r = vkQueuePresentKHR(s.queue, &present);
+        }
         // Vsync: the frame two before this one on screen first (State::present_wait; one
         // frame queued besides, as GL drivers allow: a single slow frame doesn't miss a
         // refresh. At most 100 ms: a window being moved or covered may hold presents back)
         if (s.present_wait && s.vsync && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) && id > s.swapchain_first_id + 1) {
+            PROFILER_ZONE(g_profiler_ctx, "VK present wait");
             const auto start = std::chrono::steady_clock::now();
             vkWaitForPresentKHR(s.device, s.swapchain, id - 2, 100000000ull);
-            s.diag.slot_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            s.diag.present_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
             s.swapchain_stale = true;
@@ -1204,6 +1213,7 @@ void Flush() {
 }
 
 bool WaitSerial(uint64_t serial, uint64_t timeout_ns) {
+    PROFILER_ZONE(g_profiler_ctx, "VK explicit wait");
     if (serial <= QueryCompleted()) {
         return true;
     }

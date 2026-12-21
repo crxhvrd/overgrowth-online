@@ -1,61 +1,131 @@
-"""Phase 0 of docs_perf_plan.md: where the game's time goes, scene by scene, both renderers.
-
-    perf_scenes    Slaver Path, Raider Camp, the Overhaul battle at 16 / 48 / 96 characters, each on
-                   GL and Vulkan, and a co-op host (Vulkan): the frame's average, its slowest 1%
-                   (the "1% low") and its worst, measured with the CPU zones off (they cost about
-                   0.35 ms on a 3 ms frame); then the zone tree with them on (the top zones); and
-                   the sampling profiler on the 96-character battle (the hottest native and script
-                   functions); and how busy each thread is in it (Tools/thread_cycles.ps1, cycle
-                   counts). Results: perf_scenes.json in the run's folder, and the latest also
-                   in test/references/perf_plan/ for A/B against later builds. A battle's load moves
-                   as its fight goes (who is down): compare its "per" costs (per character update,
-                   per script call, per step), not only its frame time. The AI debug log is off, as
-                   players have it (the harness turns it on for the gameplay tests).
-    perf_profile   only the 96-character battle's profile (Vulkan), for a quick look.
-
-        python -I Tools/ogmp.py run perf_scenes      (about 9 minutes)
-"""
+"""Steam performance runs. See Tools/ogmp/perf.md for the matrix and counter units."""
 
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
+from unittest.mock import patch
 
-from .instance import TEST_DIR, TOOLS
-from .scenarios import PROFILES, join, wait_loaded
-from .render_suite import _scene_instance
-from .online_mod_suite import OVERHAUL
+from .instance import EXE_NAME, ROOT, TEST_DIR, TOOLS, exe_and_dir
+from .scenarios import join, wait_loaded
 
-REFS = TEST_DIR + "/references/perf_plan"
+REFS = Path(TEST_DIR) / "references/perf_plan"
 SIZE = (1920, 1080)
-PLAYER_KEYS = {"aio_debug_log": "false"}  # (Tools/ogmp/instance.py turns it on for every instance)
+STORY = {"slaver_path": "og_story/02_Slaver_Camp.xml", "raider_camp": "LugaruStory/Raider_camp.xml"}
+LAND = "_gen/l_19.xml"
+ARENA = "aio_testkit/perf_arena.xml"
+STUCCO = "arenas/stucco_courtyard_arena.xml"
+TESTKIT = Path(TOOLS) / "aifight/aio_testkit"
+GENERATED = ("land", "land_high", "land_walk", "forest", "online", "rt_off", "rt_on")
+COUNT = {"battle_16": 16, "battle_48": 48, "battle_96": 96, "ragdolls": 48, "particles": 1}
+RT_KEYS = ("rt_shadows", "rt_ao", "rt_gi", "rt_light_shadows", "rt_reflections")
+
+
+def _fixture(folder, name):
+    """Private mod copied into each instance. Keep the original testkit and generator output intact."""
+    if name not in GENERATED and name not in COUNT:
+        if name == "coop_host":
+            return "og_story/01_Slaver_Camp_Landing.xml", []
+        return STORY.get(name, STUCCO), []
+    mod = Path(folder) / "perf_fixture"
+    data = mod / "Data"
+    shutil.copytree(TESTKIT / "Data/Images", data / "Images")
+    meta = (TESTKIT / "mod.xml").read_text(encoding="utf-8")
+    (mod / "mod.xml").write_text(meta.replace("aio-testkit", "ogmp-perf-fixture"), encoding="utf-8")
+    if name in GENERATED:
+        case = "land_forest_case" if name == "forest" else "land_case"
+        source = Path(os.environ.get("OGMP_MAPGEN_DIR", TOOLS + "/mapgen/bin")) / case / "Data"
+        level = data / "Levels" / LAND
+        level.parent.mkdir(parents=True)
+        shutil.copyfile(source / "Levels" / LAND, level)
+        textures = Path("Textures/Terrain/_gen")
+        (data / textures).mkdir(parents=True)
+        for f in (source / textures).glob("l_19_*"):
+            shutil.copyfile(f, data / textures / f.name)
+        if not (data / textures / "l_19_hm.png").is_file():
+            raise ValueError(f"Missing seed 19 heightmap in {source}")
+        return LAND, [mod.as_posix()]
+
+    # Use the testkit's flat arena and neutral spectator, without its automatic two-fighter rounds.
+    xml = (TESTKIT / "Data/Levels/aio_testkit/arena.xml").read_text(encoding="utf-8")
+    level = data / "Levels" / ARENA
+    level.parent.mkdir(parents=True)
+    level.write_text(xml.replace("<Script>aio_testkit_arena.as</Script>", "<Script></Script>"), encoding="utf-8")
+    return ARENA, [mod.as_posix()]
+
+
+def _setup(inst, name):
+    call = inst.bridge.call
+    if name in GENERATED:
+        eye = [-324, 62, 20] if name == "land_high" else [-350, 43, -3.17906]
+        call("view", pos=eye, target=[-319, 39, -3.17906], fov=75,
+             walk=name == "land_walk", pause=name not in ("land_walk", "online"))
+    if name not in COUNT:
+        return
+
+    view = dict(pos=[0, 7, 13], target=[0, -1, 0], fov=80)
+    call("view", **view)
+    fighters = []
+    for i in range(COUNT[name] - 1):
+        row, col = divmod(i // 2, 10)
+        x = (3 + row * 1.35) * (-1 if i % 2 else 1)
+        pos = [x, 2 + row * 0.75 if name == "ragdolls" else -1.5, (col - 4.5) * 1.45]
+        r = call("spawn", pos=pos, teams="blue" if i % 2 else "red")
+        fighters.append(r["object_id"])
+    if fighters:
+        # As in the testkit, give the two teams opponents to notice before releasing the pause.
+        code = []
+        for i, actor in enumerate(fighters):
+            if name == "ragdolls":
+                action = 'Execute("SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP);")'
+            else:
+                opponent = fighters[(i ^ 1) if (i ^ 1) < len(fighters) else 1]
+                action = f'ReceiveScriptMessage("notice {opponent}")'
+            code.append(f"ReadCharacterID({actor}).{action};")
+        call("exec", target="level", code="\n".join(code))
+    call("view", pause=False, blood_bursts=name == "particles", drop_ragdolls=name == "ragdolls", **view)
+
+
+def _windows(inst, count, cpu=False, jobs=False):
+    call = inst.bridge.call
+    last = call("perf", cpu_zones=cpu, job_stats=jobs)["window_id"]
+    result = []
+    for i in range(count + 1):
+        deadline = time.monotonic() + 30
+        time.sleep(0.9)
+        while True:
+            p = call("perf", frame_list=True)
+            if not p["on"]:
+                raise ValueError("frame timers unavailable")
+            if p["window_id"] > last:
+                last = p["window_id"]
+                break
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"frame timer stuck on window {last}")
+            time.sleep(0.12)
+        if i:  # discard the transition window
+            if not p["frame_list"]:
+                raise ValueError(f"no wall frames in window {last}")
+            result.append(p)
+    return result
+
+
+def _frames(windows):
+    frames = sorted(ms for p in windows for ms in p["frame_list"])
+    p99 = frames[int(len(frames) * 0.99)]
+    busy = sum(p["worker_busy_ms"] * len(p["frame_list"]) for p in windows)
+    return {"frames": len(frames), "frame_ms": round(sum(frames) / len(frames), 3), "p99_ms": round(p99, 3),
+            "max_ms": round(frames[-1], 3), "fps": round(1000.0 * len(frames) / sum(frames), 1),
+            "low1_fps": round(1000.0 / p99, 1), "worker_busy_ms": round(busy / len(frames), 3)}
+
 
 # A zone's cost per call, by its name (the last part of its path): what a battle compares fairly
 PER = {"char_update_ms": "_movement_object # update", "script_call_ms": "Angelscript Update()",
        "animation_ms": "RiggedObject Update()", "step_ms": "Timestep", "physics_step_ms": "Bullet world update",
        "bullet_solve_ms": "stepSimulation", "contact_scripts_ms": "Collision effects", "particles_step_ms": "Looping through all particles"}
-LEVELS = [("slaver_path", "Data/Levels/og_story/02_Slaver_Camp.xml", None),
-          ("raider_camp", "Data/Levels/LugaruStory/Raider_camp.xml", None)]
-
-
-def _frames(inst, windows):
-    """Every frame's time over a few one-second windows: average, slowest 1%, worst; the job
-    system's workers (busy ms per frame) and anything that ran in a job and shouldn't have."""
-    frames, busy = [], []
-    p = {}
-    for _ in range(windows):
-        time.sleep(1.05)
-        p = inst.bridge.call("perf", frame_list=True)
-        frames += p.get("frame_list", [])
-        busy.append(p.get("worker_busy_ms", 0.0))
-    if not frames:
-        return {"frames": 0}
-    s = sorted(frames)
-    p99 = s[min(len(s) - 1, int(len(s) * 0.99))]
-    return {"frames": len(frames), "frame_ms": round(sum(frames) / len(frames), 3), "p99_ms": round(p99, 3),
-            "max_ms": round(s[-1], 3), "fps": round(1000.0 * len(frames) / sum(frames), 1), "low1_fps": round(1000.0 / p99, 1),
-            "workers": p.get("workers"), "worker_busy_ms": round(sum(busy) / len(busy), 3), "job_violations": p.get("job_violations")}
 
 
 def _per(acc):
@@ -74,25 +144,17 @@ def _per(acc):
     return out
 
 
-def _zones(inst, windows=3, top=18):
-    """The zone tree with the CPU zones on: the biggest by CPU time (depth <= 6), and by GPU;
-    and the costs per call (_per)."""
-    inst.bridge.call("perf", cpu_zones=True)
-    time.sleep(1.2)
+def _zones(windows, top=18):
     acc = {}
-    for _ in range(windows):
-        time.sleep(1.05)
-        for z in inst.bridge.call("perf")["zones"]:
+    for p in windows:
+        for z in p["zones"]:
             a = acc.setdefault(z["path"], [0.0, 0.0, 0.0])
-            a[0] += z["cpu_ms"] / windows
-            a[1] += z["gpu_ms"] / windows
-            a[2] += z["calls"] / windows
-    inst.bridge.call("perf", cpu_zones=False)
-    rows = [{"path": p, "cpu_ms": round(v[0], 3), "gpu_ms": round(v[1], 3), "calls": round(v[2], 1)}
-            for p, v in acc.items() if p.count("/") <= 6]
-    by_cpu = sorted(rows, key=lambda r: -r["cpu_ms"])[:top]
-    by_gpu = sorted(rows, key=lambda r: -r["gpu_ms"])[:8]
-    return {"by_cpu": by_cpu, "by_gpu": by_gpu, "per": _per(acc)}
+            for i, key in enumerate(("cpu_ms", "gpu_ms", "calls")):
+                a[i] += z[key] / len(windows)
+    rows = [{"path": p, "cpu_ms": round(v[0], 4), "gpu_ms": round(v[1], 4), "calls": round(v[2], 2)}
+            for p, v in acc.items()]
+    return {"by_cpu": sorted(rows, key=lambda r: -r["cpu_ms"])[:top],
+            "by_gpu": sorted(rows, key=lambda r: -r["gpu_ms"])[:8], "per": _per(acc)}
 
 
 def _profile(inst, seconds=5.0, top=25):
@@ -120,49 +182,6 @@ def _threads(inst, seconds=5.0):
     return {"cores": round(r.get("Cores", 0.0), 2), "busy_threads": busy}
 
 
-def _scene(ctx, name, renderer, level, per_team, profile=False):
-    keys = {"frame_timers": "1", "frame_timers_cpu": "0", "renderer": renderer}
-    keys.update(PLAYER_KEYS)
-    mods = []
-    inst = _scene_instance(ctx, f"perf_{renderer}_{name}", level, keys, mods=mods, width=SIZE[0], height=SIZE[1])
-    try:
-        # (warm up: streaming, shaders; a battle until its fighters are all in)
-        time.sleep(22.0 if per_team is not None else 8.0)
-        out = _frames(inst, 6)
-        out["renderer"] = inst.bridge.status().get("renderer")
-        out.update(_zones(inst))
-        if per_team == 12:
-            out["threads"] = _threads(inst)
-        if profile:
-            out["profile"] = _profile(inst)
-        out["alive"] = inst.alive()
-        return out
-    finally:
-        inst.stop()
-
-
-def _coop_host(ctx):
-    """The host's frame with a guest in (both on this PC: they share its CPU and GPU)."""
-    w, h = SIZE
-    host = ctx.instance("perf_coop_host", width=w, height=h,
-                        keys=dict(PLAYER_KEYS, frame_timers="1", frame_timers_cpu="0", renderer="vulkan",
-                                  limit_fps_in_game="false", vsync="0"))
-    try:
-        host.bridge.call("host", level="load_campaign_level river_village_intro", campaign="com-wolfire-overgrowth-campaign")
-        wait_loaded(host)
-        guest = ctx.instance("perf_coop_guest", keys=dict(PLAYER_KEYS, limit_fps_in_game="false", vsync="0"))
-        try:
-            join(ctx, host, guest)
-            time.sleep(8.0)
-            out = _frames(host, 6)
-            out.update(_zones(host))
-            return out
-        finally:
-            guest.stop()
-    finally:
-        host.stop()
-
-
 def _line(name, renderer, r):
     if not r.get("frames"):
         return f"  {name:12} {renderer:6}  no frames"
@@ -175,37 +194,156 @@ def _line(name, renderer, r):
     return line
 
 
-def perf_scenes(ctx):
-    m, fails, table = {}, [], []
-    for renderer in ("gl", "vulkan"):
-        for name, level, per_team in LEVELS:
-            r = _scene(ctx, name, renderer, level, per_team, profile=(name == "battle_96" and renderer == "vulkan"))
-            m[f"{renderer}/{name}"] = r
-            table.append(_line(name, renderer, r))
-            if not r.get("frames"):
-                fails.append(f"{renderer}/{name}: no frames timed")
-            if not r.get("alive", True):
-                fails.append(f"{renderer}/{name}: the game died")
-            if r.get("job_violations"):
-                fails.append(f"{renderer}/{name}: {r['job_violations']} calls inside jobs that must stay out (see the log)")
-    r = _coop_host(ctx)
-    m["vulkan/coop_host"] = r
-    table.append(_line("coop_host", "vulkan", r))
+def _verify(windows, name, level, renderer, workers, reference):
+    errors = set()
+    for p in windows:
+        w = p["workload"]
+        if not p["level"].replace("\\", "/").lower().endswith("/" + level.lower()) and p["level"].lower() != level.lower():
+            errors.add(f"wrong level {p['level']!r}, expected {level}")
+        if p["renderer"] != renderer or p["workers"] != workers or p["full_scans"] != reference:
+            errors.add(f"unexpected renderer/workers/reference: {p['renderer']}/{p['workers']}/{p['full_scans']}")
+        if p["job_violations"]:
+            errors.add(f"{p['job_violations']} job violations")
+        if w["characters"] != w["active"] + w["incapacitated"] + w["unknown"] or w["characters"] < 1:
+            errors.add("missing or inconsistent characters")
+        if name in COUNT and (w["characters"] != COUNT[name] or w["unknown"]):
+            errors.add(f"expected {COUNT[name]} characters with known vitals, got {w}")
+        if name.startswith("battle_") and w["active"] < 2:
+            errors.add("no active fighters left")
+        if name == "ragdolls" and (w["awake_ragdolls"] < 24 or w["incapacitated"] < 24):
+            errors.add("fewer than 24 incapacitated ragdolls")
+        if name == "particles" and not w["particles"]:
+            errors.add("no particle steps")
+        if name in ("online", "stucco", "coop_host"):
+            if p["full_scans"] and not w["env_visited"]:
+                errors.add("online reference loop did not visit any meshes")
+            if not 0 < w["proxies"] < w["characters"]:
+                errors.add("expected a local player and remote proxies")
+        elif w["proxies"]:
+            errors.add("unexpected offline proxies")
+        if not w["environment"] or not w["visible_meshes"]:
+            errors.add("no environment or visible opaque meshes")
+        if name in GENERATED and (not w["grass_tiles"] or not w["grass_instances"]):
+            errors.add("no grass workload")
+        if name == "forest" and w["environment"] < 15000:
+            errors.add("dense seed 19 fixture missing")
+        if bool(w["rt_instances"]) != (name == "rt_on"):
+            errors.add("unexpected RT instance count")
+    if name == "land_walk" and max(p["camera_pos"][0] for p in windows) - min(p["camera_pos"][0] for p in windows) < 5:
+        errors.add("camera did not move across tiles")
+    if (name in COUNT or name in ("online", "stucco", "coop_host")) and windows[-1]["game_time"] <= windows[0]["game_time"]:
+        errors.add("simulation did not advance")
+    return sorted(errors)
 
-    path = os.path.join(ctx.out_dir, "perf_scenes.json")
-    json.dump(m, open(path, "w", encoding="utf-8"), indent=1)
-    os.makedirs(REFS, exist_ok=True)
-    shutil.copy(path, os.path.join(REFS, "perf_scenes_latest.json"))
-    return {"passed": not fails, "metrics": {"table": table}, "notes": fails}
+
+def _measure(inst, name, level, renderer, reference, profile):
+    workers = int(inst.keys["jobs"])
+    frames = _windows(inst, 6)
+    zones = _windows(inst, 3, cpu=True)
+    jobs = _windows(inst, 3, jobs=True)
+    inst.bridge.call("perf", cpu_zones=False, job_stats=False)
+    errors = _verify(frames + zones + jobs, name, level, renderer, workers, reference)
+    if workers and name.startswith("battle_") and not any(p["jobs"] for p in jobs):
+        errors.append("no job counters for the battle")
+    if not any(z["cpu_only"] for p in zones for z in p["zones"]):
+        errors.append("no CPU zones")
+    out = dict(_frames(frames), **_zones(zones), renderer=renderer, workers=workers,
+               job_violations=jobs[-1]["job_violations"], version=frames[0]["version"], level=level,
+               keys=inst.keys, full_scans=reference, errors=errors,
+               cpu_zones_frame_ms=_frames(zones)["frame_ms"], job_stats_frame_ms=_frames(jobs)["frame_ms"],
+               windows={"baseline": frames, "cpu_zones": zones, "job_stats": jobs})
+    if name in GENERATED:
+        out["seed"] = 19
+    if name.startswith("battle_"):
+        out["fighters"] = COUNT[name] - 1
+        chars = inst.bridge.state()
+        out["teams"] = {team: sum(c["teams"] == team for c in chars) for team in ("red", "blue")}
+        out["damaged"] = sum(c.get("temp_health", 1) < 0.99 or c.get("blood_health", 1) < 0.99
+                             or c.get("knocked_out", 0) != 0 for c in chars)
+        if sum(out["teams"].values()) != out["fighters"] or not min(out["teams"].values()):
+            errors.append("expected two opposing NPC teams and a spectator")
+        if not out["damaged"]:
+            errors.append("no evidence of combat damage")
+    if profile:
+        out["threads"] = _threads(inst)
+        out["profile"] = _profile(inst)
+        if not out["profile"]["samples"]:
+            errors.append("no profiler samples")
+        after = inst.bridge.call("perf")
+        out["after_profile"] = after["workload"]
+        if after["job_violations"] or after["workload"]["characters"] != COUNT[name]:
+            errors.append("workload changed or job violation during profiling")
+    if not inst.alive():
+        errors.append("game exited")
+    return out
 
 
-def perf_profile(ctx):
-    r = _scene(ctx, "battle_96", "vulkan", None, 12, profile=True)
-    path = os.path.join(ctx.out_dir, "perf_profile.json")
-    json.dump(r, open(path, "w", encoding="utf-8"), indent=1)
-    p = r.get("profile") or {}
-    top = [f"{e['percent']:.1f}% {e['name']}" for e in (p.get("script_inclusive") or [])[:10]]
-    return {"passed": bool(r.get("frames")) and bool(p.get("samples")),
-            "metrics": {"frame": _line("battle_96", "vulkan", r), "per": r.get("per"), "threads": r.get("threads"), "samples": p.get("samples"),
-                        "in_script_percent": p.get("in_script_percent"), "script_inclusive": top},
-            "notes": [] if p.get("samples") else ["the profiler took no samples"]}
+def _case(ctx, folder, name, renderer, profile):
+    level, mods = _fixture(folder, name)
+    paused = name in COUNT or (name in GENERATED and name not in ("online", "land_walk"))
+    keys = dict(aio_debug_log="false", frame_timers="1", frame_timers_cpu="0", renderer=renderer,
+                limit_fps_in_game="false", vsync="0", jobs=os.environ.get("OGMP_JOBS", "7"),
+                test_start_paused="1" if paused else "0", detail_objects="1")
+    keys.update({k: "1" if name == "rt_on" and k in ("rt_shadows", "rt_ao") else "0" for k in RT_KEYS})
+    reference = os.environ.get("OGMP_FULL_SCANS") == "1"
+    online = name in ("online", "stucco", "coop_host")
+    tag = f"perf_{renderer}_{name}"
+    instances = []
+    try:
+        host = ctx.instance(tag, level="" if online else level, keys=keys, mods=mods, width=SIZE[0], height=SIZE[1])
+        instances.append(host)
+        if online:
+            campaign = {"campaign": "com-wolfire-arena"} if name == "stucco" else {}
+            if name == "coop_host":
+                host.bridge.call("host", level="load_campaign_level river_village_intro", campaign="com-wolfire-overgrowth-campaign")
+            else:
+                host.bridge.call("host", level=level, **campaign)
+        wait_loaded(host)
+        if online:
+            for i in range(2 if name == "online" else 1):
+                guest = ctx.instance(f"{tag}_guest{i}", keys=keys, mods=mods, width=SIZE[0], height=SIZE[1])
+                instances.append(guest)
+                join(ctx, host, guest)
+        for inst in instances:
+            inst.bridge.call("perf", enable=True, full_scans=reference, cpu_zones=False, job_stats=False)
+            _setup(inst, name)
+        time.sleep(2 if name in COUNT else 8)
+        out = _measure(host, name, level, renderer, reference, profile)
+        for guest in instances[1:]:
+            sample = _measure(guest, name, level, renderer, reference, False)
+            out.setdefault("guests", []).append(sample)
+            out["errors"].extend(f"{guest.name}: {e}" for e in sample["errors"])
+        return out
+    finally:
+        for inst in reversed(instances):
+            inst.stop()
+
+
+def benchmark(ctx, case):
+    """Keep an explicit Steam build for perf runs, scoped to this scenario."""
+    cases = {"land": ["land", "land_high"], "story": list(STORY), "rt": ["rt_off", "rt_on"], "profile": ["battle_96"],
+             "scenes": [*STORY, "battle_16", "battle_48", "battle_96", "coop_host", "online"]}
+    env = {"OGMP_EXE": os.environ.get("OGMP_EXE", f"{ROOT}/Build_steam/Release/{EXE_NAME}"),
+           "OGMP_WORKDIR": os.environ.get("OGMP_WORKDIR", ROOT)}
+    path = Path(ctx.out_dir) / f"perf_{case}.json"
+    results, table, errors = {}, [], []
+    with patch.dict(os.environ, env):
+        exe, workdir = exe_and_dir()
+        if not Path(exe).is_file():
+            raise FileNotFoundError(f"set OGMP_EXE to the tested executable: {exe}")
+        for name in cases.get(case, [case]):
+            renderers = ("vulkan",) if case in ("profile", "rt") or name in ("online", "stucco", "coop_host") else ("gl", "vulkan")
+            for renderer in renderers:
+                key = f"{renderer}/{name}"
+                profile = name == "battle_96" and renderer == "vulkan" and case in ("profile", "scenes")
+                with tempfile.TemporaryDirectory(dir=ctx.out_dir) as folder:
+                    r = _case(ctx, folder, name, renderer, profile)
+                r.update(executable=str(Path(exe).resolve()), workdir=workdir)
+                results[key] = r
+                table.append(_line(name, renderer, r))
+                errors.extend(f"{key}: {e}" for e in r["errors"])
+                path.write_text(json.dumps(results, indent=1), encoding="utf-8")
+    if case == "scenes" and not errors:
+        REFS.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, REFS / "perf_scenes_latest.json")
+    return {"passed": not errors, "metrics": {"table": table, "report": str(path)}, "notes": errors}

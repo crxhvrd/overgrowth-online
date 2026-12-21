@@ -34,6 +34,7 @@
 #include <Internal/common.h>
 #include <Internal/timer.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Threading/job_system.h>
 
 #include <Objects/movementobject.h>
@@ -944,22 +945,45 @@ void ParticleSystem::Draw(SceneGraph* scenegraph) {
         }
 
         PROFILER_ENTER(g_profiler_ctx, "Interpolate particles");
+        PROFILER_RANGE(interpolation, "Particle interpolation", 1);
         float interp = game_timer.GetInterpWeight();
-        for (auto& particle : particles) {
-            Particle& p = *particle;
-            p.interp_position = mix(p.old_position, p.position, interp);
-            p.interp_rotation = mix(p.old_rotation, p.rotation, interp);
-            p.interp_size = mix(p.old_size, p.size, interp);
-            p.interp_color = mix(p.old_color, p.color, interp);
-        }
-        PROFILER_LEAVE(g_profiler_ctx);  // Interpolate particles
+        static const bool prepare = Jobs::EnabledByDefault("OGMP_PARTICLE_PREP");
+        if (prepare && particles.size() >= 512 && Jobs::WorkerCount() > 0) {
+            PROFILER_RANGE(distances, "Particle interpolation and distance jobs", 1);
+            const vec3 eye = ActiveCameras::Get()->GetPos();
+            Jobs::ParallelFor(Jobs::JobCategory::Particles, (int)particles.size(), 128, [&](int begin, int end) {
+                for (int j = begin; j < end; ++j) {
+                    Particle& p = *particles[j];
+                    p.interp_position = mix(p.old_position, p.position, interp);
+                    p.interp_rotation = mix(p.old_rotation, p.rotation, interp);
+                    p.interp_size = mix(p.old_size, p.size, interp);
+                    p.interp_color = mix(p.old_color, p.color, interp);
+                    p.cam_dist = distance_squared(p.interp_position, eye);
+                }
+            });
+            PROFILER_RANGE_END(distances);
+            PROFILER_RANGE_END(interpolation);
+            PROFILER_LEAVE(g_profiler_ctx);
+        } else {
+            for (auto& particle : particles) {
+                Particle& p = *particle;
+                p.interp_position = mix(p.old_position, p.position, interp);
+                p.interp_rotation = mix(p.old_rotation, p.rotation, interp);
+                p.interp_size = mix(p.old_size, p.size, interp);
+                p.interp_color = mix(p.old_color, p.color, interp);
+            }
+            PROFILER_RANGE_END(interpolation);
+            PROFILER_LEAVE(g_profiler_ctx);  // Interpolate particles
 
-        vec3 cam_pos = ActiveCameras::Get()->GetPos();
-        for (auto& particle : particles) {
-            particle->cam_dist = distance_squared(particle->interp_position, cam_pos);
+            vec3 cam_pos = ActiveCameras::Get()->GetPos();
+            for (auto& particle : particles) {
+                particle->cam_dist = distance_squared(particle->interp_position, cam_pos);
+            }
         }
         PROFILER_ENTER(g_profiler_ctx, "Sort particles");
+        PROFILER_RANGE(sorting, "Particle sorting", 1);
         std::sort(particles.begin(), particles.end(), CParticleCompare);
+        PROFILER_RANGE_END(sorting);
         PROFILER_LEAVE(g_profiler_ctx);  // Sort particles
         mat4 proj_view_matrix = cam->GetProjMatrix() * cam->GetViewMatrix();
         ParticleTypeRef curr_type = particles[0]->particle_type;
@@ -1122,93 +1146,123 @@ void ParticleSystem::Draw(SceneGraph* scenegraph) {
 
                         const unsigned kBatchSize = 100;
 
+                        // Resolve the asset here. Camera getters are const field reads
+                        // and no camera or particle state changes during this run.
+                        const auto* type = &*particle_type;
+                        auto billboard = [cam, type](Particle* particle) {
+                            mat4 transform;
+                            vec3 up, right;
+                            float temp_size;
+                            vec3 temp_pos;
+                            vec3 particle_facing;
+
+                            vec3 look;
+                            look = cam->GetPos() - particle->interp_position;
+
+                            float cam_distance = length(look);
+                            if (cam_distance > 0.0f) {
+                                look /= cam_distance;
+                            }
+
+                            bool velocity_axis = type->velocity_axis;
+                            if (velocity_axis || type->speed_stretch) {
+                                particle_facing = look;
+                            } else {
+                                particle_facing = cam->GetFacing();
+                            }
+
+                            if (velocity_axis) {
+                                if (type->speed_stretch) {
+                                    up = particle->velocity / sqrtf(length(particle->velocity)) * 2.0f * type->speed_mult;
+                                } else {
+                                    up = normalize(particle->velocity);
+                                }
+                            } else {
+                                up = AngleAxisRotation(cam->GetUpVector(), particle_facing, particle->interp_rotation);
+                            }
+
+                            right = normalize(cross(up, particle_facing));
+                            if (type->min_squash) {
+                                if (type->speed_stretch) {
+                                    float velocity_length = length(up);
+                                    if (fabs(dot(normalize(particle_facing), normalize(up))) > 1.0f - 0.2f / velocity_length / velocity_length) {
+                                        float v = 1.0f - 0.2f / velocity_length / velocity_length;
+
+                                        if (v < -1.0f) {
+                                            v = -1.0f;
+                                        } else if (v > 1.0f) {
+                                            v = 1.0f;
+                                        }
+
+                                        up = AngleAxisRotationRadian(particle_facing * velocity_length, right, acosf(v));
+                                    }
+                                }
+                                if (!type->speed_stretch && fabs(dot(particle_facing, up)) > 0.8f) {
+                                    up = AngleAxisRotationRadian(particle_facing, right, acosf(0.8f));
+                                }
+                            }
+                            if (velocity_axis) {
+                                particle_facing = normalize(cross(up, right));
+                            }
+
+                            temp_pos = particle->interp_position;
+                            temp_size = particle->interp_size;
+
+                            float offset = particle->interp_size * 0.5f;
+                            temp_pos += look * offset;
+                            temp_size *= (cam_distance - offset) / cam_distance;
+
+                            mat4 translation;
+                            translation.SetTranslation(temp_pos);
+                            mat4 rotation;
+                            rotation.SetColumn(0, right);
+                            rotation.SetColumn(1, normalize(up));
+                            rotation.SetColumn(2, particle_facing);
+                            mat4 scale;
+                            scale[0] = temp_size;
+                            scale[5] = temp_size * length(up);
+                            scale[10] = temp_size;
+                            transform = translation * rotation * scale;
+
+                            return transform;
+                        };
+                        // One dispatch per long same-type run, not per 100-instance UBO.
+                        // Byte copies avoid SIMD loads from packed container elements.
+                        struct PackedTransform { float values[16]; };
+                        static thread_local std::vector<PackedTransform> transforms;
+                        const bool parallel_run = prepare && i - start >= 256 &&
+                                                  indices[1] != GL_INVALID_INDEX && Jobs::WorkerCount() > 0;
+                        if (parallel_run) {
+                            PROFILER_ZONE(g_profiler_ctx, "Particle billboard jobs");
+                            transforms.resize(i - start);
+                            PackedTransform* out = transforms.data();
+                            Jobs::ParallelFor(Jobs::JobCategory::Particles, i - start, 64, [&](int begin, int end) {
+                                for (int j = begin; j < end; ++j) {
+                                    alignas(16) mat4 transform = billboard(particles[start + j]);
+                                    memcpy(out[j].values, transform.entries, sizeof(out[j].values));
+                                }
+                            });
+                        }
+
                         for (unsigned index = start; index < i; index += kBatchSize) {
                             unsigned to_draw = min(kBatchSize, ((int)i - index));
+                            PROFILER_RANGE(packing, "Particle instance packing", 1);
                             PROFILER_ENTER(g_profiler_ctx, "Setup batch data");
 
                             for (unsigned j = 0; j < to_draw; ++j) {
                                 Particle* particle = particles[index + j];
-                                mat4 transform;
-                                vec3 up, right;
-                                float temp_size;
-                                vec3 temp_pos;
-                                vec3 particle_facing;
-
-                                vec3 look;
-                                look = cam->GetPos() - particle->interp_position;
-
-                                float cam_distance = length(look);
-                                if (cam_distance > 0.0f) {
-                                    look /= cam_distance;
-                                }
-
-                                bool velocity_axis = particle_type->velocity_axis;
-                                if (velocity_axis || particle_type->speed_stretch) {
-                                    particle_facing = look;
-                                } else {
-                                    particle_facing = cam->GetFacing();
-                                }
-
-                                if (velocity_axis) {
-                                    if (particle_type->speed_stretch) {
-                                        up = particle->velocity / sqrtf(length(particle->velocity)) * 2.0f * particle_type->speed_mult;
-                                    } else {
-                                        up = normalize(particle->velocity);
-                                    }
-                                } else {
-                                    up = AngleAxisRotation(cam->GetUpVector(), particle_facing, particle->interp_rotation);
-                                }
-
-                                right = normalize(cross(up, particle_facing));
-                                if (particle_type->min_squash) {
-                                    if (particle_type->speed_stretch) {
-                                        float velocity_length = length(up);
-                                        if (fabs(dot(normalize(particle_facing), normalize(up))) > 1.0f - 0.2f / velocity_length / velocity_length) {
-                                            float v = 1.0f - 0.2f / velocity_length / velocity_length;
-
-                                            if (v < -1.0f) {
-                                                v = -1.0f;
-                                            } else if (v > 1.0f) {
-                                                v = 1.0f;
-                                            }
-
-                                            up = AngleAxisRotationRadian(particle_facing * velocity_length, right, acosf(v));
-                                        }
-                                    }
-                                    if (!particle_type->speed_stretch && fabs(dot(particle_facing, up)) > 0.8f) {
-                                        up = AngleAxisRotationRadian(particle_facing, right, acosf(0.8f));
-                                    }
-                                }
-                                if (velocity_axis) {
-                                    particle_facing = normalize(cross(up, right));
-                                }
-
-                                temp_pos = particle->interp_position;
-                                temp_size = particle->interp_size;
-
-                                float offset = particle->interp_size * 0.5f;
-                                temp_pos += look * offset;
-                                temp_size *= (cam_distance - offset) / cam_distance;
-
-                                mat4 translation;
-                                translation.SetTranslation(temp_pos);
-                                mat4 rotation;
-                                rotation.SetColumn(0, right);
-                                rotation.SetColumn(1, normalize(up));
-                                rotation.SetColumn(2, particle_facing);
-                                mat4 scale;
-                                scale[0] = temp_size;
-                                scale[5] = temp_size * length(up);
-                                scale[10] = temp_size;
-                                transform = translation * rotation * scale;
-
                                 if (indices[0] != GL_INVALID_INDEX) {
                                     instance_color[j] = particle->interp_color;
                                 }
                                 if (indices[1] != GL_INVALID_INDEX) {
-                                    instance_transform[j] = transform;
+                                    if (parallel_run) {
+                                        memcpy(instance_transform[j].entries, transforms[index + j - start].values, sizeof(float) * 16);
+                                    } else {
+                                        instance_transform[j] = billboard(particle);
+                                    }
                                 }
                             }
+                            PROFILER_RANGE_END(packing);
                             PROFILER_LEAVE(g_profiler_ctx);  // Setup batch data
                             {
                                 particle_uniform_buffer.Fill(16384 - 1, blockBuffer);
@@ -1282,13 +1336,18 @@ void ParticleSystem::Update(SceneGraph* scenegraph, float timestep, float curr_g
         // then, on this thread and in the old order, hits' decals, sounds and blood, and removals.
         // A video particle (one at most: its reader isn't known to be thread-safe) goes whole here
         int count = (int)particles.size();
-        Jobs::ParallelFor(count, 4, [&](int begin, int end) {  // (4 a chunk: costly ones come in runs)
-            for (int i = begin; i < end; ++i) {
-                if (!particles[i]->ae_reader.valid()) {
-                    particles[i]->Step(scenegraph, timestep, curr_game_time);
+        if (FrameTimers::g_on) FrameTimers::workload.particles += count;
+        {
+            PROFILER_ZONE(g_profiler_ctx, "Particle step jobs");
+            Jobs::ParallelFor(Jobs::JobCategory::Particles, count, 4, [&](int begin, int end) {  // (4 a chunk: costly ones come in runs)
+                for (int i = begin; i < end; ++i) {
+                    if (!particles[i]->ae_reader.valid()) {
+                        particles[i]->Step(scenegraph, timestep, curr_game_time);
+                    }
                 }
-            }
-        });
+            });
+        }
+        PROFILER_ZONE(g_profiler_ctx, "Particle hit application");
         for (int i = count - 1; i >= 0; i--) {
             if (particles[i]->ae_reader.valid()) {
                 particles[i]->Update(scenegraph, timestep, curr_game_time);
@@ -1308,6 +1367,7 @@ ParticleSystem::ParticleSystem(const ASData& as_data) : script_context_("particl
 
 // Delete particles
 void ParticleSystem::deleteParticle(unsigned int which) {
+    PROFILER_RANGE(removal, "Particle removal", 64);
     if (which < particles.size()) {
         Particle* deleted_particle = particles[which];
         for (std::list<Particle*>::iterator iter = deleted_particle->connected_from.begin();

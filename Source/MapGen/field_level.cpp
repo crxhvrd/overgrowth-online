@@ -46,13 +46,13 @@ struct Layer {
 static const Layer kLayers[] = {
     {"grass", "Plants/Groundcover/Grass/WildGrass.xml", 8.5, .55, 1.07, .3, 34, .55},
     {"tall", "Plants/Groundcover/Grass/tall_wild_grass.xml", 1.7, .5, 1.0, .35, 34, .55},
-    {"seed", "Plants/Groundcover/GrassSeed.xml", .6, .5, .85, .3, 28, 0},
+    {"seed", "Plants/Groundcover/GrassSeed.xml", .6, .5, .85, .3, 30, 0},
     {"white", "Forest/flower_white.xml", 1.5, .9, 1.5, .32, 30, 0},
     {"yellow", "Forest/flower_yellow.xml", 1.3, .9, 1.5, .32, 30, 0},
     {"brush", "Plants/Groundcover/Grass/brushgrass_clump.xml", 2.6, .55, 1.05, .28, 32, .36},
-    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .22, .42, .92, .63, 28, .3},
-    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4, .6, 1.3, .93, 24, .4},
-    {"litter", "Plants/Trees/temperate/dead_bough.xml", .12, .19, .43, 1, 22, .3}};
+    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .22, .42, .92, .63, 30, .3},
+    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4, .6, 1.3, .93, 30, .4},
+    {"litter", "Plants/Trees/temperate/dead_bough.xml", .12, .19, .43, 1, 28, .3}};
 static const int kLayerCount = sizeof(kLayers) / sizeof(kLayers[0]);
 
 // What a metre of it is: 0..1 each
@@ -289,7 +289,7 @@ bool write_field(const Layout& l, const std::string& folder, const std::string& 
     xml += "    </DetailObjects>\n</Terrain>\n<OutOfDate NavMesh=\"false\" />\n<AmbientSounds>\n    <Ambient path=\"Data/Sounds/ambient/amb_grassfield_loop\" />\n</AmbientSounds>\n<Script>multi_arena.as</Script>\n<LevelScriptParameters>\n"
            "    <parameter name=\"Achievements\" type=\"string\" val=\"flawless, no_injuries, no_kills\" />\n    <parameter name=\"Level Boundaries\" type=\"int\" val=\"1\" />\n    <parameter name=\"Objectives\" type=\"string\" val=\"destroy_all\" />\n" +
            fmt("    <parameter name=\"Fog amount\" type=\"float\" val=\"%.2f\" />\n", moods[f.mood].fog) +
-           "    <parameter name=\"Custom Shader\" type=\"string\" val=\"#NATURAL #TERRAIN_NO_EDGE_FADE\" />\n</LevelScriptParameters>\n"
+           "    <parameter name=\"Custom Shader\" type=\"string\" val=\"#NATURAL #PBR #TERRAIN_NO_EDGE_FADE\" />\n</LevelScriptParameters>\n"
            // (nobody climbs less than a fence: the bots go round by the gaps, or jump)
            "<NavMeshParameters generate=\"true\" cell_size=\"0.3\" cell_height=\"0.2\" agent_height=\"1.7\" agent_radius=\"0.4\" agent_max_climb=\"0.7\" agent_max_slope=\"60\" />\n"
            "<Sky>\n    <DomeTexture>Data/Textures/skies/BlueClouds.tga</DomeTexture>\n    <SunAngularRad>0.15</SunAngularRad>\n    <SunColorAngle>322.925</SunColorAngle>\n" +

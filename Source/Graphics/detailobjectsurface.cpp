@@ -23,8 +23,13 @@
 //-----------------------------------------------------------------------------
 #include "detailobjectsurface.h"
 
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <Graphics/pbr_material.h>
 #include <Internal/timer.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Threading/job_system.h>
 #include <Internal/common.h>
 
@@ -296,6 +301,15 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
     } else
         detail_model_id = Models::Instance()->loadModel(ofr->model_name);
     merged_patch = IsBladePatch(Models::Instance()->GetModel(detail_model_id));
+    // (a plant over 1.5 m across, a fern or a fallen bough: its leaves sway far off the still copy the rays meet,
+    // so it shadowed itself somewhere else each frame, flickering with RT shadows and GI, user 12-21)
+    const Model& model = Models::Instance()->GetModel(detail_model_id);
+    float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    for (size_t i = 0; i < model.vertices.size(); ++i) {
+        lo[i % 3] = i < 3 ? model.vertices[i] : min(lo[i % 3], model.vertices[i]);
+        hi[i % 3] = i < 3 ? model.vertices[i] : max(hi[i % 3], model.vertices[i]);
+    }
+    big_plant = is_plant && max(hi[0] - lo[0], hi[2] - lo[2]) > 1.5f;
 }
 
 #ifdef USE_SSE
@@ -472,10 +486,10 @@ void EnsureGrassOccluders() {
 }
 
 // (the props close_by this patch's ground: its triangles' box)
-void GrassOccludersNear(const std::vector<vec3>& verts, std::vector<const GrassOccluder*>& close_by) {
+void GrassOccludersNear(const std::vector<vec3>& verts, const std::vector<GrassOccluder>& occluders,
+                        std::vector<const GrassOccluder*>& close_by) {
     close_by.clear();
-    EnsureGrassOccluders();
-    if (verts.empty() || g_grass_occluders.empty()) {
+    if (verts.empty() || occluders.empty()) {
         return;
     }
     vec3 lo = verts[0], hi = verts[0];
@@ -485,7 +499,7 @@ void GrassOccludersNear(const std::vector<vec3>& verts, std::vector<const GrassO
             hi[i] = max(hi[i], v[i]);
         }
     }
-    for (const GrassOccluder& o : g_grass_occluders) {
+    for (const GrassOccluder& o : occluders) {
         bool apart = false;
         for (int i = 0; i < 3; ++i) {
             if (o.center[i] + o.radius < lo[i] - 0.5f || o.center[i] - o.radius > hi[i] + 0.5f) {
@@ -524,6 +538,7 @@ bool GrassCovered(const vec3& pos, const std::vector<const GrassOccluder*>& clos
                 at += in * (kGrassOccluderMargin / len);
             }
         }
+        PROFILER_RANGE(ray_timer, "Grass coverage rays", 64);
         if (sg->bullet_world_->CheckRayCollisionObj(vec3(at[0], o->top, at[2]), vec3(at[0], pos[1] - 0.05f, at[2]), *body, NULL, NULL) != -1) {
             return true;
         }
@@ -550,8 +565,10 @@ float GrassDistanceMult() {
     return mult;
 }
 
-static float GrassKeep(float d, float near_dist) {
-    return d <= near_dist ? 1.0f : square(near_dist / d);
+static float GrassKeep(float d, float near_dist, bool patch) {
+    // (cards: near / d, gentler than the square, now that the ones left aren't drawn wider (envobject.vert); fewer
+    // go, and each over a longer way, user 12-21: "grass pops in 10-20 m")
+    return d <= near_dist ? 1.0f : patch ? square(near_dist / d) : near_dist / d;
 }
 
 // Overgrowth Online: some grass is a patch of many blades as one mesh, much wider than tall
@@ -583,25 +600,33 @@ void DetailObjectSurface::DrawDistances(float& near_dist, float& far_dist) const
     }
 }
 
-float DetailObjectSurface::DistanceSink(float d) const {
+float DetailObjectSurface::SinkDistanceLimit() const {
     float near_dist, far_dist;
     DrawDistances(near_dist, far_dist);
-    if (!is_plant) {
-        return d / max(0.01f, far_dist);
-    }
-    return 0.0f;  // (plants never sink: they dissolve in place, envobject.vert)
+    return is_plant ? 0.0f : max(0.01f, far_dist);
+}
+
+float DetailObjectSurface::DistanceSink(float d) const {
+    const float limit = SinkDistanceLimit();
+    return limit ? d / limit : 0.0f;  // plants dissolve in place
+}
+
+static bool GrassJobsEnabled(const char* name) {
+    const char* value = std::getenv(name);
+    return !value || strcmp(value, "0") != 0;
 }
 
 struct DetailObjectSurface::Work {
     struct Output {
         DetailObjectSurface* layer;
+        size_t offset = 0;
         std::vector<DetailInstance> instances;
         std::vector<mat4> transforms;
         std::vector<uint32_t> visible;
     };
     struct Task {
         size_t first, last;
-        bool plant;
+        bool plant, patch;
         float near_dist, far_dist, radius;
     };
     std::vector<DOPatch*> patches;
@@ -609,8 +634,35 @@ struct DetailObjectSurface::Work {
     std::vector<Output> outputs;
     std::vector<Output> reference;
     bool parallel, check;
+    // 16-aligned: AppendGrass reads the matrix with _mm_load_ps; at 88 bytes every
+    // second entry of the vector was misaligned (crash in the parallel grass build).
+    struct alignas(16) Candidate {
+        DetailInstance instance;
+        mat4 matrix;
+        float rank;
+        bool covered;
+    };
+    struct Build {
+        Tile tile;
+        float keep;
+        std::vector<const GrassOccluder*> near_props;
+        std::vector<Candidate> candidates;
+        DOPatch result;
+    };
+    // Scratch is retained between waves. Never queue a whole row against one
+    // clock reading. At most four distant tiles can be in flight at the cutoff.
+    std::array<Build, 8> builds;
+    int wave_size = 0;
+    int count = 0;
+    void Flush(DetailObjectSurface& layer, const mat4& transform, const Model& model);
+    static void Serial(const DetailObjectSurface& layer, const TriInt& coords, const DOPatch& source, float keep,
+                       const mat4& transform, const vec4& origin, DOPatch& result);
+    // (Overgrowth Online: building tiles is spread over frames: crossing a tile's edge on the run built a whole new
+    // row of them, of every layer, in one frame, a spike each 10 m, user 12-21. Near ones are built at once)
+    std::chrono::steady_clock::time_point build_start;
+    bool BuildTimeLeft() const { return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - build_start).count() < 1.5f; }
 
-    static void Pick(Camera* cam, DOPatch& patch, bool is_plant, float near_dist, float temp_view_dist, float radius, Output& out) {
+    static void Pick(Camera* cam, DOPatch& patch, bool is_plant, bool blade_patch, float near_dist, float temp_view_dist, float radius, Output& out) {
         const vec3 cam_pos = cam->GetPos();
         const float cull_dist_squared = square(temp_view_dist + radius);
         auto& is_visible = out.visible;
@@ -641,13 +693,13 @@ struct DetailObjectSurface::Work {
                         const float d = sqrtf(square(patch.detail_instance_origins_x[l] - cam_pos[0]) +
                                               square(patch.detail_instance_origins_y[l] - cam_pos[1]) +
                                               square(patch.detail_instance_origins_z[l] - cam_pos[2]));
-                        const float keep = GrassKeep(d, near_dist);
+                        const float keep = GrassKeep(d, near_dist, blade_patch);
                         const float rank = patch.detail_instance_rank[l];
                         if (rank >= keep) {
                             continue;
                         }
                         DetailInstance di = patch.detail_instances[l];
-                        const float fade = min(1.0f, (keep - rank) / (0.3f * keep));
+                        const float fade = min(1.0f, (keep - rank) / (0.6f * keep));  // (over a longer way, user 12-21)
                         if (fade < 1.0f) {
                             di.embed = -(1.0f - fade);
                         }
@@ -672,7 +724,10 @@ void DetailObjectSurface::PreDrawLayers(const std::vector<DetailObjectSurface*>&
     work.patches.clear();
     work.parallel = config["cull_areas"].toNumber<bool>();
     work.check = work.parallel && config["cull_check"].toNumber<bool>();
+    static const bool build = GrassJobsEnabled("OGMP_GRASS_BUILD");
+    work.wave_size = build && work.parallel ? std::min((int)work.builds.size(), Jobs::WorkerCount() + 1) : 0;
     work.reference.clear();
+    work.build_start = std::chrono::steady_clock::now();
     {
         PROFILER_ZONE(g_profiler_ctx, "Prepare grass tiles");
         for (auto* layer : layers) layer->PrepareTiles(transform, work);
@@ -689,20 +744,48 @@ void DetailObjectSurface::PreDrawLayers(const std::vector<DetailObjectSurface*>&
                 out.instances.clear();
                 out.transforms.clear();
                 for (size_t j = task.first; j < task.last; ++j) {
-                    Work::Pick(cam, *work.patches[j], task.plant, task.near_dist, task.far_dist, task.radius, out);
+                    Work::Pick(cam, *work.patches[j], task.plant, task.patch, task.near_dist, task.far_dist, task.radius, out);
                 }
             }
         };
-        Jobs::ParallelFor((int)tasks.size(), 2, run);
+        Jobs::ParallelFor(Jobs::JobCategory::Grass, (int)tasks.size(), 2, run);
     }
     {
         PROFILER_ZONE(g_profiler_ctx, "Collect grass in tile order");
+        static const bool collect = GrassJobsEnabled("OGMP_GRASS_COLLECT");
+        const bool parallel = collect && tasks.size() >= 4 && Jobs::WorkerCount() > 0;
+        size_t total = 0;
         for (size_t i = 0; i < tasks.size(); ++i) {
             auto& out = work.outputs[i];
+            if (FrameTimers::g_on && tasks[i].plant) {
+                FrameTimers::workload.grass_tiles += tasks[i].last - tasks[i].first;
+                FrameTimers::workload.grass_instances += out.instances.size();
+            }
             auto& instances = out.layer->draw_detail_instances;
             auto& transforms = out.layer->draw_detail_instance_transforms;
-            instances.insert(instances.end(), out.instances.begin(), out.instances.end());
-            transforms.insert(transforms.end(), out.transforms.begin(), out.transforms.end());
+            if (!parallel) {
+                instances.insert(instances.end(), out.instances.begin(), out.instances.end());
+                transforms.insert(transforms.end(), out.transforms.begin(), out.transforms.end());
+                continue;
+            }
+            // PrepareTiles appends all tasks for one layer contiguously.
+            if (i == 0 || work.outputs[i - 1].layer != out.layer) total = instances.size();
+            out.offset = total;
+            total += out.instances.size();
+            if (i + 1 == tasks.size() || work.outputs[i + 1].layer != out.layer) {
+                instances.resize(total);
+                transforms.resize(total);
+            }
+        }
+        if (parallel) {
+            Jobs::ParallelFor(Jobs::JobCategory::Grass, (int)tasks.size(), 2, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) {
+                    const auto& out = work.outputs[i];
+                    if (out.instances.empty()) continue;
+                    std::copy(out.instances.begin(), out.instances.end(), out.layer->draw_detail_instances.begin() + out.offset);
+                    std::copy(out.transforms.begin(), out.transforms.end(), out.layer->draw_detail_instance_transforms.begin() + out.offset);
+                }
+            });
         }
     }
     if (work.check) {
@@ -803,6 +886,7 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
 
     const Model& model = Models::Instance()->GetModel(detail_model_id);
     if (Graphics::Instance()->config_.detail_objects()) {
+        PROFILER_ZONE(g_profiler_ctx, "Grass build selection");
         int bounds[6];
         bounds[0] = max(bounding_box[0], cam_ti.val[0] - _tile_radius);
         bounds[1] = min(bounding_box[1], cam_ti.val[0] + _tile_radius);
@@ -812,12 +896,28 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
         bounds[5] = min(bounding_box[5], cam_ti.val[2] + _tile_radius);
 
         const size_t first = work.patches.size();
+        bool queued = false;
         auto prepare = [&](const TriInt& ti, DOPatch& patch) {
             const vec3 center((ti.val[0] - 0.5f) * _tile_size, (ti.val[1] - 0.5f) * _tile_size, (ti.val[2] - 0.5f) * _tile_size);
-            const float need = GrassKeep(max(0.0f, distance(center, cam_pos) - _tile_size * 0.87f), near_dist);
+            const float need = GrassKeep(max(0.0f, distance(center, cam_pos) - _tile_size * 0.87f), near_dist, merged_patch);
             if (!patch.calculated || g_detail_objects_reduced_dirty || need > patch.keep) {
-                patch.keep = min(1.0f, need * 1.6f);
-                CalcPatchInstances(ti, patch, transform);
+                const bool close_by = distance(center, cam_pos) < near_dist + _tile_size * 1.5f;
+                if (close_by || g_detail_objects_reduced_dirty || work.BuildTimeLeft()) {
+                    const float keep = min(1.0f, need * 2.0f);  // room to spare on the way in
+                    if (work.wave_size > 1) {
+                        queued = true;
+                        auto& build = work.builds[work.count++];
+                        build.tile = {ti, &patch};
+                        build.keep = keep;
+                        // Reserve this position now, even for a previously empty patch.
+                        work.patches.push_back(&patch);
+                        const int limit = close_by || g_detail_objects_reduced_dirty ? work.wave_size : std::min(work.wave_size, 4);
+                        if (work.count >= limit) work.Flush(*this, transform, model);
+                        return;
+                    }
+                    patch.keep = keep;
+                    CalcPatchInstances(ti, patch, transform);
+                }
             }
             if (!patch.detail_instances.empty()) work.patches.push_back(&patch);
         };
@@ -828,6 +928,12 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
                 const int* v = it->coords.val;
                 if (v[1] >= bounds[2] && v[1] <= bounds[3] && v[2] >= bounds[4] && v[2] <= bounds[5])
                     prepare(it->coords, *it->patch);
+            }
+            if (queued) {
+                if (work.count) work.Flush(*this, transform, model);
+                auto& list = work.patches;
+                list.erase(std::remove_if(list.begin() + first, list.end(),
+                                          [](const DOPatch* p) { return p->detail_instances.empty(); }), list.end());
             }
         }
         if (!work.parallel || work.check) {
@@ -841,7 +947,7 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
                         auto it = patches.find(TriInt(i, j, k));
                         if (it == patches.end()) continue;
                         if (work.check) {
-                            Work::Pick(cam, it->second, is_plant, near_dist, temp_view_dist, model.bounding_sphere_radius, work.reference.back());
+                            Work::Pick(cam, it->second, is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius, work.reference.back());
                         } else {
                             prepare(it->first, it->second);
                         }
@@ -855,20 +961,25 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
             out.instances.swap(draw_detail_instances);
             out.transforms.swap(draw_detail_instance_transforms);
             for (size_t i = first; i < last; ++i)
-                Work::Pick(cam, *work.patches[i], is_plant, near_dist, temp_view_dist, model.bounding_sphere_radius, out);
+                Work::Pick(cam, *work.patches[i], is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius, out);
             out.instances.swap(draw_detail_instances);
             out.transforms.swap(draw_detail_instance_transforms);
+            if (FrameTimers::g_on && is_plant) {
+                FrameTimers::workload.grass_tiles += last - first;
+                FrameTimers::workload.grass_instances += draw_detail_instances.size();
+            }
         } else {
             for (size_t i = first; i < last; i += 16) {
                 if (work.outputs.size() == work.tasks.size()) work.outputs.emplace_back();
                 work.outputs[work.tasks.size()].layer = this;
-                work.tasks.push_back({i, std::min(i + 16, last), is_plant, near_dist, temp_view_dist, model.bounding_sphere_radius});
+                work.tasks.push_back({i, std::min(i + 16, last), is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius});
             }
         }
         g_detail_objects_reduced_dirty = false;
     }
 
     float cur_time = game_timer.game_time;
+    PROFILER_ZONE(g_profiler_ctx, "Grass eviction");
     CalculatedPatchesSet::iterator cpi;
     for (cpi = calculated_patches.begin(); cpi != calculated_patches.end();) {
         const TriInt& coords = (*cpi).coords;
@@ -921,7 +1032,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     if (g_debug_runtime_disable_detail_object_surface_draw) {
         return;
     }
-    if (depth_only && merged_patch) {
+    if (depth_only && RtLeftOut()) {
         // (the RT prepass: these thin blades sway off the still ones the rays meet, their pixels
         // were lit as noisy ground, a quarter darker than past rt_grass_range, user 12-19. Out of
         // the prepass and the RT scene they take their ground's light, near as far)
@@ -1022,6 +1133,14 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
 
     if (!ofr->translucency_map.empty()) {
         batch.texture_ref[5] = ofr->translucency_map_texture->GetTextureRef();
+    }
+    if (g_pbr_level) {
+        vec4 material = is_plant ? vec4(0.60f, 0.0f, 0.032f, 0.0f) : PbrFromMaterial(ofr->material_path);
+        if (ofr->pbr_map_texture.valid()) {
+            material[3] = 1.0f;
+            batch.texture_ref[TEX_PBR] = ofr->pbr_map_texture->GetTextureRef();
+        }
+        batch.AddUniformVec4("pbr_material", material);
     }
     batch.texture_ref[6] = base_color_ref->GetTextureRef();
     batch.texture_ref[7] = base_normal_ref->GetTextureRef();
@@ -1244,8 +1363,12 @@ TriInt DetailObjectSurface::GetTriInt(const vec3& pos) {
     return ti;
 }
 
-void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patch, mat4 transform) {
-    PROFILER_ZONE(g_profiler_ctx, "CalcPatchInstances");
+// Keep the original draw sequence (including argument evaluation order) and
+// triangle cursor for both paths. The layer, patch geometry and sampler are
+// immutable for the duration of the synchronous jobs.
+template <typename Covered, typename Emit>
+void DetailObjectSurface::GenerateGrass(const TriInt& coords, const DOPatch& patch, const mat4& transform, float keep,
+                                        const ImageSampler& sampler, bool reduced, const Covered& covered, const Emit& emit) const {
     // Overgrowth Online: the patch's own random numbers, seeded from where it is:
     // the same grass on every load and every player's screen. The global rand()
     // made it differ with everything drawn before it (screenshot comparisons)
@@ -1260,22 +1383,11 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
     auto Random = [&rng](float lo, float hi) {
         return lo == hi ? lo : lo + (hi - lo) * (float)(double(rng() - rng.min()) / double(rng.max() - rng.min()));
     };
-    patch.detail_instances.clear();
-    patch.detail_instance_transforms.clear();
-    patch.detail_instance_origins_x.clear();
-    patch.detail_instance_origins_y.clear();
-    patch.detail_instance_origins_z.clear();
-    patch.detail_instance_rank.clear();
-    const Model& model = Models::Instance()->GetModel(detail_model_id);
-    const vec4 modelBoundingSphereOrigin = vec4(model.bounding_sphere_origin);
-    // int face_index;
     int index = 0;
     vec3 verts[3];
     vec3 normals[3];
     vec2 tex_coords[3];
     vec2 tex_coords2[3];
-    static std::vector<const GrassOccluder*> near_props;
-    GrassOccludersNear(patch.verts, near_props);
     for (unsigned i = 0; i < patch.tris.size(); ++i) {
         double int_part;
         float float_part = (float)modf(triangle_area[patch.tris[i]] * density, &int_part);
@@ -1283,7 +1395,7 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
         if (num_dots == 0) {
             continue;
         }
-        if (g_detail_objects_reduced && i % 2 == 0) {
+        if (reduced && i % 2 == 0) {
             continue;
         }
         // face_index = patch.tris[i]*3;
@@ -1294,7 +1406,6 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
             tex_coords2[j] = patch.tex_coords2[index];
             ++index;
         }
-        PROFILER_ZONE(g_profiler_ctx, "Fill dots");
         for (int j = 0; j < num_dots; ++j) {
             vec2 coord(Random(0.0f, 1.0f),
                        Random(0.0f, 1.0f));
@@ -1314,18 +1425,18 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
             const float scale_val = Random(min_scale, max_scale);
             const float embed_val = Random(min_embed, max_embed);
             const float rank = Random(0.0f, 1.0f);
-            if (rank >= patch.keep) {
+            if (rank >= keep) {
                 continue;
             }
             vec2 tex_coord;
             tex_coord = (tex_coords[0] + (tex_coords[1] - tex_coords[0]) * coord[0] + (tex_coords[2] - tex_coords[0]) * coord[1]);
-            vec4 color = weight_map->GetInterpolatedColorUV(tex_coord[0], tex_coord[1]);
+            vec4 color = sampler.GetInterpolatedColorUV(tex_coord[0], tex_coord[1]);
             if (color[0] <= grass_val) {
                 continue;
             }
             vec3 pos = (verts[0] + (verts[1] - verts[0]) * coord[0] + (verts[2] - verts[0]) * coord[1]);  /// 3.0f;
             vec3 normal = (normals[0] + (normals[1] - normals[0]) * coord[0] + (normals[2] - normals[0]) * coord[1]);
-            if (!near_props.empty() && GrassCovered(pos, near_props)) {
+            if (covered(pos)) {
                 continue;
             }
             // pos[1] -= (1.0f - normal[1]) * bm.height;
@@ -1356,24 +1467,37 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
             di.height_scale = scale_val;
             TriInt ti = GetTriInt(pos);
             if (ti == coords) {
-                DOPatch& current_patch = patch;
-                current_patch.detail_instances.push_back(di);
-                current_patch.detail_instance_transforms.push_back(matrix);
-#if defined(USE_SSE)
-                vec4 centerVec4 = Mat4Vec4SimdMul(matrix, modelBoundingSphereOrigin);
-                vec3 center = *(vec3*)&centerVec4;
-#else
-                vec3 center = di.transform * model.bounding_sphere_origin;
-#endif
-                current_patch.detail_instance_origins_x.push_back(center.x());
-                current_patch.detail_instance_origins_y.push_back(center.y());
-                current_patch.detail_instance_origins_z.push_back(center.z());
-                current_patch.detail_instance_rank.push_back(rank);
+                emit(di, matrix, rank);
             }
         }
     }
+}
+
+static void ClearGrassInstances(DOPatch& patch) {
+    patch.detail_instances.clear();
+    patch.detail_instance_transforms.clear();
+    patch.detail_instance_origins_x.clear();
+    patch.detail_instance_origins_y.clear();
+    patch.detail_instance_origins_z.clear();
+    patch.detail_instance_rank.clear();
+}
+
+static void AppendGrass(DOPatch& patch, const DetailInstance& instance, const mat4& matrix, float rank, const vec4& origin) {
+    patch.detail_instances.push_back(instance);
+    patch.detail_instance_transforms.push_back(matrix);
+#if defined(USE_SSE)
+    vec4 center = Mat4Vec4SimdMul(matrix, origin);
+#else
+    vec3 center = matrix * origin.xyz();
+#endif
+    patch.detail_instance_origins_x.push_back(center.x());
+    patch.detail_instance_origins_y.push_back(center.y());
+    patch.detail_instance_origins_z.push_back(center.z());
+    patch.detail_instance_rank.push_back(rank);
+}
+
+static void GrassBounds(DOPatch& patch) {
     if (!patch.detail_instance_transforms.empty()) {
-        PROFILER_ZONE(g_profiler_ctx, "Get bounding sphere");
         vec3 sphere_center;
         for (auto& detail_instance_transform : patch.detail_instance_transforms) {
             sphere_center += detail_instance_transform.GetTranslationPart();
@@ -1387,6 +1511,9 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
         patch.sphere_center = sphere_center;
         patch.sphere_radius = sqrtf(least_distance);
     }
+}
+
+void DetailObjectSurface::CommitGrass(const TriInt& coords, DOPatch& patch) {
     patch.calculated = true;
     CalculatedPatch cp;
     cp.coords = coords;
@@ -1394,14 +1521,133 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
     calculated_patches.insert(cp);
 }
 
+void DetailObjectSurface::Work::Serial(const DetailObjectSurface& layer, const TriInt& coords, const DOPatch& source, float keep,
+                                       const mat4& transform, const vec4& origin, DOPatch& result) {
+    PROFILER_ZONE(g_profiler_ctx, "Grass candidate generation");
+    ClearGrassInstances(result);
+    static thread_local std::vector<const GrassOccluder*> near_props;
+    EnsureGrassOccluders();
+    GrassOccludersNear(source.verts, g_grass_occluders, near_props);
+    layer.GenerateGrass(coords, source, transform, keep, *layer.weight_map, g_detail_objects_reduced,
+                        [](const vec3& pos) { return !near_props.empty() && GrassCovered(pos, near_props); },
+                        [&](const DetailInstance& di, const mat4& matrix, float rank) {
+                            AppendGrass(result, di, matrix, rank, origin);
+                        });
+    GrassBounds(result);
+}
+
+void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patch, mat4 transform) {
+    PROFILER_ZONE(g_profiler_ctx, "CalcPatchInstances");
+    const Model& model = Models::Instance()->GetModel(detail_model_id);
+    Work::Serial(*this, coords, patch, patch.keep, transform, vec4(model.bounding_sphere_origin), patch);
+    CommitGrass(coords, patch);
+}
+
+template <typename T>
+static bool SameGrassBytes(const std::vector<T>& a, const std::vector<T>& b) {
+    return a.size() == b.size() && (a.empty() || !memcmp(a.data(), b.data(), a.size() * sizeof(T)));
+}
+
+static bool SameGrassPatch(const DOPatch& a, const DOPatch& b) {
+    return SameGrassBytes(a.detail_instances, b.detail_instances) &&
+           SameGrassBytes(a.detail_instance_transforms, b.detail_instance_transforms) &&
+           SameGrassBytes(a.detail_instance_origins_x, b.detail_instance_origins_x) &&
+           SameGrassBytes(a.detail_instance_origins_y, b.detail_instance_origins_y) &&
+           SameGrassBytes(a.detail_instance_origins_z, b.detail_instance_origins_z) &&
+           SameGrassBytes(a.detail_instance_rank, b.detail_instance_rank) &&
+           (a.detail_instances.empty() || (!memcmp(&a.sphere_center, &b.sphere_center, sizeof(vec3)) && a.sphere_radius == b.sphere_radius));
+}
+
+void DetailObjectSurface::Work::Flush(DetailObjectSurface& layer, const mat4& transform, const Model& model) {
+    if (count == 1) {
+        auto& b = builds[0];
+        b.tile.patch->keep = b.keep;
+        layer.CalcPatchInstances(b.tile.coords, *b.tile.patch, transform);
+        count = 0;
+        return;
+    }
+    // The layer's owning ref pins the pixels. Freeze the occluder list through
+    // the join. Jobs only compare copied bounds, never dereference scene objects.
+    const ImageSampler& sampler = *layer.weight_map;
+    const vec4 origin(model.bounding_sphere_origin);
+    const bool reduced = g_detail_objects_reduced;
+    EnsureGrassOccluders();
+    const auto& occluders = g_grass_occluders;
+
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Grass candidate generation");
+        Jobs::ParallelFor(Jobs::JobCategory::Grass, count, 1, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                Build& b = builds[i];
+                GrassOccludersNear(b.tile.patch->verts, occluders, b.near_props);
+                ClearGrassInstances(b.result);
+                b.candidates.clear();
+                const bool direct = b.near_props.empty();
+                layer.GenerateGrass(b.tile.coords, *b.tile.patch, transform, b.keep, sampler, reduced,
+                                    [](const vec3&) { return false; },
+                                    [&](const DetailInstance& di, const mat4& matrix, float rank) {
+                                        if (direct) AppendGrass(b.result, di, matrix, rank, origin);
+                                        else b.candidates.push_back({di, matrix, rank, false});
+                                    });
+                if (direct) GrassBounds(b.result);
+            }
+        });
+    }
+    bool finish = false;
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Resolve grass coverage");
+        for (int i = 0; i < count; ++i) {
+            Build& b = builds[i];
+            if (!b.candidates.empty()) finish = true;
+            for (auto& c : b.candidates)
+                c.covered = GrassCovered(c.matrix.GetTranslationPart(), b.near_props);
+        }
+    }
+    if (finish) {
+        PROFILER_ZONE(g_profiler_ctx, "Finish grass patches");
+        Jobs::ParallelFor(Jobs::JobCategory::Grass, count, 1, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                Build& b = builds[i];
+                if (b.candidates.empty()) continue;
+                for (const auto& c : b.candidates)
+                    if (!c.covered) AppendGrass(b.result, c.instance, c.matrix, c.rank, origin);
+                GrassBounds(b.result);
+            }
+        });
+    }
+    PROFILER_ZONE(g_profiler_ctx, "Grass patch commit");
+    for (int i = 0; i < count; ++i) {
+        Build& b = builds[i];
+        DOPatch& patch = *b.tile.patch;
+        DOPatch& result = b.result;
+        if (check) {
+            // Replay exactly the admitted requests, independent of clock drift.
+            static thread_local DOPatch ref;
+            Serial(layer, b.tile.coords, patch, b.keep, transform, origin, ref);
+            if (!SameGrassPatch(result, ref)) {
+                const int* c = b.tile.coords.val;
+                LOGE << "cull_check grass build " << layer.ofr->path_ << " at " << c[0] << "," << c[1] << "," << c[2] << std::endl;
+            }
+        }
+        patch.keep = b.keep;
+        patch.detail_instances.swap(result.detail_instances);
+        patch.detail_instance_transforms.swap(result.detail_instance_transforms);
+        patch.detail_instance_origins_x.swap(result.detail_instance_origins_x);
+        patch.detail_instance_origins_y.swap(result.detail_instance_origins_y);
+        patch.detail_instance_origins_z.swap(result.detail_instance_origins_z);
+        patch.detail_instance_rank.swap(result.detail_instance_rank);
+        if (!patch.detail_instances.empty()) {
+            patch.sphere_center = result.sphere_center;
+            patch.sphere_radius = result.sphere_radius;
+        }
+        layer.CommitGrass(b.tile.coords, patch);
+    }
+    count = 0;
+}
+
 void DetailObjectSurface::ClearPatch(DOPatch& patch) {
     LOGD << "Clearing patch..." << std::endl;
-    patch.detail_instances.clear();
-    patch.detail_instance_transforms.clear();
-    patch.detail_instance_origins_x.clear();
-    patch.detail_instance_origins_y.clear();
-    patch.detail_instance_origins_z.clear();
-    patch.detail_instance_rank.clear();
+    ClearGrassInstances(patch);
     patch.calculated = false;
     patch.keep = 0.0f;
 }

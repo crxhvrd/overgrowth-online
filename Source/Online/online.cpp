@@ -77,6 +77,8 @@
 
 std::string g_launch_lobby;  // (online.h)
 #include <Logging/logdata.h>
+#include <Internal/profiler.h>
+#include <Threading/job_system.h>
 
 #if ENABLE_STEAMWORKS
 #include <isteamnetworkingutils.h>
@@ -1045,6 +1047,31 @@ int MorphStep(float v) {
 }
 }  // namespace
 
+namespace {
+struct SnapshotRequest {
+    CommonObjectID cid;
+    CharSnapshot::Frame frame;
+    const CharSnapshot::Rig* rig;
+    bool send_lite;
+    Online::StreamRecord record;
+    int positions = 0;
+};
+
+void EncodeSnapshot(const CharSnapshot::Frame& frame, const CharSnapshot::Rig& rig, bool send_lite,
+                    Online::StreamRecord& record, int& positions) {
+    record.bytes.clear();
+    CharSnapshot::Write(record.bytes, frame, &rig, &positions);
+    record.lite.clear();
+    if (send_lite) {
+        CharSnapshot::Frame lite = frame;
+        lite.vitals.valid = false;
+        CharSnapshot::Write(record.lite, lite, &rig);
+    }
+    record.hash = CharSnapshot::Hash(record.bytes.data() + CharSnapshot::kContentOffset,
+                                     record.bytes.size() - CharSnapshot::kContentOffset);
+}
+}  // namespace
+
 void Online::StreamCharacters(SceneGraph* sg) {
     if (!host_started_level || online_session == nullptr) {
         stream_latest.clear();
@@ -1061,8 +1088,20 @@ void Online::StreamCharacters(SceneGraph* sg) {
 
     // 1. Capture the characters we simulate
     if (now >= stream_next_capture_ms) {
+        PROFILER_ZONE(g_profiler_ctx, "Capture network poses");
         stream_next_capture_ms = std::max(stream_next_capture_ms + kStreamCaptureMs, now - kStreamCaptureMs);
 
+        static const bool enabled = Jobs::EnabledByDefault("OGMP_SNAPSHOT_JOBS");
+        const size_t minimum = 4;
+        size_t local = 0;
+        if (enabled && sg->movement_objects_.size() >= minimum && Jobs::WorkerCount() > 0) {
+            for (Object* o : sg->movement_objects_) {
+                if (!static_cast<MovementObject*>(o)->network_proxy) ++local;
+            }
+        }
+        const bool defer = local >= minimum;
+        std::vector<SnapshotRequest> pending;
+        if (defer) pending.reserve(local);
         for (Object* o : sg->movement_objects_) {
             MovementObject* mo = static_cast<MovementObject*>(o);
             if (mo->network_proxy) {
@@ -1124,26 +1163,80 @@ void Online::StreamCharacters(SceneGraph* sg) {
                 ++owned.vitals_version;
             }
 
-            StreamRecord& r = stream_latest[cid];
-            r.bytes.clear();
-            int positions = 0;
-            CharSnapshot::Write(r.bytes, frame, &mo->rigged_object()->NetworkRig(), &positions);
-            r.lite.clear();
-            if (IsHosting() && frame.vitals.valid) {
-                CharSnapshot::Frame lite = frame;
-                lite.vitals.valid = false;
-                CharSnapshot::Write(r.lite, lite, &mo->rigged_object()->NetworkRig());
+            // Insert in the original order (receiver selection iterates this
+            // unordered_map). Each request gets its own re-usable byte buffers.
+            StreamRecord& latest = stream_latest[cid];
+            const CharSnapshot::Rig& rig = mo->rigged_object()->NetworkRig();
+            const bool send_lite = IsHosting() && frame.vitals.valid;
+            if (defer) {
+                pending.emplace_back();
+                SnapshotRequest& request = pending.back();
+                request.cid = cid;
+                request.rig = &rig;
+                request.send_lite = send_lite;
+                request.record.bytes.swap(latest.bytes);
+                request.record.lite.swap(latest.lite);
             }
+            StreamRecord& r = defer ? pending.back().record : latest;
             r.vitals_version = owned.vitals_version;
             r.target = frame.vitals.valid ? frame.vitals.target_id : -1;
             r.attacker = frame.vitals.valid ? frame.vitals.attacked_by : -1;
-            snapshot_positions_sent += positions;
-            snapshot_bones_captured += frame.bones.size();
             r.src_ms = frame.src_ms;
-            r.hash = CharSnapshot::Hash(r.bytes.data() + CharSnapshot::kContentOffset, r.bytes.size() - CharSnapshot::kContentOffset);
             r.position = mo->position;
             r.owner = me;
             r.player = IsPlayerCharacter(mo->GetID());
+            if (defer) {
+                pending.back().frame = std::move(frame);
+            } else {
+                PROFILER_ZONE(g_profiler_ctx, "Encode snapshots");
+                int positions = 0;
+                EncodeSnapshot(frame, rig, send_lite, r, positions);
+                snapshot_positions_sent += positions;
+                snapshot_bones_captured += frame.bones.size();
+            }
+        }
+
+        if (!pending.empty()) {
+            // NetworkRig() is lazy. All lookups have completed and no rig can
+            // change or be destroyed until this owner resumes after the join.
+            auto encode = [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) {
+                    SnapshotRequest& q = pending[i];
+                    EncodeSnapshot(q.frame, *q.rig, q.send_lite, q.record, q.positions);
+                }
+            };
+            const bool parallel = pending.size() >= minimum;
+            if (parallel) {
+                PROFILER_ZONE(g_profiler_ctx, "Snapshot encode jobs");
+                Jobs::ParallelFor(Jobs::JobCategory::Network, (int)pending.size(), 2, encode);
+            } else {
+                PROFILER_ZONE(g_profiler_ctx, "Encode snapshots");
+                encode(0, (int)pending.size());
+            }
+            if (parallel && test_snapshot_batches > 0) {
+                PROFILER_ZONE(g_profiler_ctx, "Verify snapshot bytes");
+                --test_snapshot_batches;
+                for (SnapshotRequest& q : pending) {
+                    StreamRecord reference;
+                    int positions = 0;
+                    EncodeSnapshot(q.frame, *q.rig, q.send_lite, reference, positions);
+                    ++test_snapshot_checked;
+                    if (reference.bytes != q.record.bytes || reference.lite != q.record.lite ||
+                        reference.hash != q.record.hash || positions != q.positions) {
+                        ++test_snapshot_mismatches;
+                        q.record.bytes.swap(reference.bytes);
+                        q.record.lite.swap(reference.lite);
+                        q.record.hash = reference.hash;
+                        q.positions = positions;
+                    }
+                }
+            }
+            PROFILER_ZONE(g_profiler_ctx, "Commit snapshots");
+            for (SnapshotRequest& q : pending) {
+                snapshot_positions_sent += q.positions;
+                snapshot_bones_captured += q.frame.bones.size();
+                stream_latest[q.cid] = std::move(q.record);
+            }
         }
     }
 
@@ -1190,6 +1283,7 @@ void Online::StreamCharacters(SceneGraph* sg) {
         std::vector<uint8_t> bundle;
         int records = 0;
 
+        PROFILER_RANGE(selection_timer, "Select receiver records", 1);
         // What they'd like (30 Hz times the priority), and the scale that fits their share
         struct Want {
             CommonObjectID cid;
@@ -1234,6 +1328,8 @@ void Online::StreamCharacters(SceneGraph* sg) {
         }
         double scale = want_bytes > budget ? budget / want_bytes : 1.0;
 
+        PROFILER_RANGE_END(selection_timer);
+        PROFILER_ZONE(g_profiler_ctx, "Build packets");
         for (const Want& want : wants) {
             const StreamRecord& r = stream_latest[want.cid];
             StreamSent& sent = stream_sent[std::make_pair(rc.peer, want.cid)];
@@ -3342,6 +3438,7 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
 }
 
 void Online::CheckPendingMessages() {
+    PROFILER_ZONE(g_profiler_ctx, "Process incoming messages");
     // Locking online_session->connected_peers_lock here because it's used in some arrays here, and if done more specifically
     // theres a risk for overlapping locks with CheckNewMessages(), causing a full lockup.
     // TODO: Reduce number of locks in multiplayer.

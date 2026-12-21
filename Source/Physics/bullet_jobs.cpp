@@ -32,7 +32,7 @@ class JobsTaskScheduler : public btITaskScheduler {
         if (n <= 0) {
             return;
         }
-        Jobs::ParallelFor(n, grainSize, [&](int begin, int end) {
+        Jobs::ParallelFor(Jobs::JobCategory::Physics, n, grainSize, [&](int begin, int end) {
             body.forLoop(iBegin + begin, iBegin + end);
         });
     }
@@ -46,7 +46,7 @@ class JobsTaskScheduler : public btITaskScheduler {
         }
         int grain = grainSize < 1 ? 1 : grainSize;
         std::vector<btScalar> sums((n + grain - 1) / grain, btScalar(0));
-        Jobs::ParallelFor(n, grain, [&](int begin, int end) {
+        Jobs::ParallelFor(Jobs::JobCategory::Physics, n, grain, [&](int begin, int end) {
             sums[begin / grain] += body.sumLoop(iBegin + begin, iBegin + end);
         });
         btScalar total = 0;

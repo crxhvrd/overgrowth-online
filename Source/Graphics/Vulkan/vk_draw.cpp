@@ -20,6 +20,7 @@
 #include <Internal/modid.h>
 #include <Compat/fileio.h>
 #include <Logging/logdata.h>
+#include <Internal/profiler.h>
 
 #include <SDL.h>
 
@@ -684,6 +685,7 @@ void DestroyPipelines() {
 
 // (thread-safe: pipelines are made ahead on worker threads; the caller logs and counts)
 VkPipeline MakePipeline(const Key& key, const VkPrograms::Info& prog, VkPrimitiveTopology topology, const VertexInput& vin) {
+    PROFILER_ZONE(g_profiler_ctx, "VK pipeline creation");
     // Vertex input: each program input from its attribute, or the stand-in binding
     const uint32_t kDummyBinding = VertexInput::kMaxBindings;
     std::vector<VkVertexInputAttributeDescription> attrs;
@@ -1006,6 +1008,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         rt_scene_write.accelerationStructureCount = 1;
         rt_scene_write.pAccelerationStructures = &rt_scene.tlas;
     }
+    PROFILER_RANGE(descriptors_timer, "VK resolve descriptors", 64);
     for (const VkPrograms::Binding& b : prog->bindings) {
         VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstBinding = b.binding;
@@ -1086,6 +1089,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         }
         writes.push_back(w);
     }
+    PROFILER_RANGE_END(descriptors_timer);
     const bool depth_write = st.depth_test && st.depth_write;
     if (rendering && active.has_depth && (reads_depth ? !active.depth_read_only : (active.depth_read_only && depth_write))) {
         EndRendering();
@@ -1124,7 +1128,9 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
     key.alpha_to_coverage = (st.alpha_to_coverage && active.samples > 1) ? 1u : 0u;
 
     VkPipeline pipeline;
+    PROFILER_RANGE(lookup_timer, "VK pipeline lookup", 64);
     auto found = pipelines.find(key);
+    PROFILER_RANGE_END(lookup_timer);
     if (found != pipelines.end()) {
         pipeline = found->second;
     } else {
@@ -1147,6 +1153,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         ++skipped;
         return;
     }
+    PROFILER_RANGE(commands_timer, "VK command recording", 64);
     VkCommandBuffer cmd = VkBackend::Commands();
     if (pipeline != bound_pipeline) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);

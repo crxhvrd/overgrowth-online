@@ -603,6 +603,7 @@ void Textures::Dispose() {
 
     detail_color_texture_ref.clear();
     detail_normal_texture_ref.clear();
+    detail_pbr_texture_ref.clear();
 
     PROFILED_TEXTURE_MUTEX_LOCK
 
@@ -2073,6 +2074,22 @@ TextureRef Textures::getDetailNormalArray() {
     }
 
     return detail_normal_texture_ref;
+}
+
+TextureRef Textures::getDetailPbrArray() {
+    PROFILED_TEXTURE_MUTEX_LOCK
+    if (!detail_pbr_texture_ref.valid()) {
+        setWrap(GL_REPEAT, GL_REPEAT);
+        unsigned int t = makeArrayTextureInternal(0, 0);
+        PROFILED_TEXTURE_MUTEX_UNLOCK
+        detail_pbr_texture_ref = TextureRef(t);
+        DecrementRefCount(t);
+        SetTextureName(detail_pbr_texture_ref, "Detail Texture Array - Materials");
+    } else {
+        PROFILED_TEXTURE_MUTEX_UNLOCK
+    }
+
+    return detail_pbr_texture_ref;
 }
 
 TextureRef Textures::makeArrayTexture(unsigned int num_slices, unsigned char flags) {

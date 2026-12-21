@@ -121,9 +121,15 @@ struct Group { std::string xml; bool plant = false, turned = false; std::vector<
 
 struct Placed {  // an object's place: q as the levels have it, scale per axis
     V3 t, s; double q[4];
+    bool matrix = false; double r[16] = {};  // (or, in the older files the prefabs are, r0..r15: the turn's matrix by columns, as GetTSRinfo reads it)
     V3 turn(V3 p) const {
+        if (matrix) return {r[0] * p.x + r[4] * p.y + r[8] * p.z, r[1] * p.x + r[5] * p.y + r[9] * p.z, r[2] * p.x + r[6] * p.y + r[10] * p.z};
         const V3 u{q[0], q[1], q[2]}; const V3 a = cross(u, p) * 2;
         return p + a * q[3] + cross(u, a);
+    }
+    bool turned() const {
+        if (matrix) return std::abs(r[1]) + std::abs(r[2]) + std::abs(r[4]) + std::abs(r[6]) + std::abs(r[8]) + std::abs(r[9]) > 0.02;
+        return std::abs(q[0]) + std::abs(q[1]) + std::abs(q[2]) > 0.02;
     }
 };
 
@@ -233,8 +239,13 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
             const Object& o = objects[file];
             Group& g = groups[o.color + "|" + o.shader];
             if (g.xml.empty()) { g.xml = o.xml; g.plant = o.shader.compare(0, 5, "plant") == 0; }
-            const Placed at = {{number(tag, "t0", 0), number(tag, "t1", 0), number(tag, "t2", 0)}, {number(tag, "s0", 1), number(tag, "s1", 1), number(tag, "s2", 1)},
-                               {number(tag, "q0", 0), number(tag, "q1", 0), number(tag, "q2", 0), number(tag, "q3", 1)}};
+            Placed at = {{number(tag, "t0", 0), number(tag, "t1", 0), number(tag, "t2", 0)}, {number(tag, "s0", 1), number(tag, "s1", 1), number(tag, "s2", 1)},
+                         {number(tag, "q0", 0), number(tag, "q1", 0), number(tag, "q2", 0), number(tag, "q3", 1)}};
+            // (no quaternion: the matrix, as the engine falls back to it; without either, no turn)
+            if (tag.find(" q0=") == std::string::npos && tag.find(" r0=") != std::string::npos) {
+                at.matrix = true;
+                for (int k = 0; k < 16; ++k) at.r[k] = number(tag, ("r" + std::to_string(k)).c_str(), k % 5 == 0 ? 1 : 0);
+            }
             double mine = 0;
             for (Tri t : o.mesh.tris) {
                 for (Corner& c : t.c) {
@@ -244,7 +255,7 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
                 t.cluster += g.clusters; mine += area(t); g.tris.push_back(t);
             }
             // (a part turned in its place: its texture's normals stay behind, the shader takes the corners' own)
-            g.turned = g.turned || std::abs(at.q[0]) + std::abs(at.q[1]) + std::abs(at.q[2]) > 0.02;
+            g.turned = g.turned || at.turned();
             g.clusters += o.mesh.clusters; g.area += mine;
             const char* rgb[3] = {"color_r", "color_g", "color_b"};
             for (int c = 0; c < 3; ++c) g.tint[c] += mine * number(tag, rgb[c], 1);

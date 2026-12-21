@@ -67,6 +67,7 @@
 #include <Internal/config.h>
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Internal/modloading.h>
 #include <Internal/message.h>
 #include <Internal/varstring.h>
@@ -3110,6 +3111,8 @@ Hotspot* ASReadHotspot(int which) {
 }
 
 MovementObject* ASReadCharacterID(int which) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.character_reads;
+    PROFILER_RANGE_IF(binding, "Character ID lookup", 64, FrameTimers::count_queries);
     if (which == -1) {
         std::string callstack = active_context_stack.top()->GetCallstack();
         LOGW << "Called ReadCharacter ID with parameter -1 from\n " << callstack.c_str() << std::endl;
@@ -3122,6 +3125,56 @@ MovementObject* ASReadCharacterID(int which) {
         return NULL;
     }
     return (MovementObject*)obj;
+}
+
+// The script has already performed its lazy character_getter.Load. The
+// common awake-enemy filter has no callbacks after that point. Stop before
+// invalid IDs so the script retains its normal diagnostics and exception.
+static unsigned ASAppendAwakeEnemies(MovementObject* self, const CScriptArray& ids,
+                                     unsigned first, CScriptArray* matches) {
+    if (!self || !matches || matches == &ids) return first;
+    PROFILER_RANGE(filtering, "Awake enemy batch", 1);
+    static const std::string knocked_out("knocked_out");
+    unsigned i = first;
+    for (; i < ids.GetSize(); ++i) {
+        int id = *static_cast<const int*>(ids.At(i));
+        if (self->GetID() == id) continue;
+        if (id == -1) break;
+        Object* obj = the_scenegraph->GetObjectFromID(id);
+        if (!obj || obj->GetType() != _movement_object) break;
+        if (FrameTimers::count_queries) ++FrameTimers::queries.character_reads;
+        auto* candidate = static_cast<MovementObject*>(obj);
+        if (candidate->ASGetIntVar(knocked_out) != MovementObject::_awake) continue;
+        if (self->ASOnSameTeam(candidate) || candidate->static_char) continue;
+        matches->InsertLast(&id);
+    }
+    return i;
+}
+
+// Native serial reduction: no script array or live character goes to a job.
+// Keep strict comparisons (first tie wins), including the unlimited-range case.
+static bool ASTryClosestCharacter(vec3 position, const CScriptArray& ids, float range, int& closest) {
+    PROFILER_RANGE(scoring, "Closest character batch", 1);
+    if (FrameTimers::count_queries) {
+        ++FrameTimers::queries.closest_queries;
+        FrameTimers::queries.closest_candidates += ids.GetSize();
+    }
+    closest = -1;
+    float best = 0.0f;
+    for (unsigned i = 0; i < ids.GetSize(); ++i) {
+        int id = *static_cast<const int*>(ids.At(i));
+        if (id == -1) return false;
+        Object* obj = the_scenegraph->GetObjectFromID(id);
+        if (!obj || obj->GetType() != _movement_object) return false;
+        if (FrameTimers::count_queries) ++FrameTimers::queries.character_reads;
+        const float dist = distance_squared(position, static_cast<MovementObject*>(obj)->position);
+        if (range > 0.0f && dist > range * range) continue;
+        if (closest == -1 || dist < best) {
+            best = dist;
+            closest = id;
+        }
+    }
+    return true;
 }
 
 int ASGetNumItems() {
@@ -3177,8 +3230,15 @@ bool ASIsGroupDerived(int id) {
 
 #include "Scripting/angelscript/add_on/scriptarray/scriptarray.h"
 void GetCharactersInSphere(vec3 origin, float radius, CScriptArray* array) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.sphere_calls;
+    PROFILER_RANGE_IF(binding, "Sphere binding", 64, FrameTimers::count_queries);
+    PROFILER_ZONE(g_profiler_ctx, "Character sphere query");
     ContactInfoCallback cb;
+    PROFILER_RANGE_IF(sphere, "Character sphere Bullet", 1, FrameTimers::count_queries);
     the_scenegraph->abstract_bullet_world_->GetSphereCollisions(origin, radius, cb);
+    PROFILER_RANGE_END(sphere);
+    if (FrameTimers::count_queries) FrameTimers::queries.sphere_contacts += cb.contact_info.size();
+    PROFILER_ZONE(g_profiler_ctx, "Character query filtering");
     for (int i = 0; i < cb.contact_info.size(); ++i) {
         BulletObject* bo = cb.contact_info[i].object;
         if (bo && bo->owner_object && the_scenegraph->IsObjectSane(bo->owner_object) && bo->owner_object->GetType() == _movement_object) {
@@ -3313,6 +3373,12 @@ void AttachScenegraph(ASContext* context, SceneGraph* scenegraph) {
     AttachObject(context);
 
     context->RegisterGlobalFunction("MovementObject@ ReadCharacter(int index)", asFUNCTION(ASReadCharacter), asCALL_CDECL, "e.g. first character in scene");
+    static bool candidates = Jobs::EnabledByDefault("OGMP_AI_CANDIDATES");
+    context->RegisterGlobalProperty("const bool ogmp_ai_candidates", &candidates);
+    context->RegisterObjectMethod("MovementObject", "uint AppendAwakeEnemies(const array<int> &in ids, uint first, array<int>@+ matches)",
+                                  asFUNCTION(ASAppendAwakeEnemies), asCALL_CDECL_OBJFIRST);
+    context->RegisterGlobalFunction("bool TryClosestCharacter(vec3 pos, const array<int> &in ids, float range, int &out closest)",
+                                    asFUNCTION(ASTryClosestCharacter), asCALL_CDECL);
     context->RegisterGlobalFunction("MovementObject@ ReadCharacterID(int id)", asFUNCTION(ASReadCharacterID), asCALL_CDECL, "e.g. character with object ID 39");
     context->RegisterGlobalFunction("Hotspot@ ReadHotspot(int index)", asFUNCTION(ASReadHotspot), asCALL_CDECL);
     context->RegisterGlobalFunction("ItemObject@ ReadItem(int index)", asFUNCTION(ASReadItem), asCALL_CDECL);
@@ -5455,6 +5521,8 @@ void AttachIMGUI(ASContext* context) {
 }
 
 NavPath ASGetPath2(vec3 start, vec3 end, uint16_t inclusive_poly_flags, uint16_t exclusive_poly_flags) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.paths;
+    PROFILER_RANGE_IF(binding, "Path binding", 1, FrameTimers::count_queries);
     if (the_scenegraph->GetNavMesh()) {
         return the_scenegraph->GetNavMesh()->FindPath(start, end, inclusive_poly_flags, exclusive_poly_flags);
     } else {
@@ -5462,6 +5530,35 @@ NavPath ASGetPath2(vec3 start, vec3 end, uint16_t inclusive_poly_flags, uint16_t
         path.waypoints.push_back(end);
         return path;
     }
+}
+
+static bool ASUsePathBatch(unsigned count) {
+    static const bool enabled = Jobs::EnabledByDefault("OGMP_NAV_BATCH");
+    return enabled && count >= 4 && Jobs::WorkerCount() > 0 && the_scenegraph->GetNavMesh();
+}
+
+// A false return requests the original script loop, including the two
+// different no-mesh fallbacks. Script arrays never cross the job boundary.
+static bool ASTryGetPaths(vec3 start, const CScriptArray& destinations, uint16_t include_flags,
+                          uint16_t exclude_flags, CScriptArray& output) {
+    if (!ASUsePathBatch(destinations.GetSize())) return false;
+    PROFILER_ZONE(g_profiler_ctx, "Path batch binding");
+    std::vector<vec3> ends(destinations.GetSize());
+    for (unsigned i = 0; i < ends.size(); ++i) {
+        ends[i] = *static_cast<const vec3*>(destinations.At(i));
+    }
+    std::vector<NavPath> paths;
+    if (!the_scenegraph->GetNavMesh()->TryFindPaths(start, ends, include_flags, exclude_flags, paths)) return false;
+    output.Resize((unsigned)paths.size());
+    for (unsigned i = 0; i < paths.size(); ++i) {
+        *static_cast<NavPath*>(output.At(i)) = std::move(paths[i]);
+    }
+    if (FrameTimers::count_queries) {
+        ++FrameTimers::queries.path_batches;
+        FrameTimers::queries.batched_paths += paths.size();
+        FrameTimers::queries.paths += paths.size();
+    }
+    return true;
 }
 
 NavPath ASGetPath(vec3 start, vec3 end) {
@@ -5473,6 +5570,8 @@ NavPath ASGetPath(vec3 start, vec3 end) {
 }
 
 vec3 ASNavRaycast(vec3 start, vec3 end) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.nav_rays;
+    PROFILER_RANGE_IF(binding, "Nav ray binding", 1, FrameTimers::count_queries);
     if (the_scenegraph->GetNavMesh()) {
         return the_scenegraph->GetNavMesh()->RayCast(start, end);
     } else {
@@ -5481,6 +5580,8 @@ vec3 ASNavRaycast(vec3 start, vec3 end) {
 }
 
 vec3 ASNavRaycastSlide(vec3 start, vec3 end, int depth) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.nav_slides;
+    PROFILER_RANGE_IF(binding, "Nav slide binding", 1, FrameTimers::count_queries);
     if (the_scenegraph->GetNavMesh()) {
         return the_scenegraph->GetNavMesh()->RayCastSlide(start, end, depth);
     } else {
@@ -5489,6 +5590,8 @@ vec3 ASNavRaycastSlide(vec3 start, vec3 end, int depth) {
 }
 
 static NavPoint ASGetNavPoint(vec3 point) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.nav_points;
+    PROFILER_RANGE_IF(binding, "Nav point binding", 64, FrameTimers::count_queries);
     if (the_scenegraph->GetNavMesh()) {
         return the_scenegraph->GetNavMesh()->GetNavPoint(point);
     } else {
@@ -5497,6 +5600,8 @@ static NavPoint ASGetNavPoint(vec3 point) {
 }
 
 static vec3 ASGetNavPointPos(vec3 point) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.nav_points;
+    PROFILER_RANGE_IF(binding, "Nav position binding", 64, FrameTimers::count_queries);
     if (the_scenegraph->GetNavMesh()) {
         return the_scenegraph->GetNavMesh()->GetNavPoint(point).GetPoint();
     } else {
@@ -5578,6 +5683,9 @@ void AttachNavMesh(ASContext* context) {
     context->RegisterObjectMethod("NavPoint", "vec3 GetPoint()", asMETHOD(NavPoint, GetPoint), asCALL_THISCALL);
     context->DocsCloseBrace();
 
+    context->RegisterGlobalFunction("bool UsePathBatch(uint count)", asFUNCTION(ASUsePathBatch), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool TryGetPaths(vec3 start, const array<vec3> &in ends, uint16 include_flags, uint16 exclude_flags, array<NavPath> &out paths)",
+                                    asFUNCTION(ASTryGetPaths), asCALL_CDECL);
     context->RegisterGlobalFunction("NavPath GetPath(vec3 start, vec3 end)", asFUNCTION(ASGetPath), asCALL_CDECL);
     context->RegisterGlobalFunction("NavPath GetPath(vec3 start, vec3 end, uint16 include_poly_flags, uint16 exclude_poly_flags)", asFUNCTION(ASGetPath2), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 NavRaycast(vec3 start, vec3 end)", asFUNCTION(ASNavRaycast), asCALL_CDECL);

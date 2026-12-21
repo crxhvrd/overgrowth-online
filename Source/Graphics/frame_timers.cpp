@@ -33,6 +33,13 @@ namespace FrameTimers {
 bool g_on = false;
 bool g_cpu_zones = false;
 bool g_debug_groups = false;
+ScriptQueries queries;
+bool count_queries = false;
+
+static void UpdateQueryCounters() {
+    static const bool enabled = Jobs::EnabledByDefault("OGMP_AI_PROFILE");
+    count_queries = enabled && g_on && g_cpu_zones;
+}
 
 namespace {
 
@@ -94,6 +101,7 @@ int cpu_frames = 0;  // frames begun in the window (the CPU-only zones' divisor)
 std::vector<float> frame_list;
 int windows_since_log = 0;
 Snapshot last;
+uint64_t window_id = 0;
 
 bool QueriesAvailable() {
     if (UseVulkan()) {  // (Vulkan: the queue's timestamps, stage 5.6)
@@ -191,6 +199,12 @@ void Collect(FrameSlot& s) {
 
 void CloseWindow(Clock::time_point now) {
     Snapshot snap;
+    snap.window_id = ++window_id;
+    snap.jobs = Jobs::TakeStats();
+    snap.work = workload;
+    snap.queries = queries;
+    queries = ScriptQueries();
+    workload = Workload();
     snap.window_s = std::chrono::duration<double>(now - window_start).count();
     snap.frames = window_frames;
     snap.frame_ms = wall_frames > 0 ? frame_sum_ms / wall_frames : 0.0;
@@ -260,6 +274,8 @@ bool OnRenderThread() {
     return have_thread && std::this_thread::get_id() == render_thread;
 }
 
+Workload workload;
+
 void Init() {
     render_thread = std::this_thread::get_id();
     have_thread = true;
@@ -274,22 +290,33 @@ void SetEnabled(bool on) {
         on = false;
     }
     if (on && !g_on) {
+        Jobs::TakeStats();
+        Jobs::TakeWorkerBusyMs();
+        workload = Workload();
+        queries = ScriptQueries();
         window_started = false;
         have_last_frame = false;
+        window_frames = wall_frames = cpu_frames = 0;
+        frame_sum_ms = frame_max_ms = 0.0;
+        frame_list.clear();
+        for (Acc& a : acc) a = Acc();
         for (FrameSlot& s : slots) {
             s.records.clear();
             s.used = 0;
             s.pending = false;
         }
     }
+    if (!on) Jobs::SetDetailedStats(false);
     g_on = on;
     g_frame_timer_cpu_zones = g_on && g_cpu_zones;
+    UpdateQueryCounters();
     LOGI << "Frame timers " << (on ? "on" : "off") << std::endl;
 }
 
 void SetCpuZones(bool on) {
     g_cpu_zones = on;
     g_frame_timer_cpu_zones = g_on && g_cpu_zones;
+    UpdateQueryCounters();
 }
 
 void BeginFrame() {

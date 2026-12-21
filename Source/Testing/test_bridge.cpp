@@ -30,7 +30,10 @@ void TestBridgeExecMenu(const std::string& code) {
 #include <Objects/movementobject.h>
 #include <Objects/riggedobject.h>
 #include <Graphics/flares.h>
+#include <Graphics/particles.h>
+#include <Physics/bulletobject.h>
 #include <Objects/itemobject.h>
+#include <AI/navmesh.h>
 #include <Online/char_snapshot.h>
 #include <Online/online.h>
 #if ENABLE_STEAMWORKS
@@ -48,6 +51,7 @@ void TestBridgeExecMenu(const std::string& code) {
 #include <Graphics/shaders.h>
 #include <Graphics/camera.h>
 #include <Graphics/frame_timers.h>
+#include <Version/version.h>
 #include <Testing/sampler.h>
 #include <Threading/job_system.h>
 #include <Graphics/render_backend.h>
@@ -258,6 +262,44 @@ void TestBridge::Pump(Engine* engine) {
         std::string response = Handle(line, engine);
         std::lock_guard<std::mutex> guard(lock_);
         outgoing_.push_back(response);
+    }
+
+    // Drive test views at game time, independent of bridge polling and frame rate.
+    if (!engine->IsLevelLoaded() || !engine->view_override_) {
+        walking_ = blood_bursts_ = drop_ragdolls_ = false;
+    }
+    if (walking_) {
+        const float offset = 24.0f * (1.0f - std::cos((game_timer.game_time - walk_start_) * 0.5f));
+        engine->view_override_pos_[0] = walk_origin_ + offset;
+        engine->view_override_target_[0] = walk_target_ + offset;
+    }
+    if (drop_ragdolls_ && game_timer.game_time >= next_drop_ && engine->GetSceneGraph() && !Online::Instance()->IsActive()) {
+        // Test fixture only. Keep the pile colliding after the initial fall.
+        for (Object* obj : engine->GetSceneGraph()->movement_objects_) {
+            MovementObject* mo = static_cast<MovementObject*>(obj);
+            RiggedObject* rig = mo->rigged_object();
+            if (mo->controlled || !rig || rig->animated) continue;
+            const vec3 velocity(-0.25f * mo->position[0], 4.0f, -0.25f * mo->position[2]);
+            for (const auto& bone : rig->skeleton_.physics_bones) {
+                BulletObject* body = bone.bullet_object;
+                if (body && body->linked && body->GetMass() > 0.0f) {
+                    body->Activate();
+                    body->SetLinearVelocity(velocity);
+                }
+            }
+        }
+        next_drop_ = game_timer.game_time + 1.25f;
+    }
+    if (blood_bursts_ && game_timer.game_time >= next_burst_) {
+        SceneGraph* sg = engine->GetSceneGraph();
+        if (sg && sg->particle_system) {
+            for (int i = 0; i < 32; ++i) {
+                const float a = float(i) * 0.19634954f;
+                sg->particle_system->MakeParticle(sg, "Data/Particles/blooddrop.xml", vec3(0.0f, 1.0f, 0.0f),
+                                                  vec3(std::cos(a) * 4.0f, 3.0f, std::sin(a) * 4.0f), vec3(1.0f, 0.0f, 0.0f));
+            }
+        }
+        next_burst_ = game_timer.game_time + 0.05f;
     }
 }
 
@@ -591,7 +633,123 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         if (req.isMember("cpu_zones")) {
             FrameTimers::SetCpuZones(req["cpu_zones"].asBool());
         }
+        if (req.isMember("job_stats")) Jobs::SetDetailedStats(req["job_stats"].asBool());
+        if (loaded && req.isMember("full_scans")) sg->full_scans = req["full_scans"].asBool();
         FrameTimers::Snapshot snap = FrameTimers::Last();
+        out["window_id"] = (Json::UInt64)snap.window_id;
+        out["full_scans"] = loaded && sg->full_scans;
+        out["camera_pos"] = Vec(ActiveCameras::Get()->GetPos());
+        out["game_time"] = game_timer.game_time;
+        out["version"] = GetFullBuildString();
+        out["level"] = loaded ? sg->level_path_.GetOriginalPath() : "";
+        out["renderer"] = UseVulkan() ? "vulkan" : "gl";
+        if (UseVulkan()) {
+            const VkBackend::FrameDiag d = VkBackend::LastFrameDiag();
+            Json::Value& vk = out["vk_last_frame"];
+            vk["submits"] = d.submits;
+            vk["waits"] = d.waits;
+            vk["wait_ms"] = d.wait_ms;
+            vk["slot_wait_ms"] = d.slot_wait_ms;
+            vk["present_wait_ms"] = d.present_wait_ms;
+        }
+        static const char* names[] = {"other", "physics", "poses", "ragdolls", "particles", "visibility",
+                                      "grass", "clusters", "render_packets", "ray_tracing", "navigation", "network"};
+        static_assert(sizeof(names) / sizeof(*names) == static_cast<int>(Jobs::JobCategory::Count), "Missing job name");
+        out["jobs"] = Json::Value(Json::objectValue);
+        for (size_t i = 0; i < snap.jobs.size(); ++i) {
+            const Jobs::JobStats& j = snap.jobs[i];
+            if (!j.dispatches) continue;
+            Json::Value& v = out["jobs"][names[i]];
+            v["dispatches"] = (Json::UInt64)j.dispatches;
+            v["items"] = (Json::UInt64)j.items;
+            v["chunks"] = (Json::UInt64)j.chunks;
+            v["items_per_dispatch"] = double(j.items) / j.dispatches;
+            v["items_per_chunk"] = double(j.items) / j.chunks;
+            v["workers_per_dispatch"] = double(j.participants) / j.dispatches;
+            v["worker_ms"] = j.worker_ns / 1.0e6;
+            v["caller_ms"] = j.caller_ns / 1.0e6;
+            v["wait_ms"] = j.wait_ns / 1.0e6;
+        }
+        static const bool profile_ai = Jobs::EnabledByDefault("OGMP_AI_PROFILE");
+        if (profile_ai) {
+            Json::Value& q = out["script_queries"];
+            q["sphere_calls"] = (Json::UInt64)snap.queries.sphere_calls;
+            q["sphere_contacts"] = (Json::UInt64)snap.queries.sphere_contacts;
+            q["paths"] = (Json::UInt64)snap.queries.paths;
+            q["nav_rays"] = (Json::UInt64)snap.queries.nav_rays;
+            q["nav_slides"] = (Json::UInt64)snap.queries.nav_slides;
+            q["nav_points"] = (Json::UInt64)snap.queries.nav_points;
+            q["world_rays"] = (Json::UInt64)snap.queries.world_rays;
+            q["plant_rays"] = (Json::UInt64)snap.queries.plant_rays;
+            q["character_reads"] = (Json::UInt64)snap.queries.character_reads;
+            q["int_callbacks"] = (Json::UInt64)snap.queries.int_callbacks;
+            q["team_checks"] = (Json::UInt64)snap.queries.team_checks;
+            q["int_reads"] = (Json::UInt64)snap.queries.int_reads;
+            q["state_reads"] = (Json::UInt64)snap.queries.state_reads;
+            q["array_reads"] = (Json::UInt64)snap.queries.array_reads;
+            q["float_reads"] = (Json::UInt64)snap.queries.float_reads;
+            q["bool_reads"] = (Json::UInt64)snap.queries.bool_reads;
+            q["path_batches"] = (Json::UInt64)snap.queries.path_batches;
+            q["batched_paths"] = (Json::UInt64)snap.queries.batched_paths;
+            q["closest_queries"] = (Json::UInt64)snap.queries.closest_queries;
+            q["closest_candidates"] = (Json::UInt64)snap.queries.closest_candidates;
+            q["visibility_tests"] = (Json::UInt64)snap.queries.visibility_tests;
+            q["visibility_batches"] = (Json::UInt64)snap.queries.visibility_batches;
+            q["visibility_segments"] = (Json::UInt64)snap.queries.visibility_segments;
+        }
+        Json::Value& w = out["workload"];
+        w["wall_frames"] = (int)snap.frame_list.size();
+        w["env_visited"] = (Json::UInt64)snap.work.env_visited;
+        w["env_candidates"] = (Json::UInt64)snap.work.env_candidates;
+        w["plants_updated"] = (Json::UInt64)snap.work.plants_updated;
+        w["messages_consumed"] = (Json::UInt64)snap.work.messages_consumed;
+        w["frame_visited"] = (Json::UInt64)snap.work.frame_visited;
+        w["frame_callbacks"] = (Json::UInt64)snap.work.frame_callbacks;
+        w["camera_visited"] = (Json::UInt64)snap.work.camera_visited;
+        w["camera_callbacks"] = (Json::UInt64)snap.work.camera_callbacks;
+        w["transparent_visited"] = (Json::UInt64)snap.work.transparent_visited;
+        w["transparent_drawn"] = (Json::UInt64)snap.work.transparent_drawn;
+        w["visible_meshes"] = (Json::UInt64)snap.work.visible_meshes;
+        w["grass_tiles"] = (Json::UInt64)snap.work.grass_tiles;
+        w["grass_instances"] = (Json::UInt64)snap.work.grass_instances;
+        w["rt_instances"] = (Json::UInt64)snap.work.rt_instances;
+        w["particles"] = (Json::UInt64)snap.work.particles;
+        if (loaded) {
+            // Polling perf scans every character's knocked_out variable.
+            // Keep those diagnostic reads out of the next query window.
+            struct PauseQueryCounters {
+                bool was_enabled = FrameTimers::count_queries;
+                PauseQueryCounters() { FrameTimers::count_queries = false; }
+                ~PauseQueryCounters() { FrameTimers::count_queries = was_enabled; }
+            } pause_query_counters;
+            int down = 0, proxies = 0, ragdolls = 0, awake = 0, unknown = 0;
+            for (Object* obj : sg->movement_objects_) {
+                MovementObject* mo = static_cast<MovementObject*>(obj);
+                proxies += mo->network_proxy;
+                if (mo->rigged_object() && !mo->rigged_object()->animated) {
+                    ++ragdolls;
+                    for (const auto& bone : mo->rigged_object()->skeleton_.physics_bones) {
+                        if (bone.bullet_object && bone.bullet_object->linked && bone.bullet_object->IsActive()) {
+                            ++awake;
+                            break;
+                        }
+                    }
+                }
+                if (mo->ASHasVar("knocked_out")) {
+                    down += mo->ASGetIntVar("knocked_out") != 0;
+                } else {
+                    ++unknown;
+                }
+            }
+            w["characters"] = (int)sg->movement_objects_.size();
+            w["active"] = (int)sg->movement_objects_.size() - down - unknown;
+            w["incapacitated"] = down;
+            w["unknown"] = unknown;
+            w["ragdolls"] = ragdolls;
+            w["awake_ragdolls"] = awake;
+            w["proxies"] = proxies;
+            w["environment"] = (int)sg->visible_static_meshes_.size();
+        }
         out["on"] = FrameTimers::g_on;
         out["window_s"] = snap.window_s;
         out["frames"] = snap.frames;
@@ -641,6 +799,14 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             EnvObject::lod_shift = shift.isArray() && shift.size() == 3 ? vec3(shift[0].asFloat(), shift[1].asFloat(), shift[2].asFloat()) : vec3(0.0f);
             engine->view_override_gui_ = req.get("gui", false).asBool();
             engine->view_override_ = true;
+            walking_ = req.get("walk", false).asBool();
+            walk_start_ = game_timer.game_time;
+            walk_origin_ = engine->view_override_pos_[0];
+            walk_target_ = engine->view_override_target_[0];
+            blood_bursts_ = req.get("blood_bursts", false).asBool();
+            next_burst_ = game_timer.game_time;
+            drop_ragdolls_ = req.get("drop_ragdolls", false).asBool();
+            next_drop_ = game_timer.game_time + 1.25f;
             engine->user_paused = req.get("pause", true).asBool();
             // Shaders' time held at a value of the test's (grass, sky, water the same every run)
             game_timer.frozen_render_time = req.get("time", 100.0).asFloat();
@@ -1003,6 +1169,29 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             online->Send<OnlineMessages::CreateEntity>(path, pos, id);
         }
         out["object_id"] = id;  // ("id" is the request's)
+    } else if (cmd == "nav_check") {
+        static const bool enabled = Jobs::EnabledByDefault("OGMP_NAV_BATCH");
+        NavMesh* nav = loaded ? sg->GetNavMesh() : nullptr;
+        if (!nav) throw std::runtime_error("no navigation mesh");
+        NavMesh::PathCheck& check = nav->path_check;
+        if (enabled && req.isMember("batches")) {
+            check = NavMesh::PathCheck();
+            check.remaining = std::max(0, std::min(10000, req["batches"].asInt()));
+        }
+        out["enabled"] = enabled;
+        out["remaining"] = check.remaining;
+        out["checked"] = (Json::UInt64)check.checked;
+        out["mismatches"] = (Json::UInt64)check.mismatches;
+    } else if (cmd == "snapshot_check") {
+        static const bool enabled = Jobs::EnabledByDefault("OGMP_SNAPSHOT_JOBS");
+        out["enabled"] = enabled;
+        if (enabled && req.isMember("batches")) {
+            online->test_snapshot_batches = std::max(0, std::min(10000, req["batches"].asInt()));
+            online->test_snapshot_checked = online->test_snapshot_mismatches = 0;
+        }
+        out["remaining"] = online->test_snapshot_batches;
+        out["checked"] = (Json::UInt64)online->test_snapshot_checked;
+        out["mismatches"] = (Json::UInt64)online->test_snapshot_mismatches;
     } else if (cmd == "rig_check") {
         // How well each bone's joint with its parent predicts it right now
         // (the snapshot rig, Online/char_snapshot.h), in mm

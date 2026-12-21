@@ -216,6 +216,10 @@ def shader_check(ctx, chunk=40, keys=None, keep_dir=False, extra=None):
 SEED_LEVELS = ["og_story/01_Slaver_Camp_Landing", "og_story/02_Slaver_Camp", "og_story/04_Main_Slaver_Camp", "og_story/06_Occupied_Farm",
                "og_story/07_Beach_Boat_Assault", "og_story/10_Storm_Troopers", "og_story/15_Bayou", "og_story/19_Magma_Barracks",
                "LugaruStory/Village", "LugaruStory/Raider_camp", "arenas/Magma_Arena", "arenas/stucco_courtyard_arena"]
+# Generated maps (landscapes, an arena), made beforehand into test/gen_mod with the shader
+# words MapGen writes now (#NATURAL #PBR ...): their programs are no other level's
+SEED_GENERATED = ["_gen/l_200p", "_gen/l_203p", "_gen/l_208p", "_gen/g_1p"]
+SEED_AT_ONCE = 3  # (each on its own port and write directory; nothing is timed)
 SEED_SETTINGS = [{"multisample": "1"},
                  {"multisample": "8", "detail_objects": "1", "detail_object_decals": "1", "detail_object_lowres": "0",
                   "detail_object_disable_shadows": "0", "simple_shadows": "0", "simple_water": "0", "particle_field": "1",
@@ -229,37 +233,66 @@ def vk_pipeline_seed(ctx):
     load already makes them ahead. Uses the shader cache (run vk_shader_cache first)."""
     import shutil
     from .instance import TEST_DIR, Instance
-    from .scenarios import wait_loaded
     cache = TEST_DIR + "/vk_shader_cache"
     if not os.path.isdir(cache):
         return {"passed": False, "metrics": {}, "notes": ["no shader cache (run vk_shader_cache)"]}
+    from concurrent.futures import ThreadPoolExecutor
     seed, m, fails = set(), {}, []
-    for n, settings in enumerate(SEED_SETTINGS):
-        for level in SEED_LEVELS:
+    gen_mod = TEST_DIR + "/gen_mod"
+    jobs = []
+    for settings in SEED_SETTINGS:
+        for level in SEED_LEVELS + SEED_GENERATED:
+            mods = [gen_mod] if level in SEED_GENERATED else []
+            if mods and "#PBR" not in (open(f"{gen_mod}/Data/Levels/{level}.xml", encoding="utf-8").read() if os.path.exists(f"{gen_mod}/Data/Levels/{level}.xml") else ""):
+                fails.append(f"{level}: not in test/gen_mod, or without #PBR")
+                continue
             keys = {"renderer": "vulkan", "limit_fps_in_game": "false", "vsync": "0"}
             keys.update(settings)
-            inst = Instance("pipeline_seed", index=len(ctx.instances), level=f"Data/Levels/{level}.xml", keys=keys, width=1280, height=720)
+            inst = Instance(f"pipeline_seed_{len(jobs)}", index=len(ctx.instances), level=f"Data/Levels/{level}.xml", keys=keys, width=1280, height=720, mods=mods)
             ctx.instances.append(inst)
-            inst.prepare()
-            shutil.copytree(cache, inst.writedir + "Data/VulkanShaders")
-            inst.prepare = lambda: None  # (keep the cache copied in)
-            try:
-                inst.start()
-                wait_loaded(inst)
-                time.sleep(4.0)
-                me = inst.bridge.me()
-                if me is not None:
-                    x, y, z = me["pos"]
-                    for dx, dz in ((6, 0), (0, 6), (-6, 0), (0, -6)):
-                        inst.bridge.call("view", pos=[x, y + 2.5, z], target=[x + dx, y + 0.5, z + dz], fov=70.0)
-                        time.sleep(1.2)
-            except Exception as e:  # (a level that doesn't load: noted, the rest go on)
-                fails.append(f"{level} ({n}): {e}")
-            inst.stop()
-            path = inst.writedir + "Data/VulkanShaders/pipelines.txt"
-            lines = [l.strip() for l in open(path, encoding="utf-8")] if os.path.exists(path) else []
-            m[f"{level} {settings['multisample']}x"] = len(lines)
-            seed.update(l for l in lines if l)
+            jobs.append((level, settings, inst))
+
+    def record(job):
+        level, settings, inst = job
+        inst.prepare()
+        shutil.copytree(cache, inst.writedir + "Data/VulkanShaders")
+        inst.prepare = lambda: None  # (keep the cache copied in)
+        error = None
+        try:
+            inst.start()
+            # (a big landscape loading beside two other games answers nothing for a minute)
+            inst.bridge.wait(lambda: inst.bridge.call("status", timeout=240.0)["level_loaded"], 300, what=f"{level} load")
+            time.sleep(4.0)
+            me = inst.bridge.me()
+            if me is not None:
+                x, y, z = me["pos"]
+                for dx, dz in ((6, 0), (0, 6), (-6, 0), (0, -6)):
+                    inst.bridge.call("view", pos=[x, y + 2.5, z], target=[x + dx, y + 0.5, z + dz], fov=70.0)
+                    time.sleep(1.2)
+        except Exception as e:  # (a level that doesn't load: noted, the rest go on)
+            error = f"{level} ({settings['multisample']}x): {e}"
+        inst.stop()
+        path = inst.writedir + "Data/VulkanShaders/pipelines.txt"
+        lines = [l.strip() for l in open(path, encoding="utf-8")] if os.path.exists(path) else []
+        shutil.rmtree(inst.writedir + "Data/VulkanShaders", ignore_errors=True)
+        return error, f"{level} {settings['multisample']}x", [l for l in lines if l]
+
+    with ThreadPoolExecutor(SEED_AT_ONCE) as pool:
+        done = list(pool.map(record, jobs))
+    for job, (error, name, lines) in zip(jobs, done):
+        if error or not lines:  # (once more, with the computer to itself)
+            level, settings, old = job
+            inst = Instance(old.name + "_again", index=old.index, level=old.level, keys=old.keys, width=1280, height=720, mods=old.mods)
+            ctx.instances.append(inst)
+            m[f"{name} again"] = error or "nothing recorded"
+            error, name, lines = record((level, settings, inst))
+        if error or not lines:
+            fails.append(error or f"{name}: nothing recorded")
+        m[name] = len(lines)
+        seed.update(lines)
+    if fails:  # (the list before stays)
+        m["pipelines"] = len(seed)
+        return {"passed": False, "metrics": m, "notes": fails}
     with open(TEST_DIR + "/vk_pipeline_seed.txt", "w", encoding="utf-8", newline="\n") as f:
         for line in sorted(seed):
             f.write(line + "\n")

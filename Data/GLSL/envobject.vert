@@ -889,7 +889,7 @@ void main() {
                 float cam_dist = length(blade_root - cam_pos);
                 grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));
                 if(near_distance > 0.0) {
-                    float widen = clamp(cam_dist / near_distance, 1.0, 2.0);
+                    float widen = 1.0;  // (cards keep their size: one that grew as one walked off it was seen to, user 12-21)
                     if(grass_patch > 0.5) {
                         // (thin blades, not cards: as much wider as fewer are left, (near / d)^2)
                         widen = clamp(cam_dist * cam_dist / (near_distance * near_distance), 1.0, 4.0);

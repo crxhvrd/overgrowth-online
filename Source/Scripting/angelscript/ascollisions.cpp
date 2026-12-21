@@ -23,6 +23,8 @@
 #include "ascollisions.h"
 
 #include <Physics/bulletworld.h>
+#include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Physics/bulletcollision.h>
 #include <Physics/bulletcollision.h>
 
@@ -225,6 +227,7 @@ void ASCollisions::ASGetSweptBoxCollision(vec3 pos,
 }
 
 void ASCollisions::GetSweptSphereCollision(const vec3& pos, const vec3& pos2, float radius, SphereCollision& col) {
+    PROFILER_RANGE(sample, "Script collision sweeps", 64);
     col.radius = radius;
     SweptSlideCallback cb;
     cb.m_collisionFilterMask = btBroadphaseProxy::StaticFilter;
@@ -341,12 +344,41 @@ void SphereCollision::SetFromCallback(
 }
 
 static void ASGetPlantRayCollision(ASCollisions* as_collisions, vec3 start, vec3 end) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.plant_rays;
+    PROFILER_RANGE_IF(binding, "Plant ray binding", 64, FrameTimers::count_queries);
     as_collisions->as_col.contacts.clear();
 
     BulletWorld* bullet_world = as_collisions->scenegraph->plant_bullet_world_;
     SimpleRayResultCallbackInfo cb;
     bullet_world->CheckRayCollisionInfo(start, end, cb, true);
     as_collisions->as_col.SetFromCallback(cb);
+}
+
+static void CountVisibilityRays(unsigned tested) {
+    if (FrameTimers::count_queries) {
+        ++FrameTimers::queries.visibility_tests;
+        FrameTimers::queries.visibility_segments += tested;
+    }
+}
+
+// Batch the script crossings only. Bullet's broadphase uses shared scratch.
+// Run exactly the requested prefix, synchronously, with the original mix
+// function and equality test. The caller owns RNG and the plant query.
+static vec3 ASVisibilityRay(ASCollisions* collisions, vec3 start, vec3 end, int segments) {
+    PROFILER_RANGE(segments_zone, "Visibility segment batch", 1);
+    if (FrameTimers::count_queries) ++FrameTimers::queries.visibility_batches;
+    segments = std::max(1, std::min(segments, 10));
+    vec3 hit;
+    for (int i = 0; i < segments; ++i) {
+        const vec3 target = mix(start, end, (i + 1) / float(segments));
+        hit = collisions->GetRayCollision(mix(start, end, i / float(segments)), target);
+        if (!(hit == target)) {
+            segments = i + 1;
+            break;
+        }
+    }
+    CountVisibilityRays(segments);
+    return hit;
 }
 
 void ASCollisions::AttachToContext(ASContext* as_context) {
@@ -386,6 +418,12 @@ void ASCollisions::AttachToContext(ASContext* as_context) {
     as_context->RegisterObjectMethod("ASCollisions", "void GetSweptCylinderCollisionDoubleSided(vec3 start, vec3 end, float radius, float height)", asMETHOD(ASCollisions, ASGetSweptCylinderCollisionDoubleSided), asCALL_THISCALL);
     as_context->RegisterObjectMethod("ASCollisions", "void GetSweptBoxCollision(vec3 start, vec3 end, vec3 dimensions)", asMETHOD(ASCollisions, ASGetSweptBoxCollision), asCALL_THISCALL);
     as_context->RegisterObjectMethod("ASCollisions", "void CheckRayCollisionCharacters(vec3 start, vec3 end)", asMETHOD(ASCollisions, ASCheckRayCollisionCharacters), asCALL_THISCALL);
+    as_context->RegisterGlobalProperty("const bool ogmp_count_queries", &FrameTimers::count_queries);
+    as_context->RegisterGlobalFunction("void CountVisibilityRays(uint tested)", asFUNCTION(CountVisibilityRays), asCALL_CDECL);
+    static bool segments = Jobs::EnabledByDefault("OGMP_VISIBILITY_RAYS");
+    as_context->RegisterGlobalProperty("const bool ogmp_visibility_rays", &segments);
+    as_context->RegisterObjectMethod("ASCollisions", "vec3 VisibilityRay(vec3 start, vec3 end, int segments)",
+                                     asFUNCTION(ASVisibilityRay), asCALL_CDECL_OBJFIRST);
     as_context->RegisterObjectMethod("ASCollisions", "vec3 GetRayCollision(vec3 start, vec3 end)", asMETHOD(ASCollisions, GetRayCollision), asCALL_THISCALL);
     as_context->RegisterObjectMethod("ASCollisions", "void GetObjRayCollision(vec3 start, vec3 end)", asMETHOD(ASCollisions, ASGetObjRayCollision), asCALL_THISCALL);
     as_context->RegisterObjectMethod("ASCollisions", "void GetPlantRayCollision(vec3 start, vec3 end)", asFUNCTION(ASGetPlantRayCollision), asCALL_CDECL_OBJFIRST);
@@ -404,6 +442,9 @@ vec3 ASCollisions::GetSlidingCapsuleCollision(vec3 pos, vec3 pos2, float radius)
 }
 
 vec3 ASCollisions::GetRayCollision(vec3 pos, vec3 pos2) {
+    if (FrameTimers::count_queries) ++FrameTimers::queries.world_rays;
+    PROFILER_RANGE_IF(binding, "World ray binding", 64, FrameTimers::count_queries);
+    PROFILER_RANGE(sample, "Script collision rays", 64);
     vec3 point;
     scenegraph->bullet_world_->CheckRayCollision(pos, pos2, &point);
     return point;
@@ -415,6 +456,7 @@ void ASCollisions::ASGetObjRayCollision(vec3 start, vec3 end) {
 }
 
 void ASCollisions::GetObjRayCollision(vec3 pos, vec3 pos2, SphereCollision& col) {
+    PROFILER_RANGE(sample, "Script collision rays", 64);
     BulletWorld* bullet_world = scenegraph->bullet_world_;
     SimpleRayResultCallbackInfo cb;
     // SweptSlideCallback cb;

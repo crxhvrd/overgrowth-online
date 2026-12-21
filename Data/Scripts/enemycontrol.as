@@ -1756,6 +1756,10 @@ void UpdateBrain(const Timestep &in ts) {
                 float range = 8.0f;
                 investigate_points.resize(0);
 
+                // Leave the random draws, nearest-point queries and sphere
+                // contacts interleaved. Only the independent paths can wait.
+                bool queue_paths = UsePathBatch(36);
+                array<vec3> checks;
                 for(int i = -3; i < 3; ++i) {
                     for(int j = -3; j < 3; ++j) {
                         vec3 rand_offset(i * range + RangedRandomFloat(-range * 0.5f, range * 0.5f), RangedRandomFloat(-range, range), j * range + RangedRandomFloat(-range * 0.5f, range * 0.5f));
@@ -1764,6 +1768,10 @@ void UpdateBrain(const Timestep &in ts) {
 
                         if(sphere_col.NumContacts() > 0) {  // Sanity check whether investigate points are actually on the surface
                             if(investigate != vec3(0.0f)) {
+                                if(queue_paths) {
+                                    checks.push_back(investigate);
+                                    continue;
+                                }
                                 NavPath path = GetPath(this_mo.position, investigate, inclusive_flags, exclusive_flags);
 
                                 if(path.success) {
@@ -1774,6 +1782,20 @@ void UpdateBrain(const Timestep &in ts) {
                                     investigate_points.push_back(point);
                                 }
                             }
+                        }
+                    }
+                }
+                if(queue_paths) {
+                    array<NavPath> results;
+                    bool ready = TryGetPaths(this_mo.position, checks, inclusive_flags, exclusive_flags, results);
+                    for(int i = 0, len = checks.size(); i < len; ++i) {
+                        NavPath path = ready ? results[i] : GetPath(this_mo.position, checks[i], inclusive_flags, exclusive_flags);
+                        if(path.success) {
+                            InvestigatePoint point;
+                            point.pos = checks[i];
+                            point.pos.y += _leg_sphere_size;
+                            point.seen_time = 0.0f;
+                            investigate_points.push_back(point);
                         }
                     }
                 }
@@ -1803,12 +1825,22 @@ void UpdateBrain(const Timestep &in ts) {
                 int closest_point_id = -1;
                 bool _debug_draw_investigate = GetConfigValueBool("debug_show_ai_investigate");
 
+                array<NavPath> paths;
+                bool batched = false;
+                if(UsePathBatch(investigate_points.size())) {
+                    array<vec3> destinations(investigate_points.size());
+                    for(int i = 0, len = investigate_points.size(); i < len; ++i) {
+                        destinations[i] = investigate_points[i].pos;
+                    }
+                    batched = TryGetPaths(this_mo.position, destinations, inclusive_flags, exclusive_flags, paths);
+                }
+
                 for(int i = 0, len=investigate_points.size(); i < len; ++i) {
                     if(_debug_draw_investigate) {
                         DebugDrawWireSphere(investigate_points[i].pos, 1.0f, vec3(1.0f), _fade);
                     }
 
-                    NavPath path = GetPath(this_mo.position, investigate_points[i].pos, inclusive_flags, exclusive_flags);
+                    NavPath path = batched ? paths[i] : GetPath(this_mo.position, investigate_points[i].pos, inclusive_flags, exclusive_flags);
                     float dist = 0.0f;
 
                     for(int j=0, len2=path.NumPoints() - 1; j < len2; ++j) {

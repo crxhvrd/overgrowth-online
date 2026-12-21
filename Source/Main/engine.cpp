@@ -2096,14 +2096,18 @@ void Engine::Update() {
         }
         Input::Instance()->ClearQuitRequested();
     }
-    sound.UpdateGameTimestep(game_timer.timestep);
-    sound.Update();
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Sound update");
+        sound.UpdateGameTimestep(game_timer.timestep);
+        sound.Update();
+    }
 
     if (Online::Instance()->IsAwaitingShutdown()) {
         Online::Instance()->StopMultiplayer();
     }
 
     if (Online::Instance()->IsActive()) {
+        PROFILER_ZONE(g_profiler_ctx, "Online pending messages");
         Online::Instance()->CheckPendingMessages();
     }
 
@@ -2236,13 +2240,13 @@ void Engine::Update() {
                 // if host, go over all changes and send over socket.
                 // client, go over all updates for env objects
                 if (Online::Instance()->IsActive()) {
+                    PROFILER_ZONE(g_profiler_ctx, "Online object sync");
                     Online::Instance()->UpdateObjects(scenegraph_);
                 }
 
                 if (Online::Instance()->IsActive()) {
-                    for (auto eo : scenegraph_->visible_static_meshes_) {
-                        eo->Update(game_timer.timestep);
-                    }
+                    PROFILER_ZONE(g_profiler_ctx, "Online environment updates");
+                    scenegraph_->UpdateOnlineEnv(game_timer.timestep);
                 }
 
                 if (scenegraph_->map_editor->state_ != MapEditor::kInGame) {
@@ -2279,9 +2283,12 @@ void Engine::Update() {
                 // (Overgrowth Online: by index; a range-for went on over freed
                 // memory when a delete queued more and the vector grew, and
                 // the deletes after it were lost: arena weapons stayed)
-                for (size_t n = 0; n < scenegraph_->object_ids_to_delete.size(); ++n) {
-                    int id = scenegraph_->object_ids_to_delete[n];
-                    scenegraph_->map_editor->DeleteID(id);
+                {
+                    PROFILER_ZONE(g_profiler_ctx, "Deferred deletes");
+                    for (size_t n = 0; n < scenegraph_->object_ids_to_delete.size(); ++n) {
+                        int id = scenegraph_->object_ids_to_delete[n];
+                        scenegraph_->map_editor->DeleteID(id);
+                    }
                 }
                 scenegraph_->object_ids_to_delete.clear();
 
@@ -2308,11 +2315,21 @@ void Engine::Update() {
         shutdown_timer--;
     }
 
-    asset_manager.Update();
-    as_network.Update();
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Asset manager update");
+        asset_manager.Update();
+    }
+    {
+        PROFILER_ZONE(g_profiler_ctx, "AS network update");
+        as_network.Update();
+    }
 
-    UpdateImGui();
+    {
+        PROFILER_ZONE(g_profiler_ctx, "ImGui update");
+        UpdateImGui();
+    }
     if (Online::Instance() != nullptr) {
+        PROFILER_ZONE(g_profiler_ctx, "Online late update");
         Online::Instance()->LateUpdate(GetSceneGraph());
     }
 
@@ -4541,16 +4558,7 @@ void Engine::Draw() {
 
         {  // Perform per-frame calculations (like character shadows or LOD)
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw frame");
-            float predraw_time = game_timer.GetRenderTime();
-            // Using an index based for-loop because new items get added inside the angelscript PreDraw function
-            for (int i = 0; i < scenegraph_->objects_.size(); ++i) {
-                // TODO: Handle removing an object in angelscript inside PreDraw function? Should all deletes from script be a queued delete?
-                //       May have to modify scripts to make that work right.
-                Object* obj = scenegraph_->objects_[i];
-                if (!obj->parent) {
-                    obj->PreDrawFrame(predraw_time);
-                }
-            }
+            scenegraph_->PreDrawFrame(game_timer.GetRenderTime());
         }
 
         {

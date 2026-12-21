@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "terrainobject.h"
 
+#include <Graphics/pbr_material.h>
 #include <Graphics/camera.h>
 #include <Graphics/graphics.h>
 #include <Graphics/textures.h>
@@ -450,6 +451,15 @@ void TerrainObject::DrawTerrain() {
 
     vec4 temp(0.0f, 1.0f, 2.0f, 3.0f);
     shaders->SetUniformVec4("detail_color_indices", temp);
+    if (g_pbr_level) {
+        const vec4& maps = terrain_.pbr_layer_maps;
+        shaders->SetUniformVec4("pbr_layer_roughness", terrain_.pbr_layer_roughness);
+        shaders->SetUniformVec4("pbr_layer_reflectance", terrain_.pbr_layer_reflectance);
+        shaders->SetUniformVec4("pbr_layer_maps", maps);
+        if (maps[0] >= 0.0f || maps[1] >= 0.0f || maps[2] >= 0.0f || maps[3] >= 0.0f) {
+            textures->bindTexture(terrain_.detail_pbr_texture_ref, TEX_PBR_LAYERS);
+        }
+    }
 
     textures->bindTexture(terrain_.detail_texture_weights, 5);
     textures->bindTexture(terrain_.color_texture_ref, 0);

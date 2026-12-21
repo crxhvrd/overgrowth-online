@@ -50,4 +50,7 @@ class TestBridge {
     std::deque<std::string> outgoing_;
     int port_ = 0;
     uint64_t frame_ = 0;
+    float walk_start_ = 0.0f, walk_origin_ = 0.0f, walk_target_ = 0.0f;
+    float next_burst_ = 0.0f, next_drop_ = 0.0f;
+    bool walking_ = false, blood_bursts_ = false, drop_ragdolls_ = false;
 };

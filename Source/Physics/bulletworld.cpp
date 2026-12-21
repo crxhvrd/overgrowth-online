@@ -23,6 +23,7 @@
 
 #include <Physics/bulletworld.h>
 #include <Physics/bullet_jobs.h>
+#include <Threading/job_system.h>
 #include <Physics/physics.h>
 #include <Physics/bulletobject.h>
 #include <Physics/bulletcollision.h>
@@ -297,9 +298,10 @@ std::map<void *, std::set<void *> > &BulletWorld::GetCollisions() {
         }
     }
 
-    PROFILER_ENTER(g_profiler_ctx, "stepSimulation");
-    dynamics_world_->stepSimulation(1, 1, (btScalar)0.000001);
-    PROFILER_LEAVE(g_profiler_ctx);
+    {
+        PROFILER_ZONE(g_profiler_ctx, "Abstract world step");
+        dynamics_world_->stepSimulation(1, 1, (btScalar)0.000001);
+    }
     /*
     btOverlappingPairCache* pairs = dynamics_world_->m_broadphasePairCache->getOverlappingPairCache();
     btBroadphasePairArray& pair_array = pairs->getOverlappingPairArray();
@@ -314,7 +316,7 @@ std::map<void *, std::set<void *> > &BulletWorld::GetCollisions() {
     }*/
 
     {
-        PROFILER_ZONE(g_profiler_ctx, "Prepare report");
+        PROFILER_ZONE(g_profiler_ctx, "Contact gathering");
         int numManifolds = collision_dispatcher_->getNumManifolds();
         for (int i = 0; i < numManifolds; i++) {
             btPersistentManifold *contactManifold =
@@ -1587,6 +1589,7 @@ void BulletWorld::HandleContactEffect(const btCollisionObject *obj_a,
 }
 
 void BulletWorld::HandleCollisionEffects() {
+    PROFILER_ZONE(g_profiler_ctx, "Contact script dispatch");
     // Overgrowth Online: a contact runs scripts (Collided), and they can take bodies out of the
     // world: their manifolds leave this list, the last one takes the place. Counted once, the
     // loop ran on into released ones, whose bodies are gone (a crash after removing characters)
@@ -1626,6 +1629,20 @@ void BulletWorld::HandleCollisionEffects() {
 }
 
 void BulletWorld::UpdateBulletObjectTransforms() {
+    static const bool parallel = Jobs::EnabledByDefault("OGMP_BULLET_DISPLAY");
+    if (parallel && dynamic_objects_.size() >= 128 && Jobs::WorkerCount() > 0) {
+        PROFILER_ZONE(g_profiler_ctx, "Bullet display jobs");
+        // LinkObject guards against duplicate registration. Collision callbacks
+        // have finished and nothing unlinks a body until after the join.
+        display_objects_.assign(dynamic_objects_.begin(), dynamic_objects_.end());
+        Jobs::ParallelFor(Jobs::JobCategory::Physics, (int)display_objects_.size(), 64, [this](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                display_objects_[i]->UpdateTransform();
+            }
+        });
+        display_objects_.clear();
+        return;
+    }
     std::list<BulletObject *>::iterator iter = dynamic_objects_.begin();
     for (; iter != dynamic_objects_.end(); ++iter) {
         BulletObject &object = **iter;
@@ -1634,6 +1651,7 @@ void BulletWorld::UpdateBulletObjectTransforms() {
 }
 
 void BulletWorld::RemoveTempConstraints() {
+    PROFILER_ZONE(g_profiler_ctx, "Temporary constraints");
     for (auto &temp_constraint : temp_constraints_) {
         if (temp_constraint.second) {
             dynamics_world_->removeConstraint(temp_constraint.second);

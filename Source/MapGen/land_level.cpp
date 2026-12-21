@@ -53,19 +53,19 @@ struct LayerSpec {
     float tint;  // how much of the ground's colour it takes: grass some; flowers and seed heads none (they went cyan)
 };
 static const LayerSpec layers[Layers] = {
-    {"grass", "Plants/Groundcover/Grass/WildGrass.xml", 8.5f, .55f, 1.07f, .3f, 30, .55f},
-    {"tall", "Plants/Groundcover/Grass/tall_wild_grass.xml", 1.45f, .46f, .92f, .35f, 28, .55f},
-    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 2.6f, 1, 1.75f, .32f, 27, 0},
-    {"seed", "Plants/Groundcover/GrassSeed.xml", .46f, .48f, .8f, .3f, 24, 0},
-    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .19f, .42f, .92f, .63f, 21, .3f},
-    {"gravel", "Environment/Rocks/lichen_rock_e.xml", 1.8f, .12f, .5f, 1, 26, .5f},
-    {"litter", "Plants/Trees/temperate/dead_bough.xml", .15f, .19f, .43f, 1, 19, .3f},
-    {"yellow", "Forest/flower_yellow.xml", 3.3f, 1, 1.75f, .32f, 27, 0},
-    {"white", "Forest/flower_white.xml", 3.1f, 1, 1.75f, .32f, 27, 0},
-    {"pink", "Forest/flower_pink.xml", 2.8f, 1, 1.75f, .32f, 27, 0},
-    {"brush", "Plants/Groundcover/Grass/brushgrass_clump.xml", 2.7f, .55f, 1.12f, .28f, 30, .36f},
-    {"tufts", "Plants/Groundcover/Grass/fall_tall_grass.xml", 3.1f, 1.1f, 2.1f, .42f, 27, .32f},
-    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4f, .6f, 1.3f, .93f, 22, .4f}};
+    {"grass", "Plants/Groundcover/Grass/WildGrass.xml", 8.5f, .55f, 1.07f, .3f, 36, .55f},
+    {"tall", "Plants/Groundcover/Grass/tall_wild_grass.xml", 1.45f, .46f, .92f, .35f, 34, .55f},
+    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 2.6f, 1, 1.75f, .32f, 32, 0},
+    {"seed", "Plants/Groundcover/GrassSeed.xml", .46f, .48f, .8f, .3f, 30, 0},
+    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .19f, .42f, .92f, .63f, 30, .3f},
+    {"gravel", "Environment/Rocks/lichen_rock_e.xml", 1.8f, .12f, .5f, 1, 30, .5f},
+    {"litter", "Plants/Trees/temperate/dead_bough.xml", .15f, .19f, .43f, 1, 28, .3f},
+    {"yellow", "Forest/flower_yellow.xml", 3.3f, 1, 1.75f, .32f, 32, 0},
+    {"white", "Forest/flower_white.xml", 3.1f, 1, 1.75f, .32f, 32, 0},
+    {"pink", "Forest/flower_pink.xml", 2.8f, 1, 1.75f, .32f, 32, 0},
+    {"brush", "Plants/Groundcover/Grass/brushgrass_clump.xml", 2.7f, .55f, 1.12f, .28f, 34, .36f},
+    {"tufts", "Plants/Groundcover/Grass/fall_tall_grass.xml", 3.1f, 1.1f, 2.1f, .42f, 34, .32f},
+    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4f, .6f, 1.3f, .93f, 30, .4f}};
 
 static string header(const string& name, const Land& l) {
     string t = "Data/Textures/Terrain/_gen/" + name;
@@ -97,7 +97,7 @@ static string header(const string& name, const Land& l) {
 <Script></Script>
 <LevelScriptParameters>
     <parameter name="Fog amount" type="float" val=")" + fmt("%.2f", l.look.fog) + R"(" />
-    <parameter name="Custom Shader" type="string" val="#NATURAL #TERRAIN_NO_EDGE_FADE" />
+    <parameter name="Custom Shader" type="string" val="#NATURAL #PBR #TERRAIN_NO_EDGE_FADE" />
 </LevelScriptParameters>
 <NavMeshParameters generate="true" cell_size="0.4" cell_height="0.2" agent_height="1.7" agent_radius="0.4" agent_max_climb="1.5" agent_max_slope="50" />
 <Sky>

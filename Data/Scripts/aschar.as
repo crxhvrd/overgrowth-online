@@ -8362,6 +8362,12 @@ void GetMatchingCharactersInArray(array<int> &in characters, array<int> &out mat
     bool getter_loaded = false;
 
     for(int i = 0; i < num; ++i) {
+        if(ogmp_ai_candidates && getter_loaded && flags == (_TC_ENEMY | _TC_CONSCIOUS) && num - i >= 2) {
+            i = int(this_mo.AppendAwakeEnemies(characters, i, matching_characters));
+            if(i == num) {
+                return;
+            }
+        }
         if(this_mo.getID() == characters[i]) {
             continue;
         }
@@ -8432,6 +8438,10 @@ void GetMatchingCharactersInArray(array<int> &in characters, array<int> &out mat
 int GetClosestCharacterInArray(vec3 pos, array<int> &in characters, float range) {
     int num = characters.size();
     int closest_id = -1;
+    if(ogmp_ai_candidates && num >= 2 && TryClosestCharacter(pos, characters, range, closest_id)) {
+        return closest_id;
+    }
+    closest_id = -1;
     float closest_dist = 0.0f;
 
     for(int i = 0; i < num; ++i) {
@@ -8483,12 +8493,21 @@ bool VisibilityCheck(vec3 start, MovementObject@ character) {
     int num_segments = max(1, min(int(length / 5), 10));
     vec3 hit;
 
-    for(int i = 0; i < num_segments; ++i) {
-        vec3 temp_end = mix(start, end, (i + 1) / float(num_segments));
-        hit = col.GetRayCollision(mix(start, end, i / float(num_segments)), temp_end);
+    if(ogmp_visibility_rays) {
+        hit = col.VisibilityRay(start, end, num_segments);
+    } else {
+        int tested = num_segments;
+        for(int i = 0; i < num_segments; ++i) {
+            vec3 temp_end = mix(start, end, (i + 1) / float(num_segments));
+            hit = col.GetRayCollision(mix(start, end, i / float(num_segments)), temp_end);
 
-        if(hit != temp_end) {
-            break;
+            if(hit != temp_end) {
+                tested = i + 1;
+                break;
+            }
+        }
+        if(ogmp_count_queries) {
+            CountVisibilityRays(tested);
         }
     }
 

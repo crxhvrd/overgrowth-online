@@ -235,7 +235,10 @@ int GameMain(int argc, char* argv[]) {
         STIMING_STARTFRAME();
 
         STIMING_START_COARSE(STUpdate);
-        TestBridge::Instance()->Pump(engine);
+        {
+            PROFILER_ZONE(g_profiler_ctx, "Bridge pump");
+            TestBridge::Instance()->Pump(engine);
+        }
         engine->Update();
         STIMING_END_COARSE(STUpdate);
 
@@ -245,7 +248,7 @@ int GameMain(int argc, char* argv[]) {
         if (!engine->quitting_ && disable_rendering == false) {
             Graphics* graphics = Graphics::Instance();
             if (!graphics->config_.vSync() && graphics->config_.limit_fps_in_game()) {
-                PROFILER_ZONE_IDLE(g_profiler_ctx, "SDL_Sleep");
+                PROFILER_ZONE(g_profiler_ctx, "Frame limiter");
                 if (!g_draw_vr) {
                     time_to_draw = false;
 
@@ -284,6 +287,7 @@ int GameMain(int argc, char* argv[]) {
             Graphics::Instance()->SwapToScreen();
             STIMING_END_COARSE(STDrawSwap);
 
+            PROFILER_ZONE(g_profiler_ctx, "Clear graphics state");
             Graphics::Instance()->ClearGLState();
         }
 

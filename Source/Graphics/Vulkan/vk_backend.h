@@ -62,7 +62,7 @@ std::string MemoryDescription();  // (VMA's budget: "N of M MB free (device-loca
 // submits it made, the waits for the GPU and their time, the wait for its frame slot
 struct FrameDiag {
     uint32_t submits = 0, waits = 0;
-    double wait_ms = 0.0, slot_wait_ms = 0.0;
+    double wait_ms = 0.0, slot_wait_ms = 0.0, present_wait_ms = 0.0;
 };
 FrameDiag LastFrameDiag();
 

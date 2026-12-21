@@ -13,6 +13,8 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <functional>
 
 namespace Jobs {
@@ -20,12 +22,32 @@ namespace Jobs {
 void Init(int workers = -1);  // -1: the config's "jobs", else hardware threads minus one
 void Shutdown();
 int WorkerCount();
+// Cache at the call site, once per switch.
+bool EnabledByDefault(const char* name);
 
 // fn(begin, end) over [0, n) in chunks of `grain`, on the workers and the calling
 // thread; returns when every chunk is done. One loop at a time, from the main
 // thread (the one that called Init); a loop started inside a job, or from another
 // thread, runs inline
 void ParallelFor(int n, int grain, const std::function<void(int begin, int end)>& fn);
+
+enum class JobCategory {
+    Other, Physics, Poses, Ragdolls, Particles, Visibility, Grass, Clusters,
+    RenderPackets, RayTracing, Navigation, Network, Count
+};
+
+void ParallelFor(JobCategory category, int n, int grain, const std::function<void(int begin, int end)>& fn);
+
+struct JobStats {
+    uint64_t dispatches = 0, items = 0, chunks = 0;
+    uint64_t worker_ns = 0, caller_ns = 0, wait_ns = 0;
+    uint64_t participants = 0;  // sum of distinct workers per dispatch
+};
+using Stats = std::array<JobStats, static_cast<int>(JobCategory::Count)>;
+
+// Owner only, between loops. Nested work is included in its outer chunk.
+void SetDetailedStats(bool enabled);
+Stats TakeStats();
 
 namespace detail {
 extern thread_local bool in_job;

@@ -240,6 +240,10 @@ class Online {
     // Per connection on top (a host with guests on different pings)
     std::atomic<int> net_sim_conn_latency_ms[256]{};
     std::atomic<int> net_sim_conn_jitter_ms[256]{};
+    // Bridge-only comparison budget, in parallel capture batches (owner thread).
+    int test_snapshot_batches = 0;
+    uint64_t test_snapshot_checked = 0;
+    uint64_t test_snapshot_mismatches = 0;
     double test_nan_stream_until_ms = 0.0;  // test bridge: our captures go out non-finite until then
     // Test bridge: a broken package to the first peer (0 garbage, 1 compressed
     // garbage, 2 message type out of range up, 3 negative)

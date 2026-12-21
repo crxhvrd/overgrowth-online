@@ -2496,7 +2496,7 @@ static void LogSlowFrame() {
                 oss << "Slow frame " << frames << ": " << ms << " ms (median " << median << ")";
                 if (UseVulkan()) {
                     const VkBackend::FrameDiag d = VkBackend::LastFrameDiag();
-                    oss << ": slot wait " << d.slot_wait_ms << " ms, submits " << d.submits << ", GPU waits " << d.waits << " (" << d.wait_ms
+                    oss << ": slot wait " << d.slot_wait_ms << " ms, present wait " << d.present_wait_ms << " ms, submits " << d.submits << ", GPU waits " << d.waits << " (" << d.wait_ms
                         << " ms), pipelines +" << (pipelines - last_pipelines);
                 }
                 LOGI << oss.str() << std::endl;

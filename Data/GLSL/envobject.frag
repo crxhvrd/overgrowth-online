@@ -172,6 +172,16 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
 
     UNIFORM_COMMON_TEXTURES
 
+    #if defined(PBR) && !defined(DEPTH_ONLY)
+        uniform sampler2D tex24;  // Overgrowth Online: the material map (occlusion, roughness, metalness), where pbr_material.w
+        #if defined(DETAILMAP4)
+            uniform sampler2DArray tex25;  // ... the layers'
+            uniform vec4 pbr_layer_roughness;
+            uniform vec4 pbr_layer_reflectance;
+            uniform vec4 pbr_layer_maps;  // (the slice, below 0 none)
+        #endif
+    #endif
+
     #if defined(PLANT)
         UNIFORM_TRANSLUCENCY_TEXTURE
     #endif
@@ -197,6 +207,16 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
     #define tc1 base_tex_coord
 #else
     UNIFORM_COMMON_TEXTURES
+
+    #if defined(PBR) && !defined(DEPTH_ONLY)
+        uniform sampler2D tex24;  // Overgrowth Online: the material map (occlusion, roughness, metalness), where pbr_material.w
+        #if defined(DETAILMAP4)
+            uniform sampler2DArray tex25;  // ... the layers'
+            uniform vec4 pbr_layer_roughness;
+            uniform vec4 pbr_layer_reflectance;
+            uniform vec4 pbr_layer_maps;  // (the slice, below 0 none)
+        #endif
+    #endif
 
     #if defined(PLANT)
         UNIFORM_TRANSLUCENCY_TEXTURE
@@ -1203,18 +1223,197 @@ vec3 quat_mul_vec3(vec4 q, vec3 v) {
     uniform float lod_frame;
 #endif
 
+#if defined(PBR) && !defined(DEPTH_ONLY) && !defined(ALPHA) && !defined(PLANT)
+    #if defined(TERRAIN) && defined(DETAILMAP4) && !defined(DETAIL_OBJECT) && !defined(NO_DETAILMAPS)
+        #define POM_GROUND
+    #elif defined(INSTANCED_MESH) && !defined(DETAILMAP4) && !defined(WATER) && !defined(WATERFALL)
+        #define POM_SINGLE
+    #endif
+#endif
+
+#if defined(POM_GROUND) || defined(POM_SINGLE)
+
+// Normalized depth below the original surface.
+// Material alpha 1 is the top, 0 is the bottom.
+float pomDepth(vec2 uv, vec2 dx, vec2 dy, vec4 w) {
+#ifdef POM_GROUND
+    float z = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] > 0.0) {
+            z += w[i] * (1.0 - textureGrad(
+                tex25, vec3(uv, pbr_layer_maps[i]), dx, dy
+            ).a);
+        }
+    }
+    return clamp(z, 0.0, 1.0);
+#else
+    return 1.0 - textureGrad(tex24, uv, dx, dy).a;
+#endif
+}
+
+void pomTrace(inout vec2 uv, vec2 dx, vec2 dy, vec3 px, vec3 py,
+              vec3 viewRay, vec4 w, float strength,
+              inout float pomSunVisibility) {
+
+    float r2 = dot(viewRay, viewRay);
+    if (r2 <= 1e-12 || r2 >= 225.0 || strength <= 0.0) return;
+
+    // Geometric normal and derivative parallelogram area.
+    vec3 a = cross(px, py);
+    float a2 = dot(a, a);
+    if (a2 <= max(1e-30, 1e-8 * dot(px, px) * dot(py, py))) return;
+
+    float invArea = inversesqrt(a2);
+    vec3 n = a * invArea;
+    vec3 d = viewRay * inversesqrt(r2);
+    float c = min(abs(dot(n, d)), 1.0);
+
+#ifdef POM_GROUND
+    // Ground is normally seen at shallow angles.
+    const float H = 0.05;
+    const float reach = 3.0;
+    float fade = smoothstep(0.08, 0.32, c);
+#else
+    const float H = 0.08;
+    const float reach = 1.5;
+    float fade = smoothstep(0.25, 0.60, c);
+#endif
+
+    fade *= strength * (1.0 - smoothstep(10.0, 15.0, sqrt(r2)));
+    if (fade <= 0.0) return;
+
+    // Reciprocal world-space derivative basis.
+    // Shared by the viewing ray and the sun ray.
+    vec3 rx = cross(py, n) * invArea;
+    vec3 ry = cross(n, px) * invArea;
+
+    float sn = sqrt(max(0.0, 1.0 - c * c));
+    float rayLen = H * fade / max(c, sn / reach);
+
+    // Exact UV displacement, including scale, skew and mirroring.
+    vec2 delta = (dx * dot(d, rx) + dy * dot(d, ry)) * rayLen;
+
+    // Continuous adaptive sampling rate.
+    float intervals = mix(20.0, 8.0, smoothstep(0.50, 1.0, c));
+
+    float t = 0.0;
+    float lo = 0.0, fLo = 0.0;
+
+    // Up to 21 coarse samples, including both endpoints.
+    for (int k = 0; k <= 20; ++k) {
+        t = min(float(k) / intervals, 1.0);
+
+        float f = pomDepth(uv + delta * t, dx, dy, w) - t;
+
+        if (f == 0.0) break;
+
+        if (f < 0.0) {
+            float hi = t, fHi = f;
+
+            // Three binary refinements of the first crossing.
+            for (int j = 0; j < 3; ++j) {
+                float mid = 0.5 * (lo + hi);
+                float fm = pomDepth(uv + delta * mid, dx, dy, w) - mid;
+
+                if (fm > 0.0) {
+                    lo = mid;
+                    fLo = fm;
+                } else {
+                    hi = mid;
+                    fHi = fm;
+                }
+            }
+
+            // Final interpolation between the signed distances.
+            t = mix(lo, hi, fLo / (fLo - fHi));
+            break;
+        }
+
+        lo = t;
+        fLo = f;
+    }
+
+    uv += delta * t;
+
+    // Sun self-shadow, matching the existing DETAILMAP4 object POM.
+    vec3 out_n = dot(n, d) < 0.0 ? n : -n;
+    vec3 to_sun = normalize(ws_light);
+    float sun_up = dot(to_sun, out_n);
+    float relief = rayLen * c;
+
+    if (sun_up > 0.05 && t > 0.0 && relief > 0.0001) {
+        float climb = t * relief / max(sun_up, 0.32);
+
+        vec2 sun_uv = (dx * dot(to_sun, rx)
+                     + dy * dot(to_sun, ry)) * climb;
+
+        float shut = 0.0;
+
+        for (int k = 1; k <= 6; ++k) {
+            float along = float(k) / 6.0;
+
+            float surface_depth = pomDepth(
+                uv + sun_uv * along, dx, dy, w
+            );
+
+            float line_depth = t * (1.0 - along);
+
+            shut = max(shut, clamp(
+                (line_depth - surface_depth - 0.02) * 10.0,
+                0.0, 1.0
+            ));
+        }
+
+        pomSunVisibility = mix(1.0, 0.35, shut * fade);
+    }
+}
+#endif
+
 void main() {
+    float pomSunVisibility = 1.0;  // (Overgrowth Online: the sun inside parallax relief, 1 unshadowed)
+
+    #if defined(TERRAIN) && !defined(DETAIL_OBJECT)
+        // The warped terrain-wide maps remain anchored.
+        vec2 test_offset =
+            (texture(warp_tex, frag_tex_coords.xy * 200.0).xy - 0.5) * 0.001;
+
+        vec2 base_tex_coords = frag_tex_coords.xy + test_offset;
+
+        #if defined(DETAILMAP4) && !defined(DEPTH_ONLY)
+            // The repeating ground textures have their own UV mapping.
+            vec2 detail_coords = frag_tex_coords.zw;
+
+            #ifdef NATURAL
+                detail_coords *= 1.9;
+            #endif
+
+            vec2 pomDx = dFdx(base_tex_coords);
+            vec2 pomDy = dFdy(base_tex_coords);
+
+            vec2 groundDx = dFdx(detail_coords);
+            vec2 groundDy = dFdy(detail_coords);
+        #endif
+
+    #elif defined(POM_SINGLE) || (defined(DETAILMAP4) && !defined(DEPTH_ONLY))
+        vec2 pomDx = dFdx(frag_tex_coords.xy);
+        vec2 pomDy = dFdy(frag_tex_coords.xy);
+    #endif
+
+    #if defined(POM_SINGLE) || (defined(PBR) && defined(DETAILMAP4) && !defined(DEPTH_ONLY))
+        vec3 pomPx = dFdx(world_vert);
+        vec3 pomPy = dFdy(world_vert);
+    #endif
+
     #if defined(INVISIBLE) && !defined(COLLISION)
         discard;
     #endif
     #ifdef LOD_FADE
+        bool lod_gone = false;  // (discarded only once the colour map is read, below)
         if (lod_fade.x < 1.0 || lod_fade.y > 0.0) {
             // (Jimenez' gradient noise: even at every share, and another each frame for the temporal pass to average)
             vec2 at = gl_FragCoord.xy + 5.588238 * lod_frame;
             float here = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
-            if (here >= lod_fade.x || here < lod_fade.y) {
-                discard;
-            }
+            lod_gone = here >= lod_fade.x || here < lod_fade.y;
         }
     #endif
     #if defined(RR_WRITES_GUIDES)
@@ -1449,6 +1648,20 @@ void main() {
             // (past the land's edge: the horizon's own haze, not the cubemap's flat picture of the land)
             if (normal.y < 0.02) {
                 color = texture(tex0, normalize(vec3(normal.x, 0.02, normal.z))).xyz;
+            }
+            {
+                // Highlights, for the eye alone: the land's light and the reflections keep the sky as it was computed. The sunlit
+                // sides of the clouds stand out white from their shaded ones, which stay as they are; and the sun is there to be
+                // seen, behind the clouds
+                const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+                float clear = texture(tex0, normal).a, bright = dot(color, kLuma);
+                float sunny = (1.0 - clear) * smoothstep(0.46, 0.88, bright) * smoothstep(0.02, 0.10, normal.y);
+                color = mix(color, vec3(1.03, 1.0, 0.965) * bright, 0.8 * sunny) * (1.0 + 2.8 * sunny);
+                float away = acos(clamp(dot(normal, normalize(ws_light)), -1.0, 1.0));
+                vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.95, 0.86), smoothstep(0.05, 0.55, ws_light.y));
+                float open = smoothstep(0.15, 0.9, clear);
+                color += warm * (60.0 * open * smoothstep(0.0125, 0.0095, away)                      // the disc
+                                 + (1.7 * exp(-away * 42.0) + 0.38 * exp(-away * 7.0)) * mix(0.35, 1.0, open));  // its glow, through thin cloud too
             }
         #endif
 
@@ -1838,10 +2051,13 @@ void main() {
                 #if defined(RT_LIGHTING)
                     ivec2 rt_grass_px = ivec2(gl_FragCoord.xy);
                     vec4 rt_grass = texelFetch(tex21, rt_grass_px, 0);
+                    // (the blade itself in the prepass, or what's close behind it: that light, pixel by
+                    // pixel. A blade of a patch along a hill's crest with nothing close behind it: the
+                    // ground's light at its foot; they stood dark against the rest, user 12-19. Every
+                    // blade from its foot's one pixel flickered, user 12-21: patches only)
+                    bool rt_grass_own = rt_grass.g > 0.0 && abs(rt_grass.g - gl_FragCoord.z) <= 0.001 * gl_FragCoord.z;
                     bool rt_grass_here = rt_grass.g > 0.0 && rt_grass.g <= gl_FragCoord.z * 1.001 &&
                                          gl_FragCoord.z - rt_grass.g <= 0.25 * gl_FragCoord.z;
-                    // (a blade of a patch with nothing close behind it, along a hill's crest: the
-                    // ground's light at its foot. They stood dark against the rest, user 12-19)
                     vec2 grass_ndc = grass_clip.xy / grass_clip.w;
                     float grass_y = dFdy(grass_ndc.y) >= 0.0 ? 1.0 : -1.0;  // (which way the screen's rows go)
                     if (!rt_grass_here && grass_foot.w > 0.0) {
@@ -1858,7 +2074,16 @@ void main() {
                         }
                     }
                     if (rt_grass_here) {
-                        if (rt_grass.r >= 0.0) {
+                        // (the sun's traced shadow only for the blade itself, or a patch's foot: what's
+                        // behind a blade on screen is farther back the farther off it stands, so the
+                        // trees' shadows fell on the grass in front of them, user 12-21. The others keep
+                        // the shadow maps' shadow, found where the blade itself is, and steady)
+                        #if !defined(NO_DETAIL_OBJECT_SHADOWS)
+                            bool rt_sun = rt_grass_own || grass_tip >= 0.0;
+                        #else
+                            bool rt_sun = true;  // (no shadow maps for it: the traced one, as before)
+                        #endif
+                        if (rt_grass.r >= 0.0 && rt_sun) {
                             shadow_tex.r = rt_grass.r * CloudShadow(world_vert);
                         }
                         rt_grass_ao = mix(1.0, rt_grass.b, 0.5);  // (half strength: full, a field read darker than the game's)
@@ -1956,6 +2181,39 @@ void main() {
                 #endif
 
                 vec3 color = diffuse_color * colormap.xyz;
+                #if defined(PBR)
+                    {
+                        // Overgrowth Online: what it reflects of the sun and the sky (pbr.glsl)
+                        vec3 view = normalize(-ws_vertex), n = normalize(ws_normal);
+                        n *= dot(n, view) < 0.0 ? -1.0 : 1.0;
+                        float rough = pbr_material.x, shut = rt_grass_ao;
+                        if (pbr_material.w > 0.0) {
+                            vec3 m = texture(tex24, tc0).xyz;
+                            shut *= m.x;
+                            rough = m.y;
+                        }
+                        rough = max(rough, 0.68);  // (a tuft is blades every which way: no one blade's wax shows from afar)
+                        pbr_f0 = vec3(pbr_material.z);
+                        pbr_alpha2 = pow(max(rough, kPbrLeastRoughness), 4.0);
+                        pbr_edge = min(PbrEdge(pbr_f0, rough), 0.06);  // (no white sheen over a field seen low)
+                        float nv = clamp(dot(n, view), 0.0, 1.0);
+                        vec3 back = PbrSurroundings(pbr_f0, rough, nv), around, way = reflect(-view, n);
+                        #if defined(RT_LIGHTING) && defined(RT_GI)
+                        if (rt_grass_here) {
+                            around = RtGiResolve(texelFetch(tex22, rt_grass_px, 0), texelFetch(tex23, rt_grass_px, 0).xyz, way);
+                        } else
+                        #endif
+                        {
+                            around = textureLod(spec_cubemap, way, rough * 5.0).xyz * ambient_mult * env_ambient_mult;
+                        }
+                        vec3 shine = PbrSpecular(n, view, ws_light);
+                        #if defined(PLANT)
+                            shine *= 0.35;  // (blades in front of blades)
+                            back *= 0.5;
+                        #endif
+                        color = color * (1.0 - back) + around * clamp(shut, 0.0, 1.0) * back + GetDirectColor(shadow_tex.r) * primary_light_color.a * shine;
+                    }
+                #endif
 
                 #if defined(ALBEDO_ONLY)
                     out_color = colormap;
@@ -2191,14 +2449,7 @@ void main() {
             #if defined(CHARACTER)
                 float alpha = texture(fur_tex, fur_tex_coord).a;
             #else
-                #if defined(TERRAIN)
-                    vec2 test_offset = (texture(warp_tex,frag_tex_coords.xy*200.0).xy-0.5)*0.001;
-                    vec2 base_tex_coords = frag_tex_coords.xy + test_offset;
-                    vec2 detail_coords = frag_tex_coords.zw;
-                        #if defined(NATURAL)
-                            detail_coords *= 1.9;  // (Overgrowth Online: the turf's blades were as long as a forearm)
-                        #endif
-                #else
+                #if !defined(TERRAIN)
                     vec2 base_tex_coords = frag_tex_coords;
 
                     #if !defined(ITEM)
@@ -2210,7 +2461,35 @@ void main() {
                     #endif
                 #endif
 
-                vec4 colormap = texture(tex0, base_tex_coords);
+                #ifdef POM_SINGLE
+                    if (pbr_material.w > 0.0) {
+                        pomTrace(
+                            base_tex_coords, pomDx, pomDy, pomPx, pomPy,
+                            ws_vertex, vec4(1.0), 1.0, pomSunVisibility
+                        );
+                    }
+
+                    vec4 colormap = textureGrad(
+                        tex0, base_tex_coords, pomDx, pomDy
+                    );
+
+                #elif defined(DETAILMAP4) && !defined(DEPTH_ONLY)
+                    // The underlying mesh or terrain-wide colour stays anchored.
+                    vec4 meshColor = textureGrad(
+                        tex0, base_tex_coords, pomDx, pomDy
+                    );
+                    vec4 colormap = meshColor;
+
+                #else
+                    vec4 colormap = texture(tex0, base_tex_coords);
+                #endif
+                #ifdef LOD_FADE
+                    // (A discard before this read leaves it without its neighbours, so without a sure mip: the depth
+                    // prepass and the colour pass then cut out other leaves, and OpenGL showed white ones)
+                    if (lod_gone) {
+                        discard;
+                    }
+                #endif
             #endif
 
             vec4 shadow_coords[4];
@@ -2274,13 +2553,29 @@ void main() {
                         return;
                     #endif
 
-                    vec4 weight_map = GetWeightMap(weight_tex, base_tex_coords);
+                    vec4 weight_map = textureGrad(
+                        weight_tex, base_tex_coords, pomDx, pomDy
+                    );
+
+                    weight_map.w = max(
+                        0.0, 1.0 - (weight_map.x + weight_map.y + weight_map.z)
+                    );
+                    #if defined(PBR)
+                        float pbr_cover = 0.0;  // (turf and moss that lie on it)
+                    #endif
 
                     #if defined(HEIGHT_BLEND)
                         float heights[4];
 
                         for(int i=0; i<4; ++i){
-                            heights[i] = weight_map[i] + texture(detail_normal, vec3(detail_coords, i)).a;
+                            #ifdef TERRAIN
+                                heights[i] = weight_map[i] + textureGrad(
+                                    detail_normal, vec3(detail_coords, i),
+                                    groundDx, groundDy
+                                ).a;
+                            #else
+                                heights[i] = weight_map[i] + texture(detail_normal, vec3(detail_coords, i)).a;
+                            #endif
                         }
 
                         for(int i=0; i<4; ++i){
@@ -2291,17 +2586,39 @@ void main() {
                     float total = weight_map[0] + weight_map[1] + weight_map[2] + weight_map[3];
                     weight_map /= total;
                     CALC_DETAIL_FADE
+
+                    #if defined(BEACH) && defined(TERRAIN)
+                        if(world_vert.y < 16.9){
+                            detail_fade = mix(detail_fade, 1.0, min(0.8, (16.9 - world_vert.y)*3.0));
+                        }
+                    #endif
+
+                    #ifdef POM_GROUND
+                        // Layers without a material map contribute zero depth.
+                        vec4 groundW = weight_map * step(vec4(0.0), pbr_layer_maps);
+
+                        if (any(greaterThan(groundW, vec4(0.0)))) {
+                            pomTrace(
+                                detail_coords, groundDx, groundDy, pomPx, pomPy,
+                                ws_vertex, groundW, 1.0 - detail_fade,
+                                pomSunVisibility
+                            );
+                        }
+                    #endif
+
                     // Get normal
                     float color_tint_alpha;
                     mat3 ws_from_ns;
 
                     #if defined(TERRAIN)
-                        vec3 base_normalmap = texture(tex1,base_tex_coords).xyz;
+                        vec3 base_normalmap = textureGrad(
+                            tex1, base_tex_coords, pomDx, pomDy
+                        ).xyz;
                         vec3 base_normal = normalize((base_normalmap*vec3(2.0))-vec3(1.0));
                         vec3 base_bitangent = normalize(cross(frag_tangent,base_normal));
                         vec3 base_tangent = normalize(cross(base_normal,base_bitangent));
                     #else
-                        vec4 base_normalmap = texture(tex1,base_tex_coords);
+                        vec4 base_normalmap = textureGrad(tex1, base_tex_coords, pomDx, pomDy);
                         color_tint_alpha = base_normalmap.a;
 
                         #if defined(TURNED)
@@ -2343,6 +2660,188 @@ void main() {
                         base_bitangent,
                         base_normal);
 
+                    #if defined(PBR) && !defined(DEPTH_ONLY) && !defined(TERRAIN) && !defined(AXIS_UV) && !defined(AXIS_BLEND) && !defined(NO_DETAILMAPS)
+
+                        {
+                            // Overgrowth Online (user 12-21): parallax, by Astra (handoff_codex/parallax_answer.md). The layers' heights
+                            // (their material maps' alpha, 1 the top), blended by the weight map; the line of sight taken into base UV
+                            // exactly through the screen derivatives (the vertex shader's V flip, stretch, mirroring, instance scale)
+                            // Maximum physical relief in metres.
+                            const float H = 0.08;
+
+                            float r2 = dot(ws_vertex, ws_vertex);
+
+                            // Missing material maps represent a flat surface at the top.
+                            // Their contribution to depth is therefore zero.
+                            vec4 w = weight_map * step(vec4(0.0), pbr_layer_maps);
+
+                            // No height fetches or ray setup outside 15 metres.
+                            if (r2 < 225.0 && r2 > 1e-12 &&
+                                any(greaterThan(w, vec4(0.0)))) {
+
+                                // Geometric surface normal and area of the derivative
+                                // parallelogram in world space.
+                                vec3 a = cross(pomPx, pomPy);
+                                float a2 = dot(a, a);
+                                float scale2 = dot(pomPx, pomPx) * dot(pomPy, pomPy);
+
+                                // Reject degenerate or numerically unstable geometry.
+                                if (a2 > max(1e-30, 1e-8 * scale2)) {
+
+                                    float invArea = inversesqrt(a2);
+                                    vec3 n = a * invArea;
+
+                                    // Camera -> surface, continuing into the material.
+                                    vec3 d = ws_vertex * inversesqrt(r2);
+
+                                    // Independent of the orientation of screen-space Y
+                                    // and of the triangle's winding.
+                                    float c = min(abs(dot(n, d)), 1.0);
+
+                                    if (c > 0.25) {
+
+                                        // Full effect at ordinary angles and nearby.
+                                        // Smoothly remove it at grazing angles and distance.
+                                        float fade = smoothstep(0.25, 0.60, c)
+                                                   * (1.0 - smoothstep(10.0, 15.0, sqrt(r2)));
+
+                                        // True ray length is H / cos(theta).
+                                        // Bound lateral travel to 1.5 * H before fading.
+                                        float sn = sqrt(max(0.0, 1.0 - c * c));
+                                        float rayLen = H * fade / max(c, sn / 1.5);
+
+                                        // Inverse of the surface's world-space
+                                        // screen derivative basis.
+                                        //
+                                        // q expresses one metre along the viewing ray
+                                        // in the surface's screen derivative coordinates.
+                                        vec2 q = vec2(
+                                            dot(d, cross(pomPy, n)),
+                                            dot(d, cross(n, pomPx))
+                                        ) * invArea;
+
+                                        // Exact base-UV displacement for the entire ray.
+                                        // Preserves UV density, skew, mirroring and scale.
+                                        vec2 delta = (pomDx * q.x + pomDy * q.y) * rayLen;
+
+                                        vec4 s = GetInstancedDetailScale(instance_id);
+
+                                        // Continuous sampling rate avoids abrupt changes
+                                        // between integer step counts as the camera moves.
+                                        float intervals = mix(
+                                            20.0, 8.0, smoothstep(0.50, 1.0, c)
+                                        );
+
+                                        // t = 0 at the original surface.
+                                        // t = 1 at maximum depth.
+                                        float t = 0.0;
+
+                                        float lo = 0.0;
+                                        float hi = 1.0;
+                                        float fLo = 0.0;
+                                        float fHi = 0.0;
+
+                                        // -1 means coarse marching.
+                                        // 0..3 means refining the first crossing.
+                                        int refine = -1;
+
+                                        // At most 21 coarse samples, including t=0,
+                                        // followed by three binary refinements.
+                                        for (int k = 0; k < 24; ++k) {
+
+                                            vec2 uv = base_tex_coords + delta * t;
+
+                                            // Blended normalized depth at this UV.
+                                            float surface = 0.0;
+
+                                            for (int i = 0; i < 4; ++i) {
+                                                if (w[i] > 0.0) {
+                                                    float h = textureGrad(
+                                                        tex25,
+                                                        vec3(uv * s[i], pbr_layer_maps[i]),
+                                                        pomDx * s[i],
+                                                        pomDy * s[i]
+                                                    ).a;
+
+                                                    surface += w[i] * (1.0 - h);
+                                                }
+                                            }
+
+                                            // Positive: the ray is above the surface.
+                                            // Negative: the ray is inside the surface.
+                                            float f = clamp(surface, 0.0, 1.0) - t;
+
+                                            // Includes a surface at the very top.
+                                            if (f == 0.0) {
+                                                break;
+                                            }
+
+                                            if (f > 0.0) {
+                                                lo = t;
+                                                fLo = f;
+                                            } else {
+                                                hi = t;
+                                                fHi = f;
+
+                                                if (refine < 0) {
+                                                    refine = 0;
+                                                }
+                                            }
+
+                                            if (refine < 0) {
+                                                // Compute from the origin each time.
+                                                // Always sample the bottom if necessary.
+                                                t = min(float(k + 1) / intervals, 1.0);
+                                            } else if (refine < 3) {
+                                                // Bisect the bracketed intersection.
+                                                t = 0.5 * (lo + hi);
+                                                ++refine;
+                                            } else {
+                                                // Final linear interpolation of the
+                                                // signed distances across the crossing.
+                                                t = mix(lo, hi, fLo / (fLo - fHi));
+                                                break;
+                                            }
+                                        }
+
+                                        // All four tiling layers share the same hit point.
+                                        base_tex_coords += delta * t;
+
+                                        // (Overgrowth Online, user 12-21: the sun's shadow inside the relief, Astra's way: from
+                                        // the hit up toward the sun, through the same exact UV mapping, to the top of the relief;
+                                        // where the blended surface stands above that line, the sun is partly shut out)
+                                        vec3 out_n = dot(n, d) < 0.0 ? n : -n;  // (the side the eye is on)
+                                        vec3 to_sun = normalize(ws_light);
+                                        float sun_up = dot(to_sun, out_n);
+                                        float relief = rayLen * c;  // (metres the march's depth 1 stands for)
+                                        if (sun_up > 0.05 && t > 0.0 && relief > 0.0001) {
+                                            const int kSunSteps = 6;
+                                            // world metres along the sun's line to climb from the hit to the top, a lateral reach
+                                            // of at most 3 times the relief when the sun is low
+                                            float climb = t * relief / max(sun_up, 0.32);
+                                            vec2 sun_uv = (pomDx * dot(to_sun, cross(pomPy, n)) + pomDy * dot(to_sun, cross(n, pomPx))) * invArea * climb;
+                                            float shut = 0.0;
+                                            for (int k = 1; k <= kSunSteps; ++k) {
+                                                float along = float(k) / float(kSunSteps);
+                                                vec2 at = base_tex_coords + sun_uv * along;
+                                                float surface_depth = 0.0;
+                                                for (int i = 0; i < 4; ++i) {
+                                                    if (w[i] > 0.0) {
+                                                        surface_depth += w[i] * (1.0 - textureGrad(tex25, vec3(at * s[i], pbr_layer_maps[i]), pomDx * s[i], pomDy * s[i]).a);
+                                                    }
+                                                }
+                                                float line_depth = t * (1.0 - along);
+                                                shut = max(shut, clamp((line_depth - surface_depth - 0.02) * 10.0, 0.0, 1.0));
+                                            }
+                                            pomSunVisibility = mix(1.0, 0.35, shut * fade);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    #endif
+
                     #if defined(AXIS_BLEND) && !defined(TERRAIN) && !defined(AXIS_UV)
                         float axis_blend_scale = 0.15;
                         {
@@ -2367,7 +2866,10 @@ void main() {
                             if(detail_fade < 1.0){
                                 for(int i=0; i<4; ++i){
                                     if(weight_map[i] > 0.0){
-                                        normalmap += texture(detail_normal, vec3(detail_coords, i)) * weight_map[i] ;
+                                        normalmap += textureGrad(
+                                            detail_normal, vec3(detail_coords, i),
+                                            groundDx, groundDy
+                                        ) * weight_map[i];
                                     }
                                 }
                             }
@@ -2414,7 +2916,8 @@ void main() {
                                 // TODO: would it be possible to reduce this to two samples by using the tex coord z to interpolate?
                                 for(int i=0; i<4; ++i){
                                     if(weight_map[i] > 0.0){
-                                        normalmap += texture(detail_normal, vec3(base_tex_coords*GetInstancedDetailScale(instance_id)[i], detail_normal_indices[i])) * weight_map[i];
+                                        float s = GetInstancedDetailScale(instance_id)[i];  // (gradients of the undisplaced surface: parallax)
+                                        normalmap += textureGrad(detail_normal, vec3(base_tex_coords * s, detail_normal_indices[i]), pomDx * s, pomDy * s) * weight_map[i];
                                     }
                                 }
                             }
@@ -2422,11 +2925,6 @@ void main() {
 
                         normalmap.xyz = UnpackTanNormal(normalmap);
 
-                        #if defined(BEACH) && defined(TERRAIN)
-                            if(world_vert.y < 16.9){
-                                detail_fade = mix(detail_fade, 1.0, min(0.8, (16.9 - world_vert.y)*3.0));
-                            }
-                        #endif
 
                         normalmap.xyz = mix(normalmap.xyz,vec3(0.0,0.0,1.0),detail_fade);
 
@@ -2442,7 +2940,7 @@ void main() {
                     }
 
                     // Get color
-                    vec4 base_color = texture(color_tex,base_tex_coords);
+                    vec4 base_color = meshColor;
 
                     #if !defined(KEEP_SPEC)
                         base_color.a = 0.0;
@@ -2476,8 +2974,18 @@ void main() {
                             for(int i=0; i<4; ++i){
                                 if(weight_map[i] > 0.0){
                                     vec3 average = max((i == 0 ? avg_color0 : i == 1 ? avg_color1 : i == 2 ? avg_color2 : avg_color3).xyz, vec3(0.01));
-                                    vec4 near_one = texture(detail_color, vec3(detail_coords, detail_color_indices[i]));
-                                    vec3 far_one = texture(detail_color, vec3(detail_coords.yx * 0.137 + 0.31, detail_color_indices[i])).xyz;
+                                    vec4 near_one = textureGrad(
+                                        detail_color,
+                                        vec3(detail_coords, detail_color_indices[i]),
+                                        groundDx, groundDy
+                                    );
+
+                                    vec3 far_one = textureGrad(
+                                        detail_color,
+                                        vec3(detail_coords.yx * 0.137 + 0.31, detail_color_indices[i]),
+                                        groundDx.yx * 0.137,
+                                        groundDy.yx * 0.137
+                                    ).xyz;
                                     float height = clamp(dot(near_one.xyz, vec3(0.3, 0.6, 0.1)) / dot(average, vec3(0.3, 0.6, 0.1)), 0.2, 2.2);
                                     float meeting = 4.0 * weight_map[i] * (1.0 - weight_map[i]);
                                     float share = weight_map[i] * mix(1.0, height * height, clamp(meeting, 0.0, 1.0));
@@ -2492,7 +3000,11 @@ void main() {
                         if(detail_fade < 1.0){
                             for(int i=0; i<4; ++i){
                                 if(weight_map[i] > 0.0){
-                                    colormap += texture(detail_color, vec3(detail_coords, detail_color_indices[i])) * weight_map[i] ;
+                                    colormap += textureGrad(
+                                        detail_color,
+                                        vec3(detail_coords, detail_color_indices[i]),
+                                        groundDx, groundDy
+                                    ) * weight_map[i];
                                 }
                             }
                         }
@@ -2540,7 +3052,8 @@ void main() {
                         if(detail_fade < 1.0){
                             for(int i=0; i<4; ++i){
                                 if(weight_map[i] > 0.0){
-                                    colormap += texture(detail_color, vec3(base_tex_coords*GetInstancedDetailScale(instance_id)[i], detail_color_indices[i])) * weight_map[i];
+                                    float s = GetInstancedDetailScale(instance_id)[i];
+                                    colormap += textureGrad(detail_color, vec3(base_tex_coords * s, detail_color_indices[i]), pomDx * s, pomDy * s) * weight_map[i];
                                 }
                             }
                         }
@@ -2575,6 +3088,9 @@ void main() {
                         float moss = shade * smoothstep(-0.15, 0.55, broad + 0.6 * fine) * 0.55;
                         colormap.xyz = mix(colormap.xyz, vec3(0.034, 0.046, 0.012) * grain, moss);
                         float turf = smoothstep(0.60, 0.80, ws_normal.y + 0.14 * fine + 0.06 * broad);
+                        #if defined(PBR)
+                            pbr_cover = max(moss, turf);
+                        #endif
                         colormap.xyz = mix(colormap.xyz, vec3(0.047, 0.066, 0.013) * mix(1.0, grain, 0.5), turf);
                     }
                     #endif
@@ -2703,13 +3219,21 @@ void main() {
                         #if defined(BROOK)
                             vec2 brook_at;
                             float brook_fall, brook_speed, brook_lod;
+                            float brook_river;  // (0 at its mouth, where it is river water: the same waves and colour, 1 from 8 m up it)
                         #endif
                         float water_depth = LinearizeDepth(gl_FragCoord.z);
                     #endif
 
                     #if defined(TANGENT)
                         vec3 ws_normal;
-                        vec4 normalmap = texture(normal_tex,tc0);
+
+                        #ifdef POM_SINGLE
+                            vec4 normalmap = textureGrad(
+                                normal_tex, base_tex_coords, pomDx, pomDy
+                            );
+                        #else
+                            vec4 normalmap = texture(normal_tex,tc0);
+                        #endif
 
                         {
                             vec3 unpacked_normal = UnpackTanNormal(normalmap);
@@ -2743,6 +3267,7 @@ void main() {
                                     sample_height[0] = BrookHeight(brook_at, brook_speed, brook_rough, brook_lod);
                                     sample_height[1] = BrookHeight(brook_at + vec2(eps, 0.0), brook_speed, brook_rough, brook_lod);
                                     sample_height[2] = BrookHeight(brook_at + vec2(0.0, eps), brook_speed, brook_rough, brook_lod);
+                                    brook_river = smoothstep(2.0, 8.0, brook_at.y);
                                 #else
                                 sample_height[0] = GetWaterHeight(water_uv, tint);
                                 sample_height[1] = GetWaterHeight(water_uv + vec2(eps, 0.0), tint);
@@ -2751,6 +3276,23 @@ void main() {
                                 unpacked_normal.x = sample_height[1] - sample_height[0];
                                 unpacked_normal.y = sample_height[2] - sample_height[0];
                                 unpacked_normal.z = eps;
+                                #if defined(BROOK)
+                                    // (where it runs into the river it lies over the river's own sheet; whichever was drawn
+                                    // last showed, a straight edge across, user 12-21: there it is the river's water, its
+                                    // waves where they lie in the world, in this surface's own directions)
+                                    if (brook_river < 1.0) {
+                                        vec4 brook_q = GetInstancedModelRotationQuat(instance_id);
+                                        vec3 brook_t = normalize(quat_mul_vec3(brook_q, tan_to_obj[0]));
+                                        vec3 brook_b = normalize(quat_mul_vec3(brook_q, tan_to_obj[1]));
+                                        vec3 brook_n = normalize(quat_mul_vec3(brook_q, tan_to_obj[2]));
+                                        float river_eps = 0.015 / tint[1];
+                                        float river_h = GetWaterHeight(water_uv, tint);
+                                        vec3 river = normalize(vec3(GetWaterHeight(water_uv + vec2(river_eps, 0.0), tint) - river_h, river_eps,
+                                                                    GetWaterHeight(water_uv + vec2(0.0, river_eps), tint) - river_h));
+                                        vec3 river_here = vec3(dot(river, brook_t), dot(river, brook_b), dot(river, brook_n));
+                                        unpacked_normal = mix(river_here, normalize(unpacked_normal), brook_river);
+                                    }
+                                #endif
 
                                 base_water_offset = normalize(unpacked_normal);
 
@@ -2791,7 +3333,14 @@ void main() {
                             #endif
                         }
                     #else
-                        vec4 normalmap = texture(tex1,tc0);
+                        #ifdef POM_SINGLE
+                            vec4 normalmap = textureGrad(
+                                tex1, base_tex_coords, pomDx, pomDy
+                            );
+                        #else
+                            vec4 normalmap = texture(tex1,tc0);
+                        #endif
+
                         vec3 os_normal = UnpackObjNormal(normalmap);
                         vec3 ws_normal = quat_mul_vec3(GetInstancedModelRotationQuat(instance_id), os_normal);
                     #endif
@@ -2916,6 +3465,78 @@ void main() {
 
                 //out_color = vec4(vec3(ws_normal), 1.0);
                 //return;
+
+                #if defined(PBR) && !defined(WATER) && !defined(WATERFALL)
+                    float pbr_metal = pbr_material.y, pbr_reflect = pbr_material.z, pbr_ao = 1.0;
+                    #if defined(DETAILMAP4)
+                        // (each layer its own, as much as it shows)
+                        roughness = 0.0;
+                        pbr_reflect = 0.0;
+                        pbr_metal = 0.0;
+                        for (int i = 0; i < 4; ++i) {
+                            if (weight_map[i] > 0.0) {
+                                float layer_roughness = pbr_layer_roughness[i];
+                                if (pbr_layer_maps[i] >= 0.0) {
+                                    #if defined(TERRAIN)
+                                        vec3 m = textureGrad(
+                                            tex25,
+                                            vec3(detail_coords, pbr_layer_maps[i]),
+                                            groundDx, groundDy
+                                        ).xyz;
+                                    #else
+                                        float s = GetInstancedDetailScale(instance_id)[i];
+                                        vec3 m = textureGrad(tex25, vec3(base_tex_coords * s, pbr_layer_maps[i]), pomDx * s, pomDy * s).xyz;
+                                    #endif
+                                    pbr_ao -= weight_map[i] * (1.0 - m.x);
+                                    layer_roughness = m.y;
+                                    pbr_metal += weight_map[i] * m.z;
+                                }
+                                roughness += weight_map[i] * layer_roughness;
+                                pbr_reflect += weight_map[i] * pbr_layer_reflectance[i];
+                            }
+                        }
+                        #if !defined(TERRAIN)
+                            if (pbr_material.w > 0.0) {
+                                pbr_ao *= textureGrad(tex24, frag_tex_coords.xy, pomDx, pomDy).x;
+                            }
+                            roughness = mix(roughness, 0.92, pbr_cover);
+                            pbr_reflect = mix(pbr_reflect, 0.022, pbr_cover);
+                        #endif
+                    #elif defined(CHARACTER)
+                        // (its own maps' shine: fur dull, skin and metal as bright as they were painted)
+                        roughness = mix(0.34, 0.92, roughness);
+                        pbr_reflect = clamp(spec_amount * 0.12, 0.022, 0.08);
+                        if (pbr_material.w > 0.0) {
+                            vec3 m = texture(tex24, tex_coord).xyz;
+                            pbr_ao = m.x;
+                            roughness = m.y;
+                            pbr_metal = m.z;
+                            pbr_reflect = 0.04;
+                        }
+                    #else
+                        #if defined(ITEM) || defined(METALNESS_PBR)
+                            // (made so already: the normal map's alpha is their roughness, the colour map's their metalness)
+                            pbr_metal = pow(clamp(spec_amount, 0.0, 1.0), 0.45);
+                            pbr_reflect = 0.04;
+                        #else
+                            roughness = pbr_material.x;
+                        #endif
+                        if (pbr_material.w > 0.0) {
+                            #ifdef POM_SINGLE
+                                vec3 m = textureGrad(
+                                    tex24, base_tex_coords, pomDx, pomDy
+                                ).xyz;
+                            #else
+                                vec3 m = texture(tex24, frag_tex_coords).xyz;
+                            #endif
+
+                            pbr_ao = m.x;
+                            roughness = m.y;
+                            pbr_metal = m.z;
+                        }
+                    #endif
+                    roughness = clamp(roughness, kPbrLeastRoughness, 1.0);
+                #endif
 
                 // wet character
                 #if defined(CHARACTER)
@@ -3434,6 +4055,9 @@ void main() {
 
                 // (the ambient light's dimming by the level's shadow decals: the rasterized
                 // ambient's own way of keeping caves dark)
+                #if defined(PBR) && !defined(WATER) && !defined(WATERFALL)
+                    rt_ao *= clamp(pbr_ao, 0.0, 1.0);
+                #endif
                 float ambient_dim = ambient_mult * env_ambient_mult;
                 #if defined(RT_GI)
                     if (rt_gi_here) {
@@ -3464,7 +4088,114 @@ void main() {
                     float kBeachLevel = 95;
                 #endif
 
-                #if defined(PLANT)
+                #if defined(PBR) && !defined(WATER) && !defined(WATERFALL)
+                    // Overgrowth Online: one light for every material (pbr.glsl)
+                    ws_normal = normalize(ws_normal);
+                    vec3 pbr_view = normalize(-ws_vertex);
+                    vec3 pbr_normal = ws_normal;
+                    #if defined(PLANT) || defined(ALPHA)
+                        pbr_normal *= dot(pbr_normal, pbr_view) < 0.0 ? -1.0 : 1.0;  // (a card: the side one sees)
+                    #endif
+                    #if (defined(RAINY) || defined(WET)) && !defined(CHARACTER)
+                        roughness *= mix(0.3, 1.0, 1.0 - preserve_wetness);
+                    #endif
+                    #if defined(PLANT)
+                        vec3 translucent_map = texture(translucency_tex, frag_tex_coords).xyz;
+                        #if defined(NATURAL)
+                            colormap.xyz *= vec3(0.56, 0.66, 0.38);
+                            translucent_map *= vec3(0.62, 0.78, 0.30) * (0.40 + 1.3 * pow(max(0.0, dot(-pbr_view, ws_light)), 4.0));
+                        #endif
+                        colormap.xyz *= instance_color_tint.xyz;
+                        translucent_map *= instance_color_tint.xyz;
+                    #elif defined(METALNESS_PBR)
+                        colormap.xyz *= instance_color_tint.xyz;
+                    #elif !defined(ALPHA) && !defined(DETAILMAP4) && !defined(CHARACTER) && !defined(ITEM)
+                        colormap.xyz *= mix(vec3(1.0), instance_color_tint.xyz, normalmap.a);
+                    #endif
+                    #if defined(ITEM)
+                        colormap.xyz = mix(colormap.xyz, blood_tint * 0.4, blood_amount);
+                        pbr_metal *= 1.0 - blood_amount;
+                        roughness = mix(roughness, 0.25, blood_amount * 0.6);
+                    #endif
+                    #if defined(DAMP_FOG) || defined(RAINY) || defined(MISTY) || defined(VOLCANO) || defined(WATERFALL_ARENA) || defined(SKY_ARK) || defined(SHADOW_POINT_LIGHTS)
+                        ambient_mult *= env_ambient_mult;
+                    #endif
+                    pbr_metal = clamp(pbr_metal, 0.0, 1.0);
+                    pbr_f0 = mix(vec3(pbr_reflect), colormap.xyz, pbr_metal);
+                    #if defined(PLANT)
+                        // (a leaf's wax shines in small spots, not over a whole card: a card is many leaves every which way)
+                        roughness = max(roughness, 0.68);
+                        pbr_alpha2 = pow(roughness, 4.0);  // (no bumps to follow across its cards' edges)
+                    #else
+                        pbr_alpha2 = PbrAlpha2(pbr_normal, roughness);
+                    #endif
+                    roughness = pow(pbr_alpha2, 0.25);
+                    pbr_edge = PbrEdge(pbr_f0, roughness);
+                    #if defined(PLANT) || defined(ALPHA)
+                        pbr_edge = min(pbr_edge, 0.08);  // (a card seen edge-on is not a leaf seen edge-on: no white sheen)
+                    #elif defined(TERRAIN)
+                        pbr_edge = max(pbr_f0.g, pbr_edge * pbr_edge);  // (dry ground seen far off: no sky sheen; wet ground, smooth, keeps it)
+                    #endif
+
+                    // the lamps, then the sun
+                    vec3 spec_color = vec3(0.0);
+                    CalculateLightContrib(diffuse_color, spec_color, ws_vertex, world_vert, pbr_normal, roughness, light_val, ambient_mult);
+                    vec3 pbr_sun = GetDirectColor(shadow_tex.r) * primary_light_color.a * pomSunVisibility;
+                    vec3 pbr_shine = PbrSpecular(pbr_normal, pbr_view, ws_light);
+                    #if defined(PLANT)
+                        pbr_shine *= 0.40;  // (leaves stand in front of each other, and every which way: no card shows that)
+                    #endif
+                    spec_color += pbr_sun * pbr_shine;
+
+                    // the surroundings: the sky and the captures, shut out where things stand in the way
+                    float pbr_nv = clamp(dot(pbr_normal, pbr_view), 0.0, 1.0);
+                    vec3 spec_map_vec = reflect(-pbr_view, pbr_normal);
+                    #if defined(PLANT)
+                        vec3 pbr_around = ambient_color;  // (a wood is leaf over leaf: the light already looked up)
+                    #elif defined(NATURAL) || defined(NO_REFLECTION_CAPTURE)
+                        vec3 pbr_around = textureLod(spec_cubemap, spec_map_vec, roughness * 5.0).xyz;
+                    #else
+                        vec3 pbr_around = LookUpReflectionShapes(ref_cap_cubemap, world_vert, spec_map_vec, min(2.5, roughness * 5.0));
+                    #endif
+                    float pbr_dim = ambient_mult * env_ambient_mult;
+                    #if defined(RT_GI)
+                        if (rt_gi_here) {
+                            // (the traced light from there: alone for what is rough, to dim the sky's sharp picture for what is smooth)
+                            vec3 traced = RtGiResolve(rt_gi_sh0, rt_gi_sh1, spec_map_vec) * GetAmbientContrib(shadow_tex.g);
+                            #if !defined(PLANT)
+                            if (roughness < 0.70) {
+                                const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+                                float open = clamp(dot(traced, kLuma) / max(dot(textureLod(spec_cubemap, spec_map_vec, 5.0).xyz, kLuma), 0.0001), 0.0, 1.0);
+                                traced = mix(pbr_around * open, traced, smoothstep(0.30, 0.70, roughness));
+                            }
+                            #endif
+                            pbr_around = traced;
+                            pbr_dim = 1.0;
+                        }
+                    #endif
+                    pbr_around *= pbr_dim * PbrSpecularOcclusion(pbr_nv, rt_ao, roughness);
+                    #if defined(RT_REFLECTIONS) && !defined(PLANT)
+                        pbr_around = RtReflection(world_vert, pbr_normal, spec_map_vec, roughness, pbr_around);
+                    #endif
+                    vec3 pbr_back = PbrSurroundings(pbr_f0, roughness, pbr_nv);
+                    spec_color += pbr_around * pbr_back;
+
+                    // what isn't reflected goes in, and comes out in the surface's colour; nothing does out of metal
+                    vec3 color = diffuse_color * colormap.xyz * (1.0 - pbr_metal) * (1.0 - pbr_back);
+                    #if defined(PLANT)
+                        vec3 translucent_lighting = pbr_sun + ambient_color * GetAmbientContrib(shadow_tex.g) * ambient_mult * env_ambient_mult * rt_ao;
+                        color += translucent_lighting * GammaCorrectFloat(0.6) * translucent_map * (1.0 - pbr_back);
+                    #endif
+                    #if defined(WATER_HORIZON) || defined(SNOW_EVERYWHERE) || defined(MORE_REFLECT) || defined(BEACH) || defined(SKY_ARK) || defined(WATERFALL_ARENA)
+                        Caustics(kBeachLevel, ws_normal, color);
+                    #endif
+                    color += spec_color;
+                    #if defined(RR_WRITES_GUIDES)
+                        out_rr_albedo = vec4(clamp(colormap.xyz * (1.0 - pbr_metal), 0.0, 1.0), 0.0);
+                        out_rr_specular = vec4(clamp(pbr_back, 0.0, 1.0), 0.0);
+                        out_rr_normal = vec4(pbr_normal, roughness);
+                    #endif
+                #elif defined(PLANT)
                     vec3 spec_color = vec3(0.0);
                     vec3 translucent_lighting = GetDirectColor(shadow_tex.r) * primary_light_color.a;
                     translucent_lighting += ambient_color * GetAmbientContrib(shadow_tex.g) * ambient_mult * env_ambient_mult * rt_ao;
@@ -4004,6 +4735,7 @@ void main() {
                         }
 
                         vec3 under_water = textureLod(tex17, proj_test_point.xy, 0.0).xyz; // color texture from opaque objects
+                        vec3 water_bed = under_water;  // (Overgrowth Online: what shows through where it is shallowest)
 
                         if(gl_FrontFacing){ // Only add foam and fog if water is viewed from outside of water
                             //#if !defined(NO_DECALS)
@@ -4012,7 +4744,7 @@ void main() {
                             #elif defined(CAVE_ARENA)
                                 under_water = mix(under_water, diffuse_color * colormap.xyz * 3.0, max(0.0, min(1.0, pow(depth * 8.0 * instance_color_tint[2], 0.2)))); // Add fog
                             #elif defined(BROOK)
-                                under_water = mix(under_water, diffuse_color * colormap.xyz, 0.62 * max(0.0, min(1.0, pow(depth * 0.3 * instance_color_tint[2], 0.2)))); // (clear, to its bed)
+                                under_water = mix(under_water, diffuse_color * colormap.xyz, mix(1.0, 0.62, brook_river) * max(0.0, min(1.0, pow(depth * 0.3 * instance_color_tint[2], 0.2)))); // (clear, to its bed; as the river's at its mouth)
                             #else
                                 under_water = mix(under_water, diffuse_color * colormap.xyz, max(0.0, min(1.0, pow(depth * 0.3 * instance_color_tint[2], 0.2)))); // Add fog
                             #endif
@@ -4025,10 +4757,8 @@ void main() {
                                 texture(tex0, (world_vert.xz * 0.5 + normalize(vec2(1.0, 0.0))*time*water_speed)*7.0).y;
                                 foam_detail *= 0.5;
                                 #if defined(BROOK)
-                                    foam_detail = BrookFlow(tex0, brook_at, vec2(1.1, 0.6), brook_speed * 0.6, brook_lod).y;
-                                #endif
-                                #if defined(BROOK)
-                                    foam_detail += 0.6 * (1.0 - smoothstep(0.04, 0.3, brook_fall));  // (no rim of foam where it is still)
+                                    foam_detail = mix(foam_detail, BrookFlow(tex0, brook_at, vec2(1.1, 0.6), brook_speed * 0.6, brook_lod).y +
+                                                                   0.6 * (1.0 - smoothstep(0.04, 0.3, brook_fall)), brook_river);  // (no rim of foam where it is still)
                                 #endif
                                 foam_detail = min(1.0, foam_detail+0.3);
 
@@ -4085,10 +4815,19 @@ void main() {
                                     float shallow = (1.0 - smoothstep(0.02, 0.13, depth)) * smoothstep(0.03, 0.25, brook_fall);
                                     // (the pattern lies between 0.4 and 0.7)
                                     float white = smoothstep(0.60 - 0.12 * falling, 0.76 - 0.10 * falling, streaks + 0.07 * shallow) * max(falling, 0.5 * shallow);
-                                    color.xyz = mix(color.xyz, diffuse_color * 0.42, clamp(white, 0.0, 0.85));
+                                    color.xyz = mix(color.xyz, diffuse_color * 0.42, clamp(white * brook_river, 0.0, 0.85));
                                 }
                                 #endif
                             }
+                            #if defined(BROOK) || defined(NATURAL)
+                                // (Overgrowth Online: where it is only a little deep it shows its bed, its sheen and tint
+                                // and its rim of foam gone, as water does at its edge: no line along the bank, user 12-21)
+                                #if defined(BROOK)
+                                    color.xyz = mix(water_bed, color.xyz, smoothstep(0.0, 0.08, depth));
+                                #else
+                                    color.xyz = mix(water_bed, color.xyz, smoothstep(0.0, 0.25, depth));
+                                #endif
+                            #endif
 
                             //out_color.xyz = vec3(old_depth);
                             //out_color.xyz = vec3(max(0.0, min(1.0, pow(depth * 0.1,0.8))));

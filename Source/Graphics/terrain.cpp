@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "terrain.h"
 
+#include <Graphics/pbr_material.h>
 #include <Graphics/textures.h>
 #include <Graphics/camera.h>
 #include <Graphics/graphics.h>
@@ -103,6 +104,7 @@ void Terrain::Dispose() {
     detail_texture_ref.clear();
     LOGI << "Clearing detail normal texture ref" << std::endl;
     detail_normal_texture_ref.clear();
+    detail_pbr_texture_ref.clear();
     LOGI << "Clearing detail texture color" << std::endl;
     detail_texture_color.clear();
     LOGI << "Clearing texture color srgb" << std::endl;
@@ -724,6 +726,14 @@ void Terrain::CalcDetailTextures() {
     Textures::Instance()->SetTextureName(detail_normal_texture_ref, "Terrain Detail Texture Array - Normals");
 
     Textures::Instance()->setWrap(GL_REPEAT, GL_REPEAT);
+    detail_pbr_texture_ref = Textures::Instance()->makeArrayTexture(0);
+    for (unsigned i = 0; i < 4; ++i) {
+        const vec4 layer = PbrFromMaterial(i < num_colors ? detail_maps_info[i].materialpath : "");
+        const std::string map = i < num_colors ? PbrMapFor(detail_maps_info[i].colorpath) : "";
+        pbr_layer_roughness[i] = layer[0];
+        pbr_layer_reflectance[i] = layer[2];
+        pbr_layer_maps[i] = map.empty() ? -1.0f : (float)Textures::Instance()->loadArraySlice(detail_pbr_texture_ref, map);
+    }
 
     // Get average color of each detail texture
     std::vector<ByteColor> average_color(num_colors);

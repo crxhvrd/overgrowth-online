@@ -107,7 +107,7 @@ string PublicCountLabel() {
     if(open > 0) {
         return open + " open";
     }
-    return state == "busy" ? "looking..." : state == "ready" ? "none open" : "";  // (failed, or no Steam: nothing)
+    return state == "busy" ? "looking..." : state == "ready" ? "none open" : " ";  // (failed, or no Steam: nothing; a space keeps its line)
 }
 
 void UpdatePublicCount() {
@@ -311,11 +311,11 @@ bool ReadFriends() {
 void AddFriends(IMDivider@ parent) {
     AddSection(parent, "Friends playing");
     if(!Sample() && !Online_SteamFriendsAvailable()) {
-        AddFriendNote(parent, "Joining friends needs Steam: start", "Overgrowth from Steam.");
+        AddFriendNote(parent, "Joining friends needs Steam:", "start Overgrowth from Steam.");
         return;
     }
     if(friends.length() == 0) {
-        AddFriendNote(parent, "No friends are playing right now.", "Host a camp and invite them from it.");
+        AddFriendNote(parent, "No friends playing now.", "Host a camp, invite them from it.");  // (within the column)
         return;
     }
     for(uint i = 0; i < friends.length() && int(i) < kFriendsShown; ++i) {
@@ -403,7 +403,11 @@ void BuildUI(){
     count_row.append(IMSpacer(DOHorizontal, 110));
     @public_count_text = IMText(PublicCountLabel(), count_font);
     count_row.append(public_count_text);
-    left_panel.append(count_row);
+    // (its own fixed height: its text changes every second, and with none the button under it moved up, user 12-21)
+    IMContainer count_box("count_box", kButtonWidth, 52.0f);
+    count_box.setAlignment(CALeft, CACenter);
+    count_box.setElement(count_row);
+    left_panel.append(count_box);
     AddWideButton("Your character", left_panel, settings_icon);   // character, colours and name
 
     // Middle: the camp Host a camp opens; right: friends who play now
@@ -415,7 +419,12 @@ void BuildUI(){
     IMDivider right_panel("right_panel", DOVertical);
     right_panel.setAlignment(CALeft, CATop);
     AddFriends(right_panel);
-    mainDiv.append(right_panel);
+    // (a fixed width: the screen is centred on all three, and the friends list, read again every 2 s, changed it, so
+    // everything slid sideways, user 12-21)
+    IMContainer right_box("right_box", kFriendsWidth, 760.0f);
+    right_box.setAlignment(CALeft, CATop);
+    right_box.setElement(right_panel);
+    mainDiv.append(right_box);
     imGUI.getMain().setElement( @mainDiv );
 
     AddBackButton();  // (no Change Difficulty: the story card's difficulty goes to everyone)
