@@ -12,6 +12,7 @@
 #include "gameplay/online_role.as"
 #include "gameplay/hud_layer.as"
 #include "gameplay/hud.as"
+#include "camera_presets.as"
 #include "gameplay/finisher.as"
 #include "gameplay/spawn.as"
 #include "gameplay/cheats.as"

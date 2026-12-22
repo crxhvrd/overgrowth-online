@@ -121,9 +121,12 @@ void FinisherConsider(int victim_id) {
     fin_pending = victim_id;
 }
 
-// ---- first-person key ------------------------------------------------------------------
+// ---- the camera key: the next preset, first person after the last ------------------------------------------------------------------
 
 const array<string> kFirstPersonKeys = {"None", "v", "h", "c", "f6"};
+
+string camera_note;             // the view just chosen, on the screen for a moment (hud.as)
+float camera_note_until = 0.0f;
 
 void FirstPersonKey() {
     int key = CfgInt("ocam_fp_key", 1);
@@ -132,7 +135,13 @@ void FirstPersonKey() {
         return;
     }
 
-    SetConfigValueBool("ocam_fp", !CfgBool("ocam_fp", false));
+    if(CfgBool("ocam_key_presets", true) && CfgBool("ocam_enabled", true)) {
+        camera_note = NextCamera();
+        camera_note_until = ui_time + 1.4f;
+    } else {
+        SetConfigValueBool("ocam_fp", !CfgBool("ocam_fp", false));
+    }
+
     int player_id = HudPlayerId();
 
     if(player_id != -1) {

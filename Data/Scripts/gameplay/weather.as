@@ -11,6 +11,9 @@
 //                 build also swaps the sky itself for one of the game's own
 //                 (a sunset, the night, storm clouds: "oo_sky <dome>", answered
 //                 "oo_sky_set"); the stock game only tints the level's sky.
+//                 On a generated map the sky is a live one (Source/Graphics/
+//                 clouds.h): the weather then sets its clouds instead
+//                 ("oo_clouds <...>", answered "oo_clouds_set").
 //                 Never in the editor, so a level is never saved with it.
 //                 Online the host's: "ohl weather <time on> <hour> <time runs>
 //                 <day minutes> <kind> <amount>" every 2 s.
@@ -26,6 +29,15 @@ vec3 weather_base_tint;
 float weather_base_ambient = 1.0f;
 bool weather_applied = false;   // the sky is ours (put back when off)
 bool weather_sky_swaps = false; // this build swaps the sky dome ("oo_sky_set" came back)
+bool weather_live_sky = false;  // the clouds are real ones ("oo_clouds_set" came back)
+string weather_clouds = "";     // what we last asked of them
+
+// What a change of weather has come to so far (under the live sky; its clouds take 30 s, Source/Graphics/clouds.cpp)
+float weather_sun_going = 1.0f, weather_sun_shown = 1.0f;  // how much of the sun is left (eased twice: no start, no stop)
+float weather_began = 0.0f;  // when the level's sky was read
+float weather_wet = 0.0f;   // the rain and the snow, 0 none .. 1 all of it
+float weather_white = 0.0f;
+int weather_falling = kWeatherRain;  // the kind that falls, until it has stopped
 string weather_dome = "";       // the dome we asked for last ("": none yet, "own": the level's)
 
 // The settings in use (ours, or the host's online)
@@ -135,6 +147,8 @@ void WeatherUpdate(int is_paused) {
         weather_base_sun_col = GetSunColor();
         weather_base_ambient = GetSunAmbient();
         weather_base_tint = GetBaseSkyTint();
+        WeatherSetClouds("own");  // (answered where they are)
+        weather_began = the_time;
     }
 
     if(the_time >= weather_read_next || is_paused != 0 || menu_open) {
@@ -143,12 +157,21 @@ void WeatherUpdate(int is_paused) {
         WeatherNetSync();
     }
 
-    bool active = (weather_time_on || weather_kind != kWeatherOwn) && !EditorModeActive();
+    if(!weather_live_sky && weather_kind > kWeatherBlizzard) {  // (a sky of pictures has no such clouds: the nearest)
+        weather_kind = weather_kind == kWeatherTowers || weather_kind == kWeatherOvercast ? kWeatherCloudy : kWeatherOwn;
+    }
+
+    WeatherEase(is_paused);
+    bool active = (weather_time_on || weather_kind != kWeatherOwn || !WeatherSettled()) && !EditorModeActive();
 
     if(!active) {
         if(weather_applied) {
             WeatherRestore();
         }
+
+        WeatherSetClouds("own");
+        weather_sun_going = weather_sun_shown = 1.0f;
+        weather_wet = weather_white = 0.0f;
 
         if(weather_dome != "" && weather_dome != "own") {
             WeatherSetDome("own");
@@ -180,8 +203,49 @@ void WeatherUpdate(int is_paused) {
         WeatherFall();
     }
 
-    float gain = weather_kind == kWeatherRain ? 0.35f : (weather_kind == kWeatherStorm ? 0.55f : 0.0f);
-    WeatherRainSound(gain * weather_amount);
+    float gain = weather_falling == kWeatherStorm ? 0.55f : 0.35f;
+    WeatherRainSound(gain * weather_amount * weather_wet);
+}
+
+bool WeatherWet(int kind) {
+    return kind == kWeatherRain || kind == kWeatherStorm;
+}
+
+bool WeatherWhite(int kind) {
+    return kind == kWeatherSnow || kind == kWeatherBlizzard;
+}
+
+// `v` a little nearer to `to`: all the way in `seconds`
+float WeatherToward(float v, float to, float seconds) {
+    float most = time_step / seconds;
+    return v + max(-most, min(most, to - v));
+}
+
+// The light goes with the clouds; rain and snow wait for them to gather, and end before they are gone
+void WeatherEase(int is_paused) {
+    float sun_left = 1.0f;
+    WeatherClouds(sun_left);
+    bool wet = WeatherWet(weather_kind), white = WeatherWhite(weather_kind);
+
+    if(!weather_live_sky || the_time < weather_began + 4.0f) {  // (pictures change at once, and so does the weather a level begins with)
+        weather_sun_going = weather_sun_shown = sun_left;
+        weather_wet = wet ? 1.0f : 0.0f;
+        weather_white = white ? 1.0f : 0.0f;
+    } else if(is_paused == 0) {
+        weather_sun_going += (sun_left - weather_sun_going) * min(1.0f, time_step / 6.5f);
+        weather_sun_shown += (weather_sun_going - weather_sun_shown) * min(1.0f, time_step / 6.5f);
+        bool gathered = weather_sun_shown < sun_left + 0.3f;
+        weather_wet = WeatherToward(weather_wet, wet && gathered ? 1.0f : 0.0f, 7.0f);
+        weather_white = WeatherToward(weather_white, white && gathered ? 1.0f : 0.0f, 7.0f);
+    }
+
+    if(wet || white) {
+        weather_falling = weather_kind;
+    }
+}
+
+bool WeatherSettled() {
+    return !weather_live_sky || (weather_sun_shown > 0.995f && weather_wet <= 0.0f && weather_white <= 0.0f);
 }
 
 void WeatherRestore() {
@@ -208,6 +272,41 @@ vec3 WeatherArc(float hour) {
     vec3 high = noon * cos(1.134f) + vec3(0.0f, 1.0f, 0.0f) * sin(1.134f);
     float t = (hour - 6.0f) / 12.0f * 3.14159265f;
     return normalize(side * -cos(t) + high * sin(t));
+}
+
+// How much of each colour of the sun comes down through the air from a sine of `up` above the horizon (natural_sky.glsl's
+// sky_depth and sky_through)
+vec3 WeatherAir(float up) {
+    const float kEarth = 6360000.0f, kAir = 100000.0f, kFrom = 300.0f;
+    up = max(up, 0.0f);
+    float at = kEarth + kFrom;
+    float far = sqrt(at * at * up * up + (kAir - kFrom) * (2.0f * kEarth + kAir + kFrom)) - at * up;
+    float part = far / 16.0f;
+    vec3 depth(0.0f);
+
+    for(int i = 0; i < 16; ++i) {
+        float t = (float(i) + 0.5f) * part;
+        float high = kFrom + t * up + (1.0f - up * up) * t * t / (2.0f * kEarth);
+        depth.x += pow(2.71828f, -high / 8000.0f) * part;
+        depth.y += pow(2.71828f, -high / 1200.0f) * part;
+        depth.z += max(0.0f, 1.0f - abs(high - 25000.0f) / 15000.0f) * part;
+    }
+
+    float haze = 0.00000355f * depth.y;
+    return vec3(pow(2.71828f, -(0.000005802f * depth.x + haze + 0.00000065f * depth.z)),
+                pow(2.71828f, -(0.000013558f * depth.x + haze + 0.00000188f * depth.z)),
+                pow(2.71828f, -(0.0000331f * depth.x + haze + 0.000000085f * depth.z)));
+}
+
+// The level's own sunlight with the sun as high as that: at its own height, its own
+vec3 WeatherSunlight(float up) {
+    vec3 now = WeatherAir(up), own = WeatherAir(normalize(weather_base_sun_pos).y);
+    vec3 k(now.x / max(own.x, 0.02f), now.y / max(own.y, 0.02f), now.z / max(own.z, 0.02f));
+    float luma = max(WLuma(k), 0.001f);
+    // (a little less pure than computed, and less dark: eyes get used to it)
+    k = mix(k, vec3(luma), 0.22f) * (min(pow(luma, 0.65f), 1.25f) / luma);
+    vec3 col = weather_base_sun_col;
+    return vec3(col.x * k.x, col.y * k.y, col.z * k.z) * WSmooth(0.0f, 0.07f, up);
 }
 
 // 0 day, 1 sunrise or sunset, 2 twilight, 3 night (the level's own time: day)
@@ -254,9 +353,40 @@ void WeatherSetDome(const string &in dome) {
 
 // The engine's answer: this build swaps skies
 void WeatherSkyReceive(const string &in message) {
+    if(message == "oo_clouds_set") {
+        weather_live_sky = true;
+    }
+
     if(message.length() > 11 && message.substr(0, 11) == "oo_sky_set ") {
         weather_sky_swaps = true;
     }
+}
+
+void WeatherSetClouds(const string &in clouds) {
+    if(clouds != weather_clouds) {
+        weather_clouds = clouds;
+        level.SendMessage("oo_clouds " + clouds);
+    }
+}
+
+// The live sky's clouds for the weather: cover, kind (0 flat .. 0.5 heaps .. 1 thunderheads), foot in metres, how dark, high
+// streaks, wind; and how much of the sun a closed sky leaves (single clouds have their own shadows on the ground: clouds.h)
+string WeatherClouds(float &out sun_left) {
+    sun_left = 1.0f;
+
+    switch(weather_kind) {
+        case kWeatherCloudy: return "0.62 0.42 1200 0.1 0.3 11";
+        case kWeatherRain: sun_left = 0.12f; return "1.0 0.15 600 0.85 0 13";
+        case kWeatherStorm: sun_left = 0.12f; return "0.88 0.97 750 0.85 0 22";
+        case kWeatherSnow: sun_left = 0.30f; return "1.0 0.18 700 0.3 0 8";
+        case kWeatherBlizzard: sun_left = 0.20f; return "1.0 0.10 400 0.5 0 26";
+        case kWeatherClear: return "0.05 0.40 1500 0 0.35 7";
+        case kWeatherHeaps: return "0.34 0.48 1300 0 0.4 9";
+        case kWeatherTowers: return "0.42 0.76 1100 0.15 0.4 11";
+        case kWeatherOvercast: sun_left = 0.20f; return "0.96 0.20 900 0.35 0 9";
+    }
+
+    return "own";
 }
 
 void WeatherSky(int is_paused) {
@@ -279,6 +409,36 @@ void WeatherSky(int is_paused) {
         sun_col = sun.y >= moon.y ? sun_light : moon_light;
         ambient = weather_base_ambient * (weather_sky_swaps ? 0.55f + 0.45f * day : 0.30f + 0.70f * day);
         tint = weather_base_tint * mix(vec3(0.05f, 0.07f, 0.13f), mix(vec3(1.0f), vec3(1.0f, 0.50f, 0.30f), low), day);
+    }
+
+    if(weather_live_sky) {
+        // The sky is computed for the sun's height (also under the horizon), the moon and the clouds, and the ambient light
+        // comes from it. The last number says whose light this is: 1 the sun's, 0.05 the moon's
+        float sun_left = 1.0f, bright = 1.0f;
+
+        if(weather_time_on) {
+            float high = WeatherArc(weather_hour).y;
+            bright = high >= 0.0f ? 1.0f : 0.05f;
+            ambient = weather_base_ambient;
+            // (both are dark where they change places)
+            sun_col = high >= 0.0f ? WeatherSunlight(high) :
+                vec3(0.34f, 0.40f, 0.50f) * 0.045f * max(0.9f, WLuma(weather_base_sun_col)) * WSmooth(0.03f, 0.25f, -high);
+        }
+
+        WeatherSetClouds(WeatherClouds(sun_left) + " " + bright);
+        sun_col *= weather_sun_shown;
+
+        if(weather_kind == kWeatherStorm && weather_wet > 0.5f) {
+            tint = weather_base_tint;
+            WeatherLightning(is_paused, sun_pos, sun_col, tint, ambient);
+        }
+
+        SetSunPosition(sun_pos);
+        SetSunColor(sun_col);
+        SetSunAmbient(ambient);
+        SetSkyTint(weather_kind == kWeatherStorm ? tint : weather_base_tint);
+        weather_applied = true;
+        return;
     }
 
     WeatherSetDome(WeatherDome());
@@ -395,25 +555,27 @@ void WeatherFall() {
         cam_vel = vec3(0.0f);  // a cut, not a move
     }
 
-    vec3 wind = weather_kind == kWeatherBlizzard ? vec3(5.0f, 0.0f, 2.0f) :
-        (weather_kind == kWeatherStorm ? vec3(2.5f, 0.0f, 1.0f) : vec3(0.8f, 0.0f, 0.3f));
+    vec3 wind = weather_falling == kWeatherBlizzard ? vec3(5.0f, 0.0f, 2.0f) :
+        (weather_falling == kWeatherStorm ? vec3(2.5f, 0.0f, 1.0f) : vec3(0.8f, 0.0f, 0.3f));
 
     // Mostly in front of the camera, where it is seen
     vec3 ahead = camera.GetFacing();
     ahead.y = 0.0f;
     ahead = length(ahead) > 0.01f ? normalize(ahead) * 5.0f : vec3(0.0f);
 
-    if(weather_kind == kWeatherRain || weather_kind == kWeatherStorm) {
-        float rate = (weather_kind == kWeatherStorm ? 1400.0f : 900.0f) * weather_amount;
+    if(weather_wet > 0.0f) {
+        float rate = (weather_falling == kWeatherStorm ? 1400.0f : 900.0f) * weather_amount * weather_wet;
         WeatherSpawn("Data/Particles/weather/rain.xml", WeatherDue(weather_rain_debt, rate), cam + ahead + cam_vel * 0.3f, 8.0f,
             1.0f, 8.0f, wind + vec3(0.0f, -15.0f, 0.0f));
-    } else if(weather_kind == kWeatherSnow || weather_kind == kWeatherBlizzard) {
-        float rate = (weather_kind == kWeatherBlizzard ? 700.0f : 300.0f) * weather_amount;
+    }
+
+    if(weather_white > 0.0f) {
+        float rate = (weather_falling == kWeatherBlizzard ? 700.0f : 300.0f) * weather_amount * weather_white;
         WeatherSpawn("Data/Particles/weather/snow.xml", WeatherDue(weather_snow_debt, rate), cam + ahead + cam_vel, 9.0f, -5.0f,
             9.0f, wind * 0.6f + vec3(0.0f, -0.6f, 0.0f));
 
-        if(weather_kind == kWeatherBlizzard) {
-            WeatherSpawn("Data/Particles/heavysnow.xml", WeatherDue(weather_flake_debt, 12.0f * weather_amount), cam + cam_vel,
+        if(weather_falling == kWeatherBlizzard) {
+            WeatherSpawn("Data/Particles/heavysnow.xml", WeatherDue(weather_flake_debt, 12.0f * weather_amount * weather_white), cam + cam_vel,
                 12.0f, -4.0f, 6.0f, wind * 1.2f);
         }
     }

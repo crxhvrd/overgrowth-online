@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <Graphics/clouds.h>
 #include <Graphics/model.h>
 #include <Asset/Asset/texture.h>
 #include <Internal/datemodified.h>
@@ -45,8 +46,19 @@ class Sky {
     // "Custom Shader" has #NATURAL (the generated landscapes). Its sun is the level's light, in the same measure
     static bool Natural();
     void RenderNaturalFace(const float* proj_view);
+    // ... and with moving clouds (clouds.h), its light brought to the land's cube map a face a frame: into live_cube_,
+    // then blurred into the one in use
+    void RefreshLight(const TextureRef* land);
+    TextureRef live_cube_, land_ref_;
+    int refresh_ = -1;  // the next step (-1: nothing to do)
 
    public:
+    LiveSky live;
+    void UpdateLive(SceneGraph* scenegraph, const vec3& eye);  // once a frame, before the scene
+    void DrawClouds(class Camera* camera, bool after_sky);  // asked after the sky and after the opaque scene; where `clouds_here` says so
+    const TextureRef& ShadeMap() const { return live.ShadeMap(); }  // the clouds' shadows (LiveSky)
+    int clouds_here = 0;  // the scene being drawn has them: 1 one of several screens, 2 the only one (engine.cpp)
+
     bool displaying_YCOCG_sky;
     bool lighting_changed;
 

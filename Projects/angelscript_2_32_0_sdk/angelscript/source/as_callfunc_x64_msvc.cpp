@@ -33,6 +33,7 @@
 //
 
 #include <stdio.h>
+#include <string.h>
 
 #include "as_config.h"
 
@@ -50,6 +51,50 @@ BEGIN_AS_NAMESPACE
 extern "C" asQWORD CallX64(const asQWORD *args, const asQWORD *floatArgs, int paramSize, asQWORD func);
 extern "C" asDWORD GetReturnedFloat();
 extern "C" asQWORD GetReturnedDouble();
+
+// Overgrowth Online: calls with a plan (as_callfunc.cpp)
+extern "C" asQWORD CallX64Fast(const asQWORD *args, asQWORD stackArgs, asPWORD func, asQWORD *xmm0);
+typedef asQWORD (*asCallFast_t)(const asQWORD *args, asQWORD stackArgs, asPWORD func, asQWORD *xmm0);
+extern asCallFast_t asCallFast;
+asCallFast_t asCallFast = CallX64Fast;
+
+// The check mode: the original marshalling below, step by step, against a plan's. Only for what a
+// plan accepts (no small objects by value: those are freed on the way).
+bool SameMarshalling(asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, const asQWORD *fast, asUINT fastCount, asPWORD fastFunc)
+{
+	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
+	asQWORD slow[64];
+	asUINT n = 0, spos = 0;
+	int callConv = sysFunc->callConv;
+	void *func = (void*)sysFunc->func;
+	if( callConv >= ICC_THISCALL && callConv <= ICC_VIRTUAL_THISCALL_RETURNINMEM )
+		slow[n++] = (asQWORD)obj;
+	if( sysFunc->hostReturnInMemory )
+	{
+		callConv++;
+		slow[n++] = (asQWORD)retPointer;
+	}
+	if( callConv == ICC_CDECL_OBJFIRST || callConv == ICC_CDECL_OBJFIRST_RETURNINMEM )
+		slow[n++] = (asQWORD)obj;
+	if( callConv == ICC_VIRTUAL_THISCALL || callConv == ICC_VIRTUAL_THISCALL_RETURNINMEM )
+		func = (*(void***)obj)[asPWORD(func)>>2];
+	for( asUINT i = 0; i < descr->parameterTypes.GetLength(); i++ )
+	{
+		asCDataType &dt = descr->parameterTypes[i];
+		const bool byValue = dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference();
+		if( byValue || dt.GetSizeOnStackDWords() > 1 )
+		{
+			slow[n++] = *(asQWORD*)&args[spos];
+			spos += 2;
+		}
+		else
+			slow[n++] = args[spos++];
+	}
+	if( callConv == ICC_CDECL_OBJLAST || callConv == ICC_CDECL_OBJLAST_RETURNINMEM )
+		slow[n++] = (asQWORD)obj;
+	return n == fastCount && (asPWORD)func == fastFunc && memcmp(slow, fast, n * sizeof(asQWORD)) == 0;
+}
+
 
 asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &/*retQW2*/, void *secondObject)
 {

@@ -69,6 +69,7 @@ struct State {
     // (REBLUR's SH0 and SH1)
     TextureRef gi_raw, gi_dir, gi_sh0, gi_sh1;
     bool gi_ready = false;
+    bool gi_wanted = false;  // (rt_gi: the crowns' stand-ins are gathered)
     bool gi_rr = false;  // (this scene's GI is raw, for DLSS Ray Reconstruction: gi_raw and gi_dir)
     std::string gi_level;  // (the level the radiance cache holds: another empties it)
     std::vector<float> lights;  // (the scene's point lights in view, LightingPass::lights)
@@ -390,6 +391,37 @@ void SelectMeshes(const std::vector<EnvObject*>& meshes, const RayVisibility* ra
     });
 }
 
+// A plant into the scene; one with a stand-in for GI's rays (ObjectFile::gi_model), that right
+// after it: rt_gi.comp finds a leaf's own stand-in as the instance after the leaf's
+void SubmitPlant(EnvObject* eo, const Model& model, const VkRt::PlantPose& pose, const VkRt::Surface& surface, bool deform) {
+    const bool stand_in = s.gi_wanted && surface.alpha_tested && eo->gi_model_id_ != -1;
+    if (!stand_in) {
+        VkRt::AddPlant(eo, model, pose, surface, deform);
+        return;
+    }
+    VkRt::Surface own = surface;
+    own.no_gi = true;
+    const int before = VkRt::SceneInstances();
+    VkRt::AddPlant(eo, model, pose, own, deform);
+    if (VkRt::SceneInstances() == before) {
+        return;
+    }
+    const Model& other = Models::Instance()->GetModel(eo->gi_model_id_);
+    const vec3 at = eo->ofr->gi_offset + other.old_center - model.old_center;
+    float t[16];
+    memcpy(t, pose.transform, sizeof(t));
+    for (int i = 0; i < 3; ++i) {
+        t[12 + i] += t[i] * at[0] + t[4 + i] * at[1] + t[8 + i] * at[2];
+    }
+    VkRt::Surface solid = surface;
+    solid.gi_only = true;
+    solid.double_sided = true;
+    for (int i = 0; i < 3; ++i) {
+        solid.tint[i] = eo->ofr->gi_tint[i];
+    }
+    VkRt::AddMesh(other, t, solid);
+}
+
 // Keep the submission list small for ordinary props. Only deformed meshes
 // need pose storage. Emitter bounds and resource lookups stay with the owner.
 struct MovingMesh {
@@ -453,7 +485,7 @@ void GatherMoving(const std::vector<EnvObject*>& meshes, Models* models, const v
     for (const MovingMesh& draw : draws) {
         if (draw.plant >= 0) {
             const PlantWork& p = plants[draw.plant];
-            VkRt::AddPlant(draw.object, *draw.model, p.pose, draw.surface, p.deform);
+            SubmitPlant(draw.object, *draw.model, p.pose, draw.surface, p.deform);
         } else {
             VkRt::AddMesh(*draw.model, draw.object->GetTransform().entries, draw.surface);
         }
@@ -514,6 +546,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     PROFILER_ZONE(g_profiler_ctx, "RT gather scene");
     const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
     s.emitters.clear();
+    s.gi_wanted = config["rt_gi"].toNumber<bool>();
     Models* models = Models::Instance();
     const auto& meshes = scenegraph->visible_static_meshes_;
     RayVisibility* rays = scenegraph->CullRays(camera_pos);
@@ -577,7 +610,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 if (traits.plant || traits.waterfall) {
                     alignas(16) VkRt::PlantPose pose;
                     const bool deform = PreparePlant(ReadPlant(eo), surface, camera_pos, plant_range, pose);
-                    VkRt::AddPlant(eo, model, pose, surface, deform);
+                    SubmitPlant(eo, model, pose, surface, deform);
                 } else {
                     VkRt::AddMesh(model, eo->GetTransform().entries, surface);
                 }
@@ -1149,6 +1182,16 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
             p.gi_sh1 = textures->returnTexture(s.gi_sh1);
             p.gi_debug = (uint32_t)std::max(0, std::min(5, config["rt_gi_debug"].toNumber<int>()));
             p.sky = textures->returnTexture(sky);
+            {
+                const LiveSky::Shade& shade = LiveSky::Shadows();
+                const TextureRef& map = scenegraph->sky->ShadeMap();
+                p.cloud_map = textures->returnTexture(map.valid() ? map : textures->GetBlankTextureRef());
+                memcpy(p.cloud_shade, shade.shade, sizeof(p.cloud_shade));
+                memcpy(p.cloud_shade_at, shade.at, sizeof(p.cloud_shade_at));
+                if (!map.valid()) {
+                    p.cloud_shade[3] = 0.0f;
+                }
+            }
             const vec3 sun_color = scenegraph->primary_light.color * scenegraph->primary_light.intensity;
             p.sun_color[0] = sun_color[0];
             p.sun_color[1] = sun_color[1];

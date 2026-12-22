@@ -133,6 +133,15 @@ struct Placed {  // an object's place: q as the levels have it, scale per axis
     }
 };
 
+// Each cluster's cards drawn in about their own middles
+std::vector<Tri> shrunk(std::vector<Tri> all, double k) {
+    for (Tri& t : all) {
+        const V3 m = (t.c[0].p + t.c[1].p + t.c[2].p) * (1.0 / 3.0);
+        for (Corner& c : t.c) c.p = m + (c.p - m) * k;
+    }
+    return all;
+}
+
 // Clusters left out, the others enlarged so that as much leaf is seen; the crown keeps its size
 std::vector<Tri> thinner(const std::vector<Tri>& all, int clusters, int want_tris, double most) {
     std::vector<double> area_of(clusters, 0); std::vector<int> count(clusters, 0); std::vector<V3> middle(clusters); std::vector<int> order(clusters);
@@ -288,6 +297,22 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
         Tree tree; tree.name = want.name; tree.height = whole.hi.y - origin.y; tree.trunk_radius = girth;
         const Box cb = box_of(crown->tris); tree.crown_radius = (cb.hi.x - cb.lo.x + cb.hi.z - cb.lo.z) / 4;
         bool written = true;
+        // What global illumination's rays meet in the crown's place, whatever its distance: a fifth of its clusters, solid,
+        // each card shrunk to what its picture's leaves cover (they are 14 to 30 % of it), so as much light comes through
+        double solid = 0.28; const char* gain = " r=\"1\" g=\"1\" b=\"1\"";
+        const std::string picture = node(crown->xml, "ColorMap");
+        if (picture.find("evergreen_sapling") != std::string::npos) { solid = 0.14; gain = " r=\"1.45\" g=\"1.75\" b=\"1.35\""; }  // (its picture is dark between the needles)
+        else if (picture.find("winter_bush") != std::string::npos) solid = 0.22;
+        else if (picture.find("dead_bleached") != std::string::npos) solid = 0.24;
+        std::vector<Tri> gi = shrunk(thinner(crown->tris, crown->clusters, std::max(250, (int)crown->tris.size() / 5), 2.2), std::sqrt(solid));
+        const V3 gi_middle = box_of(gi).middle();
+        for (Tri& t : gi) for (Corner& k : t.c) k.p = k.p - gi_middle;
+        written = written && write_obj(out + "/Data/Models/Forest/" + tree.name + "_gi.obj", gi);
+        auto with_gi = [&](std::string xml, const V3& c) {
+            const V3 d = gi_middle - c;
+            xml.insert(xml.rfind("</Object>"), "\t<GiModel x=\"" + fmt("%.4f", d.x) + "\" y=\"" + fmt("%.4f", d.y) + "\" z=\"" + fmt("%.4f", d.z) + "\"" + gain + ">Data/Models/Forest/" + tree.name + "_gi.obj</GiModel>\n");
+            return xml;
+        };
         auto part = [&](const char* what, const Group& g, std::vector<Tri> tris, int near_m, int far_m) {
             const V3 c = box_of(tris).middle();
             for (Tri& t : tris) for (Corner& k : t.c) k.p = k.p - c;
@@ -295,7 +320,7 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
             TreePart p; p.file = "Data/Objects/Forest/" + id + ".xml"; p.near_m = near_m; p.far_m = far_m; p.tris = (int)tris.size();
             p.centre[0] = c.x - origin.x; p.centre[1] = c.y - origin.y; p.centre[2] = c.z - origin.z;
             for (int k = 0; k < 3; ++k) p.tint[k] = g.tint[k] / std::max(g.area, 1e-9);
-            written = written && write_obj(out + "/" + model, tris) && write_text(out + "/" + p.file, object_xml(g.xml, model, near_m, far_m));
+            written = written && write_obj(out + "/" + model, tris) && write_text(out + "/" + p.file, &g == crown ? with_gi(object_xml(g.xml, model, near_m, far_m), c) : object_xml(g.xml, model, near_m, far_m));
             tree.parts.push_back(p);
         };
         part("trunk", *trunk, trunk->tris, 0, 1000);  // (as far as one sees: crowns on the horizon hung in the air)
@@ -305,7 +330,7 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
         std::vector<Tri> mid = thinner(crown->tris, crown->clusters, std::max(250, (int)crown->tris.size() / 5), 2.2); round_light(&mid, 0.65);
         std::vector<Tri> away = thinner(crown->tris, crown->clusters, 100, 4.0); round_light(&away, 0.8);
         part("leaves", *crown, leaves, 0, kMid);
-        written = written && write_text(out + "/Data/Objects/Forest/" + tree.name + "_leaves_whole.xml", object_xml(crown->xml, "Data/Models/Forest/" + tree.name + "_leaves.obj", 0, 0));  // (the same at any distance: an arena's)
+        written = written && write_text(out + "/Data/Objects/Forest/" + tree.name + "_leaves_whole.xml", with_gi(object_xml(crown->xml, "Data/Models/Forest/" + tree.name + "_leaves.obj", 0, 0), box_of(leaves).middle()));  // (the same at any distance: an arena's)
         part("leaves_mid", *crown, mid, kMid, kFar); part("far", *crown, away, kFar, 0); part("far_only", *crown, away, 0, 0);
         if (!written) return stop("can't write under " + out);
         trees.push_back(tree);

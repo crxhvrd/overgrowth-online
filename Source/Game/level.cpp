@@ -556,6 +556,15 @@ void Level::Execute(std::string code) {
     }
 }
 
+ASContext* Level::TestContext(const std::string& name) {
+    for (auto& hasc : as_contexts_) {
+        if (name.empty() || hasc.context_name == name) {
+            return hasc.ctx;
+        }
+    }
+    return nullptr;
+}
+
 void Level::ExecuteIn(const std::string& context_name, const std::string& code) {
     for (auto& hasc : as_contexts_) {
         if (hasc.context_name == context_name && hasc.ctx) {
@@ -600,6 +609,15 @@ void Level::Message(const std::string& msg) {
 
     if (msg.compare(0, 7, "oo_sky ") == 0) {
         SetWeatherSky(msg.substr(7));
+        return;
+    }
+    // Overgrowth Online: "oo_clouds <weather>" (LiveSky::SetWeather), answered "oo_clouds_set" where
+    // the sky is a live one: the weather then leaves the sky's own pictures alone
+    if (msg.compare(0, 10, "oo_clouds ") == 0) {
+        if (scenegraph != nullptr && scenegraph->sky != nullptr && scenegraph->sky->live.Running()) {
+            scenegraph->sky->live.SetWeather(msg.substr(10));
+            Message("oo_clouds_set");
+        }
         return;
     }
 

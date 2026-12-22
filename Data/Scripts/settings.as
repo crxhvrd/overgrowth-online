@@ -22,6 +22,8 @@
 //
 //-----------------------------------------------------------------------------
 
+#include "camera_presets.as"
+
 const int kInvalidControllerButton = -1234; // Banking on controllers never having 1234 axes
 const int kInvalidKeyboardButton = -1;
 const int kInvalidMouseButton = -1;
@@ -413,6 +415,16 @@ void AddGraphicsScreen(){
     array<string> detail_object_options = {"Off", "Low", "Medium", "High"};
     AddDropDown("Detail objects", settings_content, DropdownConfiguration( detail_object_config_values, detail_object_options, detail_object_config_variables ), "*");
 
+    if(GetConfigValueString("renderer") == "vulkan") {  // (Overgrowth Online: generated maps' moving clouds, Graphics/clouds.h)
+        array<int> cloud_values = { 0, 1, 2, 3 };
+        array<string> cloud_options = { "Still sky", "Low", "Medium", "High" };
+        AddDropDown("Clouds on generated maps", settings_content, DropdownConfiguration(cloud_values, cloud_options, "clouds"));
+    }
+
+    array<int> colour_values = { 0, 1 };  // (Overgrowth Online: post.frag's PhotoLook, or its film's curve)
+    array<string> colour_options = { "Photorealistic", "Filmic" };
+    AddDropDown("Colours on generated maps", settings_content, DropdownConfiguration(colour_values, colour_options, "colour_preset"));
+
     AddSlider("Motion Blur", settings_content, "motion_blur_amount", 1.0f);
 
     // (the old Advanced tab's, two columns: the shorter names left, the longer right, a
@@ -686,30 +698,12 @@ void AddHUDScreen(){
 }
 
 const array<string> kCameraPages = {"View", "Feel", "Dynamic", "Finishers"};
-const array<string> kCameraPresets = {"Classic", "Close", "Action", "Cinematic", "Tactical"};
-const array<string> kCameraPresetValues = {"",
-    "ocam_distance=1.5,ocam_height=0.05,ocam_shoulder=0.35,chase_camera_fov=80",
-    "ocam_distance=2.4,ocam_speed_pull=0.6,ocam_fight_pull=0.6,ocam_speed_fov=10,chase_camera_fov=95",
-    "ocam_distance=3.2,ocam_height=0.15,ocam_shoulder=0.3,ocam_rot_smooth=0.85,ocam_follow_smooth=0.9,ocam_swing=0.5,ocam_shake=0.5,chase_camera_fov=70",
-    "ocam_distance=4.5,ocam_height=0.8,ocam_fight_pull=0.8,ocam_lock=0.4,chase_camera_fov=90"};
-// What a preset sets back first: the view and the feel
-const string kCameraClassic = "ocam_distance=2,ocam_height=0,ocam_shoulder=0,chase_camera_fov=90,ocam_aim_dist=0.25,ocam_speed_pull=0," +
-    "ocam_fight_pull=0,ocam_speed_fov=0,ocam_rot_smooth=0.5,ocam_follow_smooth=0.8,ocam_zoom_smooth=0.95,ocam_shake=1,ocam_lock=0,ocam_swing=0,ocam_radius=0.15";
-
-void SetKeys(const string &in values) {
-    array<string>@ pairs = values.split(",");
-    for(uint i = 0; i < pairs.length(); ++i) {
-        array<string>@ pair = pairs[i].split("=");
-        if(pair.length() == 2) SetConfigValueFloat(pair[0], atof(pair[1]));
-    }
-}
-
 void AddCameraScreen(){
     current_screen = "Camera";
 
     AddPages(kCameraPages);
     if(settings_page == "View") {
-        AddButtonRow(kCameraPresets, "camera_preset", "");
+        AddButtonRow(CameraNames(), "camera_preset", CameraNow());
         AddUnitSlider("Distance", settings_content, Option("ocam_distance", 2.0f), 0.8f, 8.0f, 40.0f, 400.0f, "%");
         AddUnitSlider("Height", settings_content, Option("ocam_height", 0.0f), -0.3f, 1.5f, -30.0f, 150.0f, " cm");
         AddUnitSlider("Over the shoulder", settings_content, Option("ocam_shoulder", 0.0f), -1.0f, 1.0f, -100.0f, 100.0f, " cm");
@@ -732,7 +726,8 @@ void AddCameraScreen(){
         AddCheckBox("Play in first person", settings_content, Option("ocam_fp", false));
         array<int> key_values = {0, 1, 2, 3, 4};
         array<string> key_names = {"None", "V", "H", "C", "F6"};
-        AddDropDown("Key that switches it", settings_content, DropdownConfiguration(key_values, key_names, Option("ocam_fp_key", 1)));
+        AddDropDown("Key that switches views", settings_content, DropdownConfiguration(key_values, key_names, Option("ocam_fp_key", 1)));
+        AddCheckBox("It goes through the presets too", settings_content, Option("ocam_key_presets", true));
         AddUnitSlider("Its field of view", settings_content, Option("ocam_fp_fov", 95.0f), 60.0f, 120.0f, 60.0f, 120.0f, " deg");
         AddUnitSlider("Head motion", settings_content, Option("ocam_fp_bob", 0.5f), 0.0f, 1.0f, 0.0f, 100.0f, "%");
     } else if(settings_page == "Dynamic") {
@@ -808,6 +803,7 @@ void AddInsaneScreen(){
         AddCheckBox("Judge every dodge", dual_columns.left, Option("aio_exit_judgment", true), 0.0f);
         AddCheckBox("Learn what you do next", dual_columns.right, Option("aio_learn_habits", false), 0.0f);
         AddCheckBox("Team roles", dual_columns.left, Option("aio_team_roles", true), 0.0f);
+        AddCheckBox("Know wolves", dual_columns.right, Option("aio_wolf_sense", true), 0.0f);
     }
     settings_content.append(dual_columns.main);
     AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
@@ -1035,11 +1031,7 @@ void ProcessSettingsMessage(IMMessage@ message){
             SwitchSettingsScreen(current_screen);
         }
         else if( message.name == "camera_preset" ){
-            int preset = kCameraPresets.find(message.getString(0));
-            if(preset >= 0) {
-                SetKeys(kCameraClassic);
-                SetKeys(kCameraPresetValues[preset]);
-            }
+            UseCamera(message.getString(0));
             SwitchSettingsScreen(current_screen);
         }
         else if( message.name == "reset_page" ){

@@ -32,4 +32,7 @@ bool Running();
 // function, for the samples it was in ("focus_callers", "focus_scripts")
 Json::Value Result(int top, const std::string& focus = std::string());
 
+// The functions that led here, the nearest first (Windows, with the PDB; slow the first time)
+std::string Callers();
+
 }  // namespace Sampler

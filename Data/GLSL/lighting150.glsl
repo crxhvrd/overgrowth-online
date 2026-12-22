@@ -293,7 +293,13 @@ vec3 UnpackTanNormal(const vec4 normalmap) {
 }
 
 vec3 GetDirectColor(const float intensity) {
-    return primary_light_color.xyz * intensity;
+    #if defined(NATURAL)
+        // Overgrowth Online: a summer day's sun: strong and nearly white (not the moon, which is dim)
+        float sun_luma = dot(primary_light_color.xyz, vec3(0.2126, 0.7152, 0.0722)), sun_day = smoothstep(0.25, 0.90, sun_luma);
+        return mix(primary_light_color.xyz, vec3(sun_luma), 0.35 * sun_day) * (intensity * (1.0 + 1.40 * sun_day));
+    #else
+        return primary_light_color.xyz * intensity;
+    #endif
 }
 
 vec3 LookupCubemap(const mat3 obj2world_mat3,

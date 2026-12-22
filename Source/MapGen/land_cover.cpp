@@ -238,7 +238,8 @@ struct Cliffs {
         bool fault = x + .53f * z > 278 + 63 * noise(float(x), float(z), 153, l.key + 92);
         if ((int(l.key % 10) == side) != fault) {
             if (model == Capital || model == Slope) model = PaleShelf;
-            else if (model == Pillar || model == Boulder) model = PaleTower;
+            else if (model == Boulder) model = (x * 7 + z * 13) % 4 ? Pale : PaleTower;  // (the flat one alone, in a row, was a stack of pancakes)
+            else if (model == Pillar) model = PaleTower;
             else model = Pale;
         }
         bool shade = l.height(x + 9.f, z + 9.f) > c.y + 7;
@@ -419,7 +420,7 @@ struct Cliffs {
                 float offset = spread + roll(rng, -.27f, .27f) * (run + 2);
                 float x = f.x + run * f.nx - offset * f.nz, z = f.z + run * f.nz + offset * f.nx;
                 if (std::abs(x) > 510 || std::abs(z) > 510 || l.cell(grid(x), grid(z)).slope > 1.1f) break;
-                if (!put(j == 0 ? Block : Boulder, x, z, yaw + roll(rng, -1, 1), size, .39f, Stone)) break;
+                if (!put(j == 0 ? Block : Boulder, x, z, j ? roll(rng, -3.14f, 3.14f) : yaw + roll(rng, -1, 1), size, roll(rng, .36f, .58f), Stone)) break;
                 run += .63f * size;
                 size *= roll(rng, .54f, .84f);
             }
@@ -458,7 +459,8 @@ struct Cliffs {
                 float v = z + along * steady::cos(angle) - across * steady::sin(angle);
                 float h = size * (1 - .68f * j / n);
                 int type = j == 0 ? (i ? Block : Facade) : rng.chance(50) ? Pillar : Boulder;
-                if (!put(type, u, v, angle, h, .46f, Stone)) break;
+                // (each lies its own way: the same boulder in a row at one angle read as a stack of pancakes)
+                if (!put(type, u, v, j ? roll(rng, -3.14f, 3.14f) : angle, h * (j ? roll(rng, .6f, 1.15f) : 1), roll(rng, .4f, .58f), Stone)) break;
             }
             if (finishGroup(first)) ++count;
         }
@@ -695,7 +697,7 @@ struct Details {
                     Elder };
         const char* names[] = {"Camp", "Field", "Grave", "Bones", "Statue", "Stone circle", "Old elm"};
         Site order[] = {Camp, Field, Grave, Bones, Statue, Ring, Elder};
-        int count = rng.range(3, 6);
+        int count = rng.range(3, 6) + int(l.landmarks.size());  // (besides the wonder and the places)
         for (int k = 6; k > 0; --k) std::swap(order[k], order[rng.range(0, k)]);
         for (auto site : order) {
             if (int(l.landmarks.size()) == count) break;
@@ -821,6 +823,173 @@ struct Details {
                         put(root, x + 1.8f * steady::sin(a), z + 1.8f * steady::cos(a), a, .87f, .26f);
                     }
                     break;
+            }
+        }
+    }
+
+    // Places nobody made, met on the walk: old giants, a windthrow, a glade, a boulder field, a dead stand, a hollow of ferns
+    void wild() {
+        enum Site { Giants,
+                    Windthrow,
+                    Glade,
+                    Boulders,
+                    Snags,
+                    Hollow };
+        static const char* const names[] = {"Old giants", "Windthrow", "Glade", "Boulder field", "Dead stand", "Fern hollow"};
+        static const float rooms[] = {17, 17, 15, 14, 12, 10};
+        int order[] = {Giants, Windthrow, Glade, Boulders, Snags, Hollow, Giants, Boulders, Hollow};
+        for (int k = 8; k > 0; --k) std::swap(order[k], order[rng.range(0, k)]);
+        const int count = rng.range(6, 9);
+        for (int site : order) {
+            if (int(l.landmarks.size()) >= count) break;
+            if (!l.baked && (site == Giants || site == Snags)) continue;
+            const float room = rooms[site];
+            Point best{};
+            float score = -1e6f;
+            for (int j = 0; j < 1500; ++j) {
+                const int from = rng.range(17, int(l.route.path.size()) - 18);
+                const Point p = beside(l, from, roll(rng, room * .7f + 5, room + 34) * (rng.chance(50) ? 1 : -1));
+                if (max(std::abs(p.x), std::abs(p.z)) > wall - 12) continue;
+                auto& c = l.cell(grid(p.x), grid(p.z));
+                if (c.reserved || c.blocked || c.opening < 5 || c.bank < room * .6f || c.brook < 5 || c.slope > .42f) continue;
+                const float d = distanceToPath(l, p.x, p.z);
+                if (d < room * .55f + 3) continue;
+                bool free = true;
+                for (auto& m : l.landmarks)
+                    if (len(p.x - m.site.x, p.z - m.site.z) < 62) free = false;
+                if (!free) continue;
+                int bad = 0, all = 0;
+                for (int u = -int(room); u <= room; u += 3)
+                    for (int v = -int(room); v <= room; v += 3) {
+                        auto& soil = l.cell(grid(p.x) + u, grid(p.z) + v);
+                        ++all;
+                        bad += soil.blocked || soil.reserved || soil.slope > .6f || soil.bank < 1;
+                    }
+                if (bad * 5 > all) continue;
+                float fit = roll(rng) - .035f * d - 2 * c.slope;
+                if (site == Giants || site == Windthrow || site == Hollow || site == Glade) fit += 1.6f * c.forest;
+                if (site == Hollow) fit += 1.4f * c.wet;
+                if (site == Boulders) fit += .8f * c.slope + .5f * (1 - c.forest);
+                if (site == Snags) fit += .5f * c.wet + .4f * c.forest;
+                if (fit > score) best = {p.x, l.height(p.x, p.z), p.z}, score = fit;
+            }
+            if (score < -1e5f) continue;
+            const float x = best.x, z = best.z, yaw = angle();
+            l.landmarks.push_back({names[site], best});
+            // (a ragged edge and trees up to it, not a mown circle)
+            auto open = [&](float radius) {
+                const int r = int(radius + 6);
+                for (int v = -r; v <= r; ++v)
+                    for (int u = -r; u <= r; ++u) {
+                        const int a = std::clamp(grid(x) + u, -H, H - 1), b = std::clamp(grid(z) + v, -H, H - 1);
+                        const float d = len(a - x, b - z) + 4 * noise(float(a), float(b), 9, l.key + 74);
+                        auto& c = l.cells[at(a, b)];
+                        if (d < radius) c.reserved = true;
+                        c.forest *= smooth(.45f * radius, radius + 1, d);
+                    }
+            };
+            auto spot = [&](float lo, float hi) {
+                const float a = angle(), d = hi * std::sqrt(roll(rng, sq(lo / hi), 1));
+                return Point{x + d * steady::cos(a), 0, z - d * steady::sin(a)};
+            };
+            auto grow = [&](int model, Point p, float scale) {
+                auto& c = l.cell(grid(p.x), grid(p.z));
+                if (c.blocked || c.trunk || c.slope > .7f || c.bank < 4 || c.brook < 3 || c.opening < 4 || distanceToPath(l, p.x, p.z) < 4.8f + trees[model].trunk * scale) return false;
+                const float turn = .5f * angle();
+                l.objects.push_back({Tree, model, {p.x, l.height(p.x, p.z) - .25f, p.z}, scale, trees[model].crown * scale, trees[model].height * scale, steady::sin(turn), steady::cos(turn), roll(rng, .84f, 1), false});
+                for (int v = -1; v <= 1; ++v)
+                    for (int u = -1; u <= 1; ++u) l.cells[at(grid(p.x) + u, grid(p.z) + v)].reserved = true;
+                l.cells[at(grid(p.x), grid(p.z))].trunk = true;
+                return true;
+            };
+            const bool firs = roll(rng) < sat(.3f + l.look.fir);
+            switch (site) {
+                case Giants: {  // three to five far older than the wood round them, roots over the ground, their young beneath
+                    const int n = rng.range(3, 5);
+                    for (int k = 0; k < n; ++k) {
+                        const float a = yaw + 6.2832f * k / n + roll(rng, -.3f, .3f), d = k ? roll(rng, 8, 13) : 1.5f, s = firs ? roll(rng, 1.05f, 1.35f) : roll(rng, .52f, .74f);
+                        const Point p{x + d * steady::cos(a), 0, z - d * steady::sin(a)};
+                        if (!grow(firs ? 4 : 1, p, s)) continue;
+                        const float girth = trees[firs ? 4 : 1].trunk * s;
+                        for (int i = 0; i < 4; ++i) {
+                            const float b = a + 1.5708f * i + roll(rng, -.4f, .4f), e = girth + roll(rng, .7f, 1.1f);
+                            put(i % 2 ? root : rootRot, p.x + e * steady::sin(b), p.z + e * steady::cos(b), b, roll(rng, .5f, .8f), .27f, .8f);
+                            clump(rng.chance(50) ? fern : fernTall, p.x + (e + 2) * steady::sin(b + .6f), p.z + (e + 2) * steady::cos(b + .6f), 3, 1.5f, .8f);
+                        }
+                    }
+                    const Point p = spot(3, 9);
+                    put(l.cell(grid(x), grid(z)).wet > .45f ? logMoss : logRot, p.x, p.z, angle(), roll(rng, .3f, .42f), .29f);
+                    break;
+                }
+                case Windthrow: {  // one storm laid them all one way
+                    open(room);
+                    for (int k = 0; k < 9; ++k) {
+                        const Point p = spot(0, room);
+                        const float a = yaw + roll(rng, -.28f, .28f), s = roll(rng, .24f, .44f), r = .47f * logMoss.depth * s;
+                        const bool moss = rng.chance(55);
+                        if (!put(k % 3 == 2 ? (moss ? logSmall : logBroken) : moss ? logMoss : logRot, p.x, p.z, a, k % 3 == 2 ? roll(rng, .6f, .9f) : s, .28f)) continue;
+                        const float u = p.x + r * steady::cos(a), v = p.z - r * steady::sin(a);
+                        if (k % 3 != 2) put(moss ? root : rootRot, u, v, a + 1.57f, roll(rng, .55f, .75f), .24f, 1.6f);
+                        clump(rng.chance(50) ? fern : ground, p.x + 1.5f, p.z - 1, 4, 2, .8f);
+                        clump(rng.chance(50) ? models[Young] : models[Sapling], u - 2, v + 2, 3, 2.4f, firs ? .8f : 1.7f);
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        const Point p = spot(4, room);
+                        put(k % 2 ? stump : stumpRot, p.x, p.z, angle(), roll(rng, .2f, .34f), .15f, .75f, .1f);
+                    }
+                    for (int k = 0; k < 10; ++k) {
+                        const Point p = spot(0, room);
+                        put(k % 2 ? bough : snapped, p.x, p.z, angle(), roll(rng, .3f, .7f), .16f);
+                    }
+                    break;
+                }
+                case Glade: {  // sun on the ground: flowers (flowers()), one old trunk, saplings along the edge
+                    open(room);
+                    put(logMoss, x + roll(rng, -4, 4), z + roll(rng, -4, 4), yaw, roll(rng, .3f, .42f), .3f);
+                    if (rng.chance(60)) put(models[MossBoulder], x + roll(rng, -7, 7), z + roll(rng, -7, 7), angle(), roll(rng, .4f, .8f), .3f, .8f, .4f);
+                    for (int k = 0; k < 9; ++k) {
+                        const Point p = spot(room * .75f, room + 2);
+                        clump(k % 3 == 0 ? models[Sapling] : k % 3 == 1 ? honey : fernTall, p.x, p.z, 4, 2.2f, k % 3 == 0 ? 1.8f : 1);
+                    }
+                    break;
+                }
+                case Boulders: {  // let down by the ice, half in the ground, the small ones round the large
+                    open(room * .8f);
+                    for (int k = 0; k < 17; ++k) {
+                        const Point p = k ? spot(2, room) : Point{x, 0, z};
+                        const float s = k == 0 ? 1 : k < 5 ? roll(rng, .42f, .8f) : roll(rng, .2f, .42f);
+                        const bool dressed = k % 3 == 0 ? put(craglet, p.x, p.z, angle(), s * .62f, .28f, roll(rng, .75f, 1), .6f)
+                                                        : put(models[MossBoulder], p.x, p.z, angle(), s * 1.25f, .29f, roll(rng, .7f, 1), .5f);
+                        if (!dressed) continue;
+                        for (int i = 0; i < 3; ++i) {
+                            const float a = angle(), d = 3.4f * s + roll(rng, .2f, 1.6f);
+                            put(i ? flat : pebble, p.x + d * steady::cos(a), p.z - d * steady::sin(a), angle(), roll(rng, .25f, .6f), .29f);
+                        }
+                        clump(rng.chance(50) ? fern : straw, p.x + 2.6f * s, p.z + 1.9f * s, 3, 1.4f, .85f);
+                    }
+                    break;
+                }
+                case Snags: {  // drowned or burnt long ago, still standing
+                    const int n = rng.range(4, 7);
+                    for (int k = 0; k < n; ++k) grow(firs ? 5 : 2, spot(1, room), firs ? roll(rng, .45f, .75f) : roll(rng, .5f, .85f));
+                    for (int k = 0; k < 5; ++k) {
+                        const Point p = spot(1, room);
+                        if (k < 2) put(snag, p.x, p.z, angle(), roll(rng, .2f, .36f), .15f, .85f, .1f);
+                        else put(k % 2 ? logBroken : stumpRot, p.x, p.z, angle(), k % 2 ? roll(rng, .5f, .8f) : .3f, .18f, .8f);
+                        clump(k % 2 ? straw : fern, p.x + 1.4f, p.z, 5, 1.8f, 1);
+                    }
+                    break;
+                }
+                case Hollow: {  // ferns to the waist, a mossy trunk under them
+                    put(logMoss, x, z, yaw, roll(rng, .28f, .4f), .3f);
+                    for (int k = 0; k < 24; ++k) {
+                        const Point p = spot(1, room);
+                        clump(k % 4 ? fernTall : fern, p.x, p.z, 5, 2, roll(rng, .8f, 1.15f));
+                    }
+                    const Point p = spot(3, room);
+                    put(stump, p.x, p.z, angle(), .32f, .16f, .8f, .1f);
+                    break;
+                }
             }
         }
     }
@@ -1002,10 +1171,12 @@ static void place(Land& l) {
         const auto& c = l.cell(grid(x), grid(z));
         if (c.blocked || c.reserved || c.wear > .2f || c.slope > .83f || c.bank < 4 || c.brook < 2 || c.opening < 2 || c.trail < 4) continue;
         bool lone = c.forest < .35f;
-        if (roll(r) > c.forest * .97f + .0016f + .016f * (1 - smooth(5, 15, c.bank))) continue;
+        // (in the open: copses, with single trees of any age between them, not one young tree every so often)
+        const float copse = smooth(.34f, .62f, noise(x, z, 34, l.key + 75));
+        if (roll(r) > c.forest * .97f + .0009f + .07f * copse * (1 - c.stone) + .016f * (1 - smooth(5, 15, c.bank))) continue;
         int a = int(x + 512) / 8, b = int(z + 512) / 8;
         bool free = true;
-        bool large = !c.ledge && !lone && roll(r) < l.look.old;
+        bool large = !c.ledge && roll(r) < l.look.old * (lone ? 1.3f : 1);
         bool young = !large && r.chance(23);
         float spacing = large ? 9.3f : young ? 4.6f
                                              : roll(r, 5.8f, 7.7f);
@@ -1015,6 +1186,8 @@ static void place(Land& l) {
                     auto p = l.objects[n].foot;
                     float room = l.objects[n].height > 20 ? 9.f : l.objects[n].height > 13 ? 6.4f
                                                                                            : 4.8f;
+                    // (two old broad crowns keep apart: grown into each other they were the dearest view there is for the light rays)
+                    if (large && l.objects[n].kind == Tree && l.objects[n].model == 1) room = 14;
                     if (sq(p.x - x) + sq(p.z - z) < sq(max(spacing, room))) free = false;
                 }
         if (!free) continue;
@@ -1031,7 +1204,8 @@ static void place(Land& l) {
         float scale = model == 1 ? roll(r, .35f, .49f) : model == 4 ? roll(r, .63f, .89f)
                                                                     : roll(r, .72f, 1.24f);
         if (model >= 5) scale = large ? .72f : roll(r, .44f, .64f);
-        if (c.ledge || lone || young) scale *= .64f;
+        if (c.ledge || young) scale *= .64f;
+        else if (lone) scale *= roll(r, .7f, 1.1f);
         float height = trees[model].height * scale, radius = trees[model].crown * scale;
         if (!l.baked) {
             model = fir ? Young : distance < 68 ? Deciduous
@@ -1049,14 +1223,16 @@ static void place(Land& l) {
         l.cells[at(grid(x), grid(z))].trunk = true;
         ++placed;
     }
-    for (int i = 0; i < 48000; ++i) {
-        float x = roll(r, -380, 380), z = roll(r, -380, 380);
+    for (int i = 0; i < 74000; ++i) {
+        float x = roll(r, -470, 470), z = roll(r, -470, 470);
         const auto& c = l.cell(grid(x), grid(z));
         if (c.blocked || c.reserved || c.trunk || c.wear > .2f || c.opening < 3 || c.trail < 5 || c.bank < 1.5f || c.slope > .65f) continue;
         float sun = l.cell(grid(x + 5), grid(z + 5)).forest;
         float edge = sat(l.cell(grid(x - 5), grid(z - 5)).forest - sun);
         edge *= smooth(-.53f, .24f, noise(x, z, 16, l.key + 88));
         float pocket = c.ledge ? .45f : .17f * c.runoff;
+        // (scrub round the copses and in patches of its own on open slopes)
+        pocket += .10f * smooth(.2f, .6f, noise(x, z, 34, l.key + 75)) + .16f * smooth(.42f, .7f, noise(x, z, 19, l.key + 76)) * (1 - c.forest);
         if (roll(r) > .85f * edge + .006f * c.forest + .19f * (1 - smooth(6, 15, c.bank)) + pocket + .002f) continue;
         int id = r.chance(25) ? Sapling : r.chance(60) ? Bush : Short;
         float scale = id == Sapling ? roll(r, .8f, 2.3f) : roll(r, .29f, .75f);
@@ -1120,12 +1296,17 @@ static void flowers(Land& l) {
     vector<uint8_t> taken(N * N);
     for (int i = 0; i < int(3800 * l.look.flowers); ++i) {
         int x = rng.range(-400, 400), z = rng.range(-400, 400);
-        if (i < 480) {
+        if (i < int(l.landmarks.size()) * 3) {
+            auto& m = l.landmarks[i / 3];
+            if (std::string(m.name) != "Glade") continue;
+            x = grid(m.site.x) + rng.range(-8, 8);
+            z = grid(m.site.z) + rng.range(-8, 8);
+        } else if (i < 480) {
             const Point p = beside(l, rng.range(0, int(l.route.path.size()) - 1), float(rng.range(-54, 54)));
             x = grid(p.x);
             z = grid(p.z);
         }
-        if (taken[at(x, z)] || l.masks[Grass][at(x, z)] < 125) continue;
+        if (taken[at(x, z)] || l.masks[Grass][at(x, z)] < 125 || l.weight[3 * at(x, z)] < 150) continue;
         int pick = rng.range(0, 99);
         Layer colour = !l.baked || pick > 95 ? Bloom : pick < 44 ? Yellow
                                                    : pick < 82   ? White
@@ -1146,7 +1327,7 @@ static void flowers(Land& l) {
                 float f = noise(float(x + u), float(z + v), 5, l.key + 54);
                 float density = smooth(.98f, .23f, d + .39f * f) * smooth(-.8f, .2f, f);
                 density *= smooth(1, 5, c.opening) * smooth(2, 5, c.trail) * (1 - c.wear);
-                l.masks[colour][j] = uint8_t(density * l.masks[Grass][j]);
+                l.masks[colour][j] = uint8_t(.8f * density * l.masks[Grass][j]);
             }
     }
 }
@@ -1178,16 +1359,20 @@ static void paint(Land& l) {
             float cover = max(.87f * c.forest, shade[i]);
             float leaves = (1 - rock - shore) * cover;
             float grass = sat(1 - rock - shore - leaves);
-            float light = 1 + .14f * a + .1f * b + .07f * f - .12f * shade[i] - .4f * bed;
+            // (tussocks and low scrub: beyond the last grass drawn, a slope was smooth as felt)
+            const float tuft = noise(float(x), float(z), 2.1f, l.key + 77), scrub = smooth(.3f, .65f, noise(float(x), float(z), 6.5f, l.key + 78) + .35f * tuft) * smooth(-.3f, .4f, noise(float(x), float(z), 47, l.key + 79));
+            float light = 1 + .14f * a + .1f * b + .09f * f - .12f * shade[i] - .4f * bed + (1 - shore) * (.17f * tuft - .3f * scrub * grass);
             float wet = c.wet * (1 - worn);
             auto channel = [&](int j, float meadow, float wood, float cliff, float beach) {
                 meadow *= j == 0 ? l.look.meadow.x : j == 1 ? l.look.meadow.y : l.look.meadow.z;
                 l.colour[3 * i + j] = uint8_t(light * (grass * meadow + leaves * wood + rock * cliff + shore * beach));
             };
+            // How dry the meadow is there, -1 lush to 1 straw: broad, then ragged at its edges; on slopes and brows more
+            const float parched = std::clamp(1.1f * a + .5f * b + .4f * f + .7f * smooth(.12f, .55f, c.slope) - .9f * wet - .35f + .8f * l.look.dry, -1.f, 1.f), straw = max(0.f, parched), lush = max(0.f, -parched);
             // (meadow: no brighter than the grass that stands on it, or it glows and turns the haze green)
-            channel(0, 62 - 12 * wet, 42, 96, 90 - 26 * wet + 13 * worn);
-            channel(1, 73 - 5 * wet, 44, 92, 82 - 23 * wet - 2 * worn);
-            channel(2, 28 + 2 * wet, 25, 85, 71 - 18 * wet - 19 * worn);
+            channel(0, 62 - 12 * wet + 13 * straw - 9 * lush, 47 + 5 * b, 96, 90 - 26 * wet + 13 * worn);
+            channel(1, 73 - 5 * wet + 2 * straw - 5 * lush, 41 + 2 * b, 92, 82 - 23 * wet - 2 * worn);
+            channel(2, 28 + 2 * wet + 5 * straw - 4 * lush, 26, 85, 71 - 18 * wet - 19 * worn);
             l.weight[3 * i] = uint8_t(255 * grass);
             l.weight[3 * i + 1] = uint8_t(255 * rock);
             l.weight[3 * i + 2] = uint8_t(255 * leaves);
@@ -1195,17 +1380,25 @@ static void paint(Land& l) {
             float clear = smooth(1.6f, 4, c.trail) * smooth(-1, 4, c.opening) * (1 - c.wear);
             float dry = c.rock > .25f ? 0 : smooth(1, 3, c.bank) * smooth(0, 1, c.brook);
             float field = grass * dry;
-            mask(Grass, field * (.83f + .18f * f + .15f * b) * (.47f + .53f * clear) * (1 - c.wear));
-            mask(Tall, field * clear * smooth(.04f, .61f, b + .35f * f + wet * .48f));
             float edge = 4 * cover * (1 - cover);
+            // (the turf is closed: thinner only where it is trodden, under trees in patches of light)
+            mask(Grass, dry * (1 - rock - shore) * (grass * (1.02f + .1f * f - .3f * straw) + .5f * leaves * smooth(.1f, .7f, b + .5f * f)) * (.75f + .25f * clear) * smooth(.8f, .15f, c.wear));
+            mask(Sprigs, dry * (1 - rock) * (1 - .8f * shore) * (grass + .35f * leaves * smooth(-.2f, .6f, b + .5f * f)) * smooth(1.f, .2f, c.wear + .25f * f));
+            mask(Tall, field * clear * (smooth(-.25f, .55f, b + .45f * f + wet * .48f + .5f * lush - .8f * straw) + .5f * edge));
             float reed = smooth(7 + 9 * l.look.reeds, 2, min(c.bank, c.brook * 2)) * smooth(-.29f, .58f, b + .56f * f);
             float thin = smooth(.31f, .84f, c.slope) * smooth(.58f, .2f, wet) * grass;
-            mask(Brush, dry * clear * (reed + .64f * thin + .5f * l.look.dry * grass * smooth(-.2f, .4f, b)));
-            mask(Tufts, dry * clear * (.67f * reed + thin + l.look.dry * grass) * smooth(-.5f, .53f, f - a));
-            mask(Herbs, dry * clear * (.56f * leaves + .32f * edge) * smooth(-.3f, .51f, b + f));
-            mask(Ferns, l.look.ferns * leaves * clear * dry * smooth(.02f, .76f, -b + .6f * wet));
+            // (dry grass comes in by the ground's own dryness, so what stands and what it stands on turn together)
+            mask(Brush, dry * clear * (reed + .5f * thin + grass * (.25f + .75f * straw) * smooth(-.45f, .5f, f - b) + .3f * leaves * smooth(.1f, .7f, -f)));
+            mask(Tufts, dry * clear * (.67f * reed + .6f * thin + grass * smooth(.18f, .8f, straw + .25f * f)) * smooth(-.6f, .4f, f - b));
+            mask(Herbs, dry * clear * (.8f * leaves + .4f * edge) * smooth(-.15f, .55f, b + f) + .25f * field * clear * lush);
+            // (ferns in colonies, some of them a whole hollow)
+            const float colony = noise(float(x), float(z), 21, l.key + 81);
+            mask(Ferns, l.look.ferns * leaves * clear * dry * smooth(.02f, .4f, colony + .3f * f + .45f * wet));
+            mask(Leaves, dry * leaves * (1 - rock - shore) * (.8f + .3f * f) * (.55f + .45f * clear));
+            mask(Bushes, dry * clear * (.75f * edge * smooth(-.1f, .5f, b + .4f * colony) + .5f * leaves * smooth(.15f, .6f, -colony + .4f * f)));
+            mask(Weeds, dry * clear * (.5f * edge + .3f * field * smooth(.1f, .7f, b - a) + .4f * leaves * smooth(.2f, .6f, f - colony)));
             mask(Gravel, dry * (clear * (shore + .42f * rock) + worn * (.62f + .31f * b)) * (.8f + .2f * f));
-            mask(Litter, clear * dry * leaves * smooth(0, .77f, a + .33f * f));
+            mask(Litter, clear * dry * leaves * smooth(-.5f, .5f, a + .6f * f));
         }
     flowers(l);
 }
@@ -1224,7 +1417,11 @@ void populate(Land& l) {
     Details details(l);
     details.path();
     details.banks();
-    details.landmarks();
+    if (l.structures) {
+        places(l);
+        details.landmarks();
+    } else
+        details.wild();
     details.windfalls();
     place(l);
     rootMounds(l);

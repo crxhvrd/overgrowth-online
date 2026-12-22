@@ -21,6 +21,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "ascontext.h"
+#include <Testing/test_bridge.h>
 #include <Testing/sampler.h>
 #include <Threading/job_system.h>
 
@@ -73,6 +74,10 @@ ASContext::ASContext(const char *name, const ASData &as_data) : scenegraph(as_da
     engine->SetEngineProperty(asEP_ALLOW_MULTILINE_STRINGS, true);
     engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, true);
     engine->SetEngineProperty(asEP_OPTIMIZE_BYTECODE, true);
+    // Overgrowth Online: without it every statement starts with an instruction only a line callback
+    // (the script debugger) needs. Loops keep theirs. OGMP_AS_LINE_CUES=1: as before
+    static const bool line_cues = getenv("OGMP_AS_LINE_CUES") && strcmp(getenv("OGMP_AS_LINE_CUES"), "1") == 0;
+    engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, !line_cues && !asdebugger_enabled && !kDebugLineCallback);
 
     // Configure the script engine with all the functions,
     // and variables that the script should be able to use.
@@ -104,6 +109,7 @@ ASContext::ASContext(const char *name, const ASData &as_data) : scenegraph(as_da
     AttachDecals(this);
     AttachError(this);
     AttachLog(this);
+    TestBridgeAttach(this);  // (nothing without a test bridge)
     AttachInfo(this);
     AttachJSON(this);
     AttachConfig(this);
@@ -487,11 +493,11 @@ bool ASContext::CallScriptFunction(const std::string &function_name, const ASArg
     return true;
 }
 
-void ASContext::Execute(const std::string &code, bool newContext) {
+int ASContext::Execute(const std::string &code, bool newContext) {
     if (newContext) {
-        ExecuteString(engine, code.c_str(), module.GetInternalScriptModule(), (asIScriptContext *)0);
+        return ExecuteString(engine, code.c_str(), module.GetInternalScriptModule(), (asIScriptContext *)0);
     } else {
-        ExecuteString(engine, code.c_str(), module.GetInternalScriptModule(), ctx);
+        return ExecuteString(engine, code.c_str(), module.GetInternalScriptModule(), ctx);
     }
 }
 

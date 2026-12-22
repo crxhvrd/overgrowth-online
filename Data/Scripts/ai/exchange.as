@@ -74,7 +74,7 @@ void AIOClearExchange() {
 }
 
 bool AIOJudgingGround(MovementObject@ t) {
-    return aio_judge_exchange && aio_bind_active && on_ground && t.GetBoolVar("on_ground") &&
+    return aio_judge_exchange && aio_bind_active && !AIOWolfFoe(t) && on_ground && t.GetBoolVar("on_ground") &&
         t.GetIntVar("state") != _ragdoll_state && t.GetIntVar("knocked_out") == _awake;
 }
 

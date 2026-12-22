@@ -133,6 +133,7 @@ class EnvObject : public Object {
     bool csg_modified_;
 
     int model_id_;
+    int gi_model_id_ = -1;  // (ObjectFile::gi_model's)
     bool added_to_physics_scene_;
     bool winding_flip;
     MovementObject *attached_;

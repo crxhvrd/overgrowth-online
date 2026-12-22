@@ -73,6 +73,7 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include <atomic>
 #include <set>
 
 extern bool g_simple_shadows;
@@ -116,6 +117,65 @@ static bool CustomMaterialCombinerCallback(btManifoldPoint &cp, const btCollisio
 }
 
 extern ContactAddedCallback gContactAddedCallback;
+
+#ifndef ALLOW_SOFTBODY
+namespace {
+// Bullet 2.89's two adjacent body passes (btDiscreteDynamicsWorldMt).
+// Without CCD, createPredictiveContactsInternal's sole observable write
+// is setHitFraction(1). Its second predictIntegratedTransform is a pure
+// calculation into a temporary. Keep Bullet's own damping/prediction calls.
+class FusedMotionWorld final : public btDiscreteDynamicsWorldMt {
+    bool contacts_redundant_ = false;
+
+    struct Motion : btIParallelForBody {
+        btRigidBody** bodies;
+        btScalar step;
+        mutable std::atomic<bool> needs_contacts{false};
+
+        void forLoop(int first, int end) const override {
+            bool needed = false;
+            for (int i = first; i < end; ++i) {
+                btRigidBody* body = bodies[i];
+                if (!body->isStaticOrKinematicObject()) {
+                    body->applyDamping(step);
+                    body->predictIntegratedTransform(step, body->getInterpolationWorldTransform());
+                    if (body->isActive() && body->getCcdMotionThreshold() != 0) needed = true;
+                }
+                // Integration normally left this at 1. Never reset early.
+                if (body->getHitFraction() != 1.f) needed = true;
+            }
+            if (needed) needs_contacts.store(true, std::memory_order_relaxed);
+        }
+    };
+
+    void predictUnconstraintMotion(btScalar step) override {
+        contacts_redundant_ = false;
+        // Releasing predictive manifolds can itself invoke callbacks.
+        if (m_predictiveManifolds.size() || !m_nonStaticRigidBodies.size()) {
+            btDiscreteDynamicsWorldMt::predictUnconstraintMotion(step);
+            return;
+        }
+        PROFILER_ZONE(g_profiler_ctx, "Bullet motion and contact check");
+        Motion motion;
+        motion.bodies = &m_nonStaticRigidBodies[0];
+        motion.step = step;
+        btParallelFor(0, m_nonStaticRigidBodies.size(), 50, motion);
+        contacts_redundant_ = !motion.needs_contacts.load(std::memory_order_relaxed);
+    }
+
+    void createPredictiveContacts(btScalar step) override {
+        // Active CCD (e.g. a weapon) keeps the entire original sweep pass
+        // after the join, including its resets and original grain.
+        if (!contacts_redundant_) btDiscreteDynamicsWorldMt::createPredictiveContacts(step);
+        contacts_redundant_ = false;
+    }
+
+   public:
+    using btDiscreteDynamicsWorldMt::btDiscreteDynamicsWorldMt;
+};
+}  // namespace
+#endif
+
 void BulletWorld::Init(bool parallel) {
     Dispose();
     // (runs on the workers when parallel: it only reads the two objects and writes the contact)
@@ -138,11 +198,15 @@ void BulletWorld::Init(bool parallel) {
         broadphase_interface_ = new btDbvtBroadphase();
         btConstraintSolverPoolMt* solver_pool = new btConstraintSolverPoolMt(btGetTaskScheduler()->getNumThreads());
         constraint_solver_ = solver_pool;
-        dynamics_world_ = new btDiscreteDynamicsWorldMt(collision_dispatcher_,
-                                                        broadphase_interface_,
-                                                        solver_pool,
-                                                        NULL,  // (no parallel solver for one big island: islands in parallel, each as before)
-                                                        collision_configuration_);
+        // No parallel solver for one big island: islands in parallel, each as before.
+        static const bool fuse = Jobs::EnabledByDefault("OGMP_FUSE_MOTION");
+        if (Jobs::GroupsEnabled() && fuse) {
+            dynamics_world_ = new FusedMotionWorld(collision_dispatcher_, broadphase_interface_, solver_pool,
+                                                   nullptr, collision_configuration_);
+        } else {
+            dynamics_world_ = new btDiscreteDynamicsWorldMt(collision_dispatcher_, broadphase_interface_, solver_pool,
+                                                           nullptr, collision_configuration_);
+        }
         dynamics_world_->setForceUpdateAllAabbs(false);
         soft_body_world_info_.m_dispatcher = collision_dispatcher_;
         soft_body_world_info_.m_broadphase = broadphase_interface_;
@@ -247,19 +311,28 @@ void BulletWorld::Dispose() {
     hull_shape_cache_.clear();
 }
 
-void BulletWorld::Update(float timestep) {
+void BulletWorld::Update(float timestep, Jobs::Group* display) {
+    StepSimulation(timestep);
+    FinishUpdate(display);
+}
+
+void BulletWorld::StepSimulation(float timestep) {
     if (dynamics_world_) {
-        {
-            PROFILER_ZONE(g_profiler_ctx, "stepSimulation");
-            dynamics_world_->stepSimulation(1.0f, 1, timestep);
-        }
+        PROFILER_ZONE(g_profiler_ctx, "stepSimulation");
+        dynamics_world_->stepSimulation(1.0f, 1, timestep);
+    }
+}
+
+void BulletWorld::FinishUpdate(Jobs::Group* display) {
+    if (dynamics_world_) {
         {
             PROFILER_ZONE(g_profiler_ctx, "Collision effects");  // (scripts: Contact, Collided per contact point)
             HandleCollisionEffects();
         }
         {
             PROFILER_ZONE(g_profiler_ctx, "Object transforms");
-            UpdateBulletObjectTransforms();
+            // Keep constraint removal and any body mutations after the join.
+            UpdateBulletObjectTransforms(temp_constraints_.empty() ? display : nullptr);
         }
         RemoveTempConstraints();
     }
@@ -1628,18 +1701,29 @@ void BulletWorld::HandleCollisionEffects() {
     }
 }
 
-void BulletWorld::UpdateBulletObjectTransforms() {
+void BulletWorld::WaitForDisplay(Jobs::Group& display) {
+    Jobs::Wait(display);
+    display_objects_.clear();
+}
+
+void BulletWorld::UpdateBulletObjectTransforms(Jobs::Group* display) {
     static const bool parallel = Jobs::EnabledByDefault("OGMP_BULLET_DISPLAY");
     if (parallel && dynamic_objects_.size() >= 128 && Jobs::WorkerCount() > 0) {
         PROFILER_ZONE(g_profiler_ctx, "Bullet display jobs");
         // LinkObject guards against duplicate registration. Collision callbacks
         // have finished and nothing unlinks a body until after the join.
         display_objects_.assign(dynamic_objects_.begin(), dynamic_objects_.end());
-        Jobs::ParallelFor(Jobs::JobCategory::Physics, (int)display_objects_.size(), 64, [this](int begin, int end) {
+        auto update = [this](int begin, int end) {
             for (int i = begin; i < end; ++i) {
                 display_objects_[i]->UpdateTransform();
             }
-        });
+        };
+        if (display) {
+            *display = Jobs::Dispatch(Jobs::JobCategory::Physics, (int)display_objects_.size(), 64, update);
+            if (display->Submitted()) return;
+        } else {
+            Jobs::ParallelFor(Jobs::JobCategory::Physics, (int)display_objects_.size(), 64, update);
+        }
         display_objects_.clear();
         return;
     }

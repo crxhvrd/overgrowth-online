@@ -64,6 +64,10 @@ class Timer {
     // still (paused, the interpolation error kept growing: grass, sky and water moved)
     bool render_time_frozen = false;
     float frozen_render_time = 0.0f;
+    // The test bridge's clock: the game takes only the steps asked for, `test_per_frame` a drawn frame, however long
+    // the frames take (the same run every time)
+    bool test_held = false;
+    int test_steps_left = 0, test_per_frame = 1;
     float GetWallTime();
     uint32_t GetWallTicks();
     float GetAverageFrameTime();

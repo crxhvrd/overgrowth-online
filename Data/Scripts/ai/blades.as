@@ -176,6 +176,14 @@ bool AIOFetchSafe(const vec3 &in pos, bool under_way = false) {
             continue;
         }
 
+        if(AIOWolfFoe(c)) {
+            if(!under_way && !AIOWolfFetchSafe(c, way)) {
+                return false;
+            }
+
+            continue;
+        }
+
         bool armed = AIOHasBlade(c);
         float lead = armed ? 1.0f : -0.7f;
 

@@ -83,6 +83,7 @@ void AIORefreshSettings() {
     aio_weapon_sense = AIOCfgBool("aio_weapon_sense", true);
     aio_air_judge = !aio_test_old && AIOCfgBool("aio_air_judgment", true);
     aio_condition = !aio_test_old && AIOCfgBool("aio_condition", true);
+    aio_wolves = aio_on && !aio_test_old && AIOCfgBool("aio_wolf_sense", true);
     AIORefreshSkill();
     AIOMindRefreshSettings();
     bool judge = aio_bind_active && !aio_test_old && aio_skill >= kSkillExchange && AIOCfgBool("aio_judge_exchange", true);
@@ -166,7 +167,8 @@ void AIOUpdate(const Timestep &in ts) {
         omniscient = true;
     }
 
-    aio_npc_air_attacks =aio_on && AIOCanJumpKick() && hostile && combat_allowed;
+    aio_wolf_now = aio_wolves && chase_target_id != -1 && MovementObjectExists(chase_target_id) && AIOWolfFoe(ReadCharacterID(chase_target_id));
+    aio_npc_air_attacks = aio_on && AIOCanJumpKick() && hostile && combat_allowed;
 
     if(goal != _get_weapon) {
         aio_weapon_claim = -1;  // teammates read it
@@ -286,7 +288,7 @@ float aio_land_until = 0.0f;   // run to aio_land_spot and hit the landing
 float aio_jk_lessons = 0.0f;   // jump kicks seen landing on this NPC or nearby allies
 
 bool AIOCanJumpKick() {
-    return species == _rabbit || species == _cat || species == _rat;
+    return species == _rabbit || species == _cat || species == _rat || (species == _dog && aio_wolf_now);  // (nothing else of a dog's gets through to a wolf)
 }
 
 bool AIOCanLeaveGround() {
@@ -391,6 +393,7 @@ bool AIOArcClear(const vec3 &in vel, float min_travel) {
 // Someone on its guard sees us leave the ground and steps back, as far as there is room:
 // such a kick works from close up, or against a wall
 bool AIOKickArrives(MovementObject@ t, const vec3 &in vel, float delay) {
+    const bool wolf = AIOWolfFoe(t);  // (it doesn't step back: it comes)
     const float kBlow = 0.2f;
     vec3 from = this_mo.position;
     vec3 g = physics.gravity_vector;
@@ -409,7 +412,7 @@ bool AIOKickArrives(MovementObject@ t, const vec3 &in vel, float delay) {
     vec3 back;
     float back_room = 0.0f;
 
-    if(t_grounded && t.GetIntVar("state") == _movement_state && !t.GetBoolVar("startled") && !AIOBackTurned(t)) {
+    if(t_grounded && !wolf && t.GetIntVar("state") == _movement_state && !t.GetBoolVar("startled") && !AIOBackTurned(t)) {
         back = AIOFlat(t_at - from);
         back = length_squared(back) > 0.01f ? normalize(back) : AIOFlat(this_mo.GetFacing());
 
@@ -532,7 +535,9 @@ bool AIOTakeoffPending() {
 // Flying kick at a grounded target, leading its movement along the navmesh.
 // A fast kick uses a flat, quick arc that leaves little time to react.
 bool AIOLaunchJumpKickAt(MovementObject@ target, const string &in kind, bool fast = false) {
-    if(!aio_air_judge && AIORepeatVeto(kind)) {
+    const bool wolf = AIOWolfFoe(target);
+
+    if(!wolf && !aio_air_judge && AIORepeatVeto(kind)) {
         return false;  // just did that one: something else
     }
 
@@ -540,7 +545,7 @@ bool AIOLaunchJumpKickAt(MovementObject@ target, const string &in kind, bool fas
         return false;  // a blade in hand, facing us: in the air we would be a free hit
     }
 
-    if(AIOMatchupVeto(target, kind) || AIOFeedsBlade(kind)) {
+    if((!wolf && AIOMatchupVeto(target, kind)) || AIOFeedsBlade(kind)) {
         return false;  // armed and unarmed: no kick that only feeds a blade
     }
 
@@ -564,7 +569,7 @@ bool AIOLaunchJumpKickAt(MovementObject@ target, const string &in kind, bool fas
         return false;
     }
 
-    if(aio_air_judge && AIORepeatVeto(kind)) {
+    if(!wolf && aio_air_judge && AIORepeatVeto(kind)) {
         return false;
     }
 
@@ -664,6 +669,11 @@ void AIOUpdateAir(MovementObject@ target) {
             aio_air_kind = "";
         }
 
+        return;
+    }
+
+    if(aio_wolf_now) {
+        AIOFightWolf(target);
         return;
     }
 
@@ -1686,11 +1696,15 @@ bool AIOMovementOverride(vec3 &out move) {
         return false;  // the stock climb / drop routine steers
     }
 
-    if(AIOFallBackMovement(move)) {
+    if(AIOWolfMovement(move)) {
         return true;
     }
 
-    if(AIOHealMovement(move)) {
+    if(!aio_wolf_now && AIOFallBackMovement(move)) {
+        return true;
+    }
+
+    if(!aio_wolf_now && AIOHealMovement(move)) {
         return true;
     }
 
@@ -1725,7 +1739,7 @@ bool AIOMovementOverride(vec3 &out move) {
         return true;
     }
 
-    if(AIOTerrainMovement(move)) {
+    if(!aio_wolf_now && AIOTerrainMovement(move)) {
         return true;
     }
 
@@ -3978,7 +3992,7 @@ void AIOUpdateThrow(MovementObject@ target) {
 
     aio_throw_next_check = time + RangedRandomFloat(0.3f, 0.5f);
 
-    if(time < aio_throw_cooldown_until || aio_throw <= 0.0f || species == _wolf) {
+    if(time < aio_throw_cooldown_until || aio_throw <= 0.0f || species == _wolf || AIOWolfFoe(target)) {
         return;
     }
 
@@ -4271,6 +4285,10 @@ AISubGoal AIOAdjustAttackSubGoal(AISubGoal picked) {
 
     MovementObject@ target = ReadCharacterID(chase_target_id);
     float dist = distance(this_mo.position, target.position);
+
+    if(AIOWolfFoe(target)) {
+        return AIOHoldsSharp() && AIOWolfOpen(target) ? _rush_and_attack : _defend;
+    }
 
     // The target is swinging at someone else: punish it
     if(combat_allowed && dont_attack_before <= time && dist < 6.0f &&

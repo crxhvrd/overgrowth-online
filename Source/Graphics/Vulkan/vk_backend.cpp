@@ -4,16 +4,21 @@
 //    Description: The Vulkan 1.3 renderer's core: see vk_backend.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
 #include "vk_backend.h"
+#include "vk_draw.h"
+#include <Graphics/vboringcontainer.h>
 #include "vk_ngx.h"
 
 #include <Logging/logdata.h>
 #include <Internal/config.h>
 #include <Internal/profiler.h>
 #include <Internal/error.h>
+#include <Testing/sampler.h>
+#include <Threading/thread_name.h>
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -24,8 +29,329 @@
 #include <cstring>
 #include <sstream>
 #include <deque>
+#ifdef _WIN32
+#include <intrin.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <functional>
 #include <vector>
+#include <condition_variable>
+#include <memory>
+#include <cstdlib>
+#include <cassert>
+#include <mutex>
+#include <thread>
+#include <stdexcept>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace VkBackend { void RenderFailure(const char* reason); }
+
+
+namespace vkgl { int DebugCompare(); }
+
+namespace VkFrame {
+namespace {
+struct Block {
+    std::unique_ptr<unsigned char[]> data;
+    size_t size;
+};
+
+using Clock = std::chrono::steady_clock;
+double Ms(Clock::duration d) {
+    return std::chrono::duration<double, std::milli>(d).count();
+}
+
+Stats last;                     // completed; producer only
+Clock::time_point last_input;   // may change during replay; producer only
+// Reuse stable storage across frames. A prefix may be recycled as soon as
+// replay finishes: vkgl already copied its bytes into serial-tracked staging.
+// No packets are added while the stream is on the consumer. Only the
+// completion fields (stats, present_serial) are written there.
+struct Stream {
+    Stats stats;
+    Clock::time_point published, input, draw;
+    bool async = false;
+    std::vector<Block> blocks;
+    size_t block = 0, offset = 0, bytes = 0;
+    std::vector<Detail::Command*> commands;
+    int fsaa = 0;
+    int width = 0, height = 0;
+    bool minimized = false;
+    bool present = false;
+    uint64_t present_serial = 0;
+
+    void Clear() {
+        for (auto* c : commands) c->destroy(c);
+        commands.clear();
+        block = offset = bytes = 0;
+        present = false;
+    }
+};
+Stream stream;
+bool outstanding = false;  // producer only
+thread_local bool capturing = false;
+thread_local bool replaying = false;
+
+void Replay() {
+    const auto start = Clock::now();
+    stream.stats.queue_ms += Ms(start - stream.published);
+    replaying = true;
+    for (auto* c : stream.commands) c->invoke(c);
+    replaying = false;
+    const double elapsed = Ms(Clock::now() - start);
+    stream.stats.replay_ms += elapsed;
+    if (stream.async) stream.stats.async_ms = elapsed;
+}
+}  // namespace
+
+void* Detail::Allocate(size_t n) {
+    assert(!outstanding && !replaying);
+    const size_t alignment = alignof(std::max_align_t);
+    if (n > SIZE_MAX - alignment) throw std::bad_alloc();
+    n = (n + alignment - 1) & ~(alignment - 1);
+    for (;;) {
+        if (stream.block == stream.blocks.size()) stream.blocks.push_back({nullptr, 0});
+        Block& b = stream.blocks[stream.block];
+        // Grow an unused block in place. Otherwise slightly larger texture
+        // uploads on successive frames could strand every earlier block.
+        if (!stream.offset && b.size < n) {
+            const size_t size = std::max<size_t>(65536, n);
+            b.data.reset(new unsigned char[size]);
+            b.size = size;
+        }
+        if (n <= b.size - stream.offset) {
+            void* result = b.data.get() + stream.offset;
+            stream.offset += n;
+            stream.bytes += n;
+            return result;
+        }
+        ++stream.block;
+        stream.offset = 0;
+    }
+}
+
+void Detail::Append(Command* cmd) {
+    stream.commands.push_back(cmd);
+}
+
+const void* Copy(const void* bytes, size_t size) {
+    if (!bytes || !size) return nullptr;
+    void* dst = Detail::Allocate(size);
+    memcpy(dst, bytes, size);
+    return dst;
+}
+
+bool Capturing() { return capturing; }
+bool Replaying() { return replaying; }
+int Samples() { return stream.fsaa; }
+bool PresentPending() { return capturing && stream.present; }
+
+namespace {
+// Only the main thread can publish. The mutex hands off the entire stream
+// and the mutable Vulkan backend together. No other submitter can get ahead
+// of a frame, even for a synchronous readback or a loading screen.
+struct Renderer {
+    std::thread thread;
+    std::mutex lock;
+    std::condition_variable changed;
+    bool work = false, stop = false;
+    std::string failure;
+};
+// An abnormal process exit must not run a joinable thread's static destructor.
+Renderer* renderer = nullptr;
+thread_local SDL_Window* producer_window = nullptr;
+
+void Run(Renderer* r) {
+    NameCurrentThread("Vulkan render");
+    std::unique_lock<std::mutex> lock(r->lock);
+    for (;;) {
+        r->changed.wait(lock, [r] { return r->work || r->stop; });
+        if (r->stop) return;
+        lock.unlock();
+        try {
+            Replay();
+        } catch (const std::exception& e) {
+            r->failure = e.what();
+        } catch (...) {
+            r->failure = "unexpected render thread failure";
+        }
+        lock.lock();
+        r->work = false;
+        r->changed.notify_one();
+    }
+}
+
+void Dispatch(bool async) {
+    assert(!outstanding && Producer());
+    stream.async = async;
+    stream.stats.commands += stream.commands.size();
+    stream.stats.packet_bytes += stream.bytes;
+    if (async) stream.stats.async_commands = stream.commands.size();
+    else ++stream.stats.barriers;
+    VkBackend::WindowSize(&stream.width, &stream.height);
+    stream.minimized = (SDL_GetWindowFlags(producer_window) & SDL_WINDOW_MINIMIZED) != 0;
+    stream.published = Clock::now();
+    outstanding = true;
+    std::lock_guard<std::mutex> lock(renderer->lock);
+    renderer->work = true;
+    renderer->changed.notify_one();
+}
+}  // namespace
+
+bool Producer() { return producer_window != nullptr; }
+
+void Start(SDL_Window* window) {
+    // On by default since 12-22 (user, after playing with it); OGMP_RENDER_THREAD=0: everything on the main thread
+    const char* value = getenv("OGMP_RENDER_THREAD");
+    if (value && strcmp(value, "0") == 0) return;
+    std::unique_ptr<Renderer> r(new Renderer);
+    try {
+        r->thread = std::thread(Run, r.get());
+    } catch (const std::system_error& e) {
+        LOGE << "Vulkan render thread unavailable: " << e.what() << std::endl;
+        return;
+    }
+    renderer = r.release();
+    producer_window = window;
+    LOGI << "Vulkan render thread enabled (one frame)" << std::endl;
+}
+
+void InputPolled() {
+    if (Producer()) last_input = Clock::now();
+}
+
+Stats Last() {
+    Wait();
+    return last;
+}
+
+void Begin(int fsaa) {
+    if (!Producer()) return;
+    Wait();
+    vkgl::DebugCompare();  // first-use config lookup belongs to the main thread
+    stream.stats = Stats();
+    stream.stats.frame = last.frame + 1;
+    stream.draw = Clock::now();
+    stream.input = last_input;
+    last_input = Clock::time_point();
+    stream.fsaa = fsaa;
+    capturing = true;
+}
+
+void SchedulePresent() {
+    Record([] {
+        VkDraw::Present();
+        // Staging pressure may have flushed extra submits during replay.
+        stream.present_serial = VkBackend::RecordingSerial() - 1;
+    });
+    stream.present = true;
+}
+
+// Overgrowth Online (diagnostic, user 12-21: periodic spikes with the render thread on a
+// generated landscape): a main-thread wait over 2 ms is logged with its caller's offset in
+// the exe (resolve with the PDB), at most 300 lines a run.
+static void LogLongWait(const char* what, void* caller, Clock::time_point start) {
+    static int lines = 0;
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    if (ms < 2.0 || lines >= 300) return;
+    ++lines;
+#ifdef _WIN32
+    const uintptr_t base = (uintptr_t)GetModuleHandleW(nullptr);
+    LOGW << "Render thread: " << what << " waited " << ms << " ms, from exe+" << (unsigned long long)((uintptr_t)caller - base) << " (decimal)" << std::endl;
+#else
+    LOGW << "Render thread: " << what << " waited " << ms << " ms" << std::endl;
+#endif
+}
+
+#ifdef _WIN32
+__declspec(noinline)
+#endif
+void Wait() {
+    if (!Producer() || !outstanding) return;
+    const auto start = Clock::now();
+#ifdef _WIN32
+    void* const caller = _ReturnAddress();
+#else
+    void* const caller = nullptr;
+#endif
+    Renderer* r = renderer;
+    std::unique_lock<std::mutex> lock(r->lock);
+#ifdef _WIN32
+    // WSI can SendMessage to the HWND owner. Service sent messages only;
+    // leave queued events and SDL input polling to the normal game loop.
+    while (r->work) {
+        if (r->changed.wait_for(lock, std::chrono::milliseconds(1)) == std::cv_status::timeout) {
+            lock.unlock();
+            MSG msg;
+            PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            lock.lock();
+        }
+    }
+#else
+    r->changed.wait(lock, [r] { return !r->work; });
+#endif
+    lock.unlock();
+    outstanding = false;
+    if (!r->failure.empty()) VkBackend::RenderFailure(r->failure.c_str());
+    if (stream.async) stream.stats.backpressure_ms = Ms(Clock::now() - start);
+    else stream.stats.barrier_ms += Ms(Clock::now() - start);
+    // (the frame-end wait is normal backpressure when the GPU sets the pace: only a long one)
+    if (!stream.async || Ms(Clock::now() - start) > 20.0) LogLongWait(stream.async ? "frame wait" : "sync wait", caller, start);
+    if (stream.present) {
+        FrameRing::CompleteFrame(stream.present_serial);
+        last = stream.stats;
+    }
+    stream.Clear();
+}
+
+#ifdef _WIN32
+__declspec(noinline)
+#endif
+void Sync() {
+    if (!Producer()) return;
+    const auto start = Clock::now();
+    Wait();
+    if (!stream.commands.empty()) {
+        Dispatch(false);
+        Wait();
+    }
+#ifdef _WIN32
+    LogLongWait("Sync", _ReturnAddress(), start);
+#endif
+}
+
+void Publish() {
+    if (!capturing) return;
+    capturing = false;
+    if (!stream.commands.empty()) Dispatch(true);
+}
+
+void Stop() {
+    if (!Producer()) return;
+    Sync();
+    capturing = false;
+    {
+        std::lock_guard<std::mutex> lock(renderer->lock);
+        renderer->stop = true;
+        renderer->changed.notify_one();
+    }
+    renderer->thread.join();
+    delete renderer;
+    renderer = nullptr;
+    producer_window = nullptr;
+    stream = Stream();
+    last = Stats();
+    last_input = Clock::time_point();
+}
+}  // namespace VkFrame
 
 namespace VkBackend {
 namespace {
@@ -35,6 +361,7 @@ const int kFramesInFlight = 2;
 struct Frame {
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> spare;     // made in the pool, free again after its reset
+    std::vector<SecondaryPool> secondary;
     size_t used = 0;                        // spare[0, used) recorded in this frame
     uint64_t last_serial = 0;               // the frame's last submit: the pool is reset once it's done
     VkSemaphore acquired = VK_NULL_HANDLE;  // its swapchain image may be written
@@ -97,6 +424,7 @@ struct State {
     std::vector<std::function<void()>> before_submit;
     std::vector<std::function<void()>> before_shutdown;
     std::vector<std::function<void()>> frame_begin;
+    void (*before_inline)() = nullptr;
     std::function<void()> before_transfer;  // (the passes: end the one being drawn)
     uint64_t presented = 0;
     std::string description;
@@ -106,6 +434,11 @@ State s;
 
 // The renderer gives up: the next start is OpenGL's (OnFatal), then the game ends
 void Fatal(const char* what, const char* arg) {
+    if (VkFrame::Replaying()) {
+        char reason[512];
+        snprintf(reason, sizeof(reason), what, arg);
+        throw std::runtime_error(reason);  // config, dialog and termination on SDL thread
+    }
     if (s.on_fatal) {
         std::function<void()> before = std::move(s.on_fatal);
         s.on_fatal = nullptr;
@@ -470,6 +803,18 @@ bool PickDevice() {
     return true;
 }
 
+// The driver's memory allocated or freed: counted for the frame, logged while asked to
+std::atomic<int> memory_calls{0};
+std::atomic<uint64_t> memory_bytes{0};
+void MemoryCall(const char* what, uint32_t type, VkDeviceSize size) {
+    ++memory_calls;
+    memory_bytes += size;
+    if (g_log_memory > 0) {
+        --g_log_memory;
+        LOGI << "Vulkan: memory " << what << ": " << (double)size / 1048576.0 << " MB of type " << type << ", by " << Sampler::Callers() << std::endl;
+    }
+}
+
 bool CreateDevice() {
     // What later stages draw with, where the device has it (5.3-5.6 check what they need)
     VkPhysicalDeviceFeatures have = {};
@@ -653,6 +998,10 @@ bool CreateDevice() {
     VmaVulkanFunctions functions = {};
     VK_CHECK(vmaImportVulkanFunctionsFromVolk(&allocator_info, &functions));
     allocator_info.pVulkanFunctions = &functions;
+    static VmaDeviceMemoryCallbacks memory = {};
+    memory.pfnAllocate = [](VmaAllocator, uint32_t type, VkDeviceMemory, VkDeviceSize size, void*) { MemoryCall("allocated", type, size); };
+    memory.pfnFree = [](VmaAllocator, uint32_t type, VkDeviceMemory, VkDeviceSize size, void*) { MemoryCall("freed", type, size); };
+    allocator_info.pDeviceMemoryCallbacks = &memory;
     VK_CHECK(vmaCreateAllocator(&allocator_info, &s.allocator));
     return true;
 }
@@ -680,13 +1029,13 @@ const char* PresentModeString(VkPresentModeKHR m) {
 bool CreateSwapchain() {
     vkDeviceWaitIdle(s.device);
     s.swapchain_stale = false;
-    SDL_Vulkan_GetDrawableSize(s.window, &s.drawable[0], &s.drawable[1]);
+    WindowSize(&s.drawable[0], &s.drawable[1]);
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s.physical, s.surface, &caps));
     VkExtent2D extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {
         int w = 0, h = 0;
-        SDL_Vulkan_GetDrawableSize(s.window, &w, &h);
+        WindowSize(&w, &h);
         extent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, (uint32_t)std::max(w, 0)));
         extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, (uint32_t)std::max(h, 0)));
     }
@@ -866,6 +1215,14 @@ bool BeginFrame() {
     }
     VK_CHECK(vkResetCommandPool(s.device, f.pool, 0));
     f.used = 0;
+    // last_serial covers every submit (including mid-frame Flush) in
+    // this slot. Reset the primaries referencing these buffers first.
+    for (SecondaryPool& p : f.secondary) {
+        if (p.pool != VK_NULL_HANDLE && p.used != 0) {
+            VK_CHECK(vkResetCommandPool(s.device, p.pool, 0));
+            p.used = 0;
+        }
+    }
     RunDeferred();
     if (!BeginCommandBuffer()) {
         return false;
@@ -879,13 +1236,14 @@ bool BeginFrame() {
 // Ends the command buffer being recorded and submits it as the next serial, with the
 // swapchain's semaphores when it presents
 void Submit(VkSemaphore wait_acquired, VkSemaphore signal_rendered) {
-    PROFILER_ZONE(g_profiler_ctx, "VK submit");
+    assert(!VkFrame::renderer || VkFrame::Replaying());
     if (s.before_transfer) {
         s.before_transfer();  // (no pass is left open across a submit)
     }
     for (std::function<void()>& f : s.before_submit) {
         f();
     }
+    PROFILER_ZONE(g_profiler_ctx, "VK submit");
     ++s.diag.submits;
     vkEndCommandBuffer(s.cmd);
     const uint64_t serial = s.submitted + 1;
@@ -941,6 +1299,10 @@ void ImageBarrier(VkCommandBuffer cmd, VkImage image, VkPipelineStageFlags2 src_
 
 }  // namespace
 
+void RenderFailure(const char* reason) {
+    Fatal("%s", reason);
+}
+
 bool LoadVulkan() {
     if (load_result == -1) {
         VkResult r = volkInitialize();
@@ -965,11 +1327,13 @@ bool Init(SDL_Window* window, bool vsync, int validation) {
         return false;
     }
     s.ready = true;
+    VkFrame::Start(window);
     LOGI << "Vulkan renderer on " << s.description << std::endl;
     return true;
 }
 
 void Shutdown() {
+    VkFrame::Stop();
     if (s.device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(s.device);
         for (std::function<void()>& f : s.before_shutdown) {
@@ -982,6 +1346,9 @@ void Shutdown() {
         for (Frame& f : s.frames) {
             if (f.acquired != VK_NULL_HANDLE) vkDestroySemaphore(s.device, f.acquired, NULL);
             if (f.pool != VK_NULL_HANDLE) vkDestroyCommandPool(s.device, f.pool, NULL);  // (and its command buffers)
+            for (SecondaryPool& p : f.secondary) {
+                if (p.pool != VK_NULL_HANDLE) vkDestroyCommandPool(s.device, p.pool, NULL);
+            }
             f = Frame();
         }
         if (s.timeline != VK_NULL_HANDLE) {
@@ -1017,6 +1384,11 @@ void GetDrawableSize(SDL_Window* window, int* width, int* height) {
 }
 
 void WindowSize(int* width, int* height) {
+    if (VkFrame::Replaying()) {
+        *width = VkFrame::stream.width;
+        *height = VkFrame::stream.height;
+        return;
+    }
     *width = *height = 0;
     if (s.window != NULL) {
         SDL_Vulkan_GetDrawableSize(s.window, width, height);
@@ -1024,6 +1396,7 @@ void WindowSize(int* width, int* height) {
 }
 
 void SetVsync(bool vsync) {
+    VkFrame::Sync();
     if (vsync != s.vsync) {
         s.vsync = vsync;
         s.swapchain_stale = true;
@@ -1031,6 +1404,7 @@ void SetVsync(bool vsync) {
 }
 
 void WindowResized() {
+    VkFrame::Sync();
     s.swapchain_stale = true;
 }
 
@@ -1039,6 +1413,15 @@ void Present(const float clear_color[4]) {
 }
 
 void Present(const float clear_color[4], const std::function<void(VkImage, uint32_t, uint32_t)>& fill) {
+    if (VkFrame::Producer()) {
+        // Non-loop swaps (startup, loading screens) stay synchronous.
+        VkFrame::Sync();
+        float rgba[4];
+        memcpy(rgba, clear_color, sizeof(rgba));
+        VkFrame::Record([=] { Present(rgba, fill); });
+        VkFrame::Sync();
+        return;
+    }
     if (!s.ready) {
         return;
     }
@@ -1048,9 +1431,11 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
     Frame& f = s.frames[s.frame_index];
     // Minimised: nothing is presented (SDL keeps the old size meanwhile). A swapchain
     // that had no size is made again once the window has one
-    const bool minimized = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_MINIMIZED) != 0;
+    assert(!VkFrame::renderer || VkFrame::Replaying());
+    const bool minimized = VkFrame::Replaying() ? VkFrame::stream.minimized :
+                           (SDL_GetWindowFlags(s.window) & SDL_WINDOW_MINIMIZED) != 0;
     int drawable[2] = {0, 0};  // (resizes, fullscreen and alt-tab change it; a driver needn't say so)
-    SDL_Vulkan_GetDrawableSize(s.window, &drawable[0], &drawable[1]);
+    WindowSize(&drawable[0], &drawable[1]);
     if (drawable[0] != s.drawable[0] || drawable[1] != s.drawable[1] || s.swapchain == VK_NULL_HANDLE) {
         s.swapchain_stale = true;
     }
@@ -1063,13 +1448,16 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
     bool have_image = false;
     if (s.swapchain != VK_NULL_HANDLE && !minimized) {
         PROFILER_ZONE(g_profiler_ctx, "VK acquire");
+        const auto asked = std::chrono::steady_clock::now();
         VkResult r = vkAcquireNextImageKHR(s.device, s.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &image);
+        s.diag.acquire_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - asked).count();
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             have_image = true;
             s.swapchain_stale = r == VK_SUBOPTIMAL_KHR;
         } else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             s.swapchain_stale = true;
         } else {
+            if (r == VK_ERROR_DEVICE_LOST && VkFrame::Replaying()) Fatal("acquire failed (%s)", ResultString(r));
             LOGE << "Vulkan: vkAcquireNextImageKHR: " << ResultString(r) << std::endl;
         }
     }
@@ -1089,7 +1477,19 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
         ImageBarrier(s.cmd, target, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
+    const auto submitting = std::chrono::steady_clock::now();
     Submit(have_image ? f.acquired : VK_NULL_HANDLE, have_image ? s.rendered[image] : VK_NULL_HANDLE);
+    s.diag.submit_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitting).count();
+    if (VkFrame::Replaying() && VkFrame::stream.present) {
+        auto& frame = VkFrame::stream;
+        if (frame.input != VkFrame::Clock::time_point()) {
+            frame.stats.input_submit_ms = VkFrame::Ms(VkFrame::Clock::now() - frame.input);
+        }
+        const uint64_t done = QueryCompleted();
+        for (const auto& slot : s.frames) {
+            if (slot.last_serial > done) ++frame.stats.gpu_slots;
+        }
+    }
     VkResult r = VK_SUCCESS;
     if (have_image) {
         VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -1107,7 +1507,12 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
         }
         {
             PROFILER_ZONE(g_profiler_ctx, "VK queue present");
+            const auto presenting = std::chrono::steady_clock::now();
             r = vkQueuePresentKHR(s.queue, &present);
+            s.diag.queue_present_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presenting).count();
+            if (VkFrame::Replaying() && VkFrame::stream.present) {
+                VkFrame::stream.stats.draw_present_ms = VkFrame::Ms(VkFrame::Clock::now() - VkFrame::stream.draw);
+            }
         }
         // Vsync: the frame two before this one on screen first (State::present_wait; one
         // frame queued besides, as GL drivers allow: a single slow frame doesn't miss a
@@ -1121,12 +1526,15 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
             s.swapchain_stale = true;
         } else if (r != VK_SUCCESS) {
+            if (r == VK_ERROR_DEVICE_LOST && VkFrame::Replaying()) Fatal("present failed (%s)", ResultString(r));
             LOGE << "Vulkan: vkQueuePresentKHR: " << ResultString(r) << std::endl;
         }
         ++s.presented;
     }
     s.frame_index = (s.frame_index + 1) % kFramesInFlight;
     const bool begun = BeginFrame();
+    s.diag.memory_calls = memory_calls.exchange(0);
+    s.diag.memory_mb = (double)memory_bytes.exchange(0) / 1048576.0;
     s.last_diag = s.diag;  // (its slot wait included: this frame's present waited for it)
     s.diag = FrameDiag();
     if (!begun) {
@@ -1135,6 +1543,7 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
 }
 
 uint64_t FramesPresented() {
+    VkFrame::Wait();
     return s.presented;
 }
 
@@ -1158,9 +1567,49 @@ VmaAllocator Allocator() {
     return s.allocator;
 }
 
+SecondaryPool* PrepareSecondaryPools(size_t count) {
+    auto& pools = s.frames[s.frame_index].secondary;
+    if (pools.size() < count) pools.resize(count);
+    VkCommandPoolCreateInfo info = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    info.queueFamilyIndex = s.queue_family;
+    for (size_t i = 0; i < count; ++i) {
+        SecondaryPool& p = pools[i];
+        if (p.pool != VK_NULL_HANDLE) continue;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        if (vkCreateCommandPool(s.device, &info, NULL, &pool) != VK_SUCCESS) return nullptr;
+        p.device = s.device;
+        p.pool = pool;
+    }
+    return pools.data();
+}
+
+// Called only by this pool's recording thread. No access to backend state.
+VkCommandBuffer SecondaryPool::Acquire() {
+    if (used == spare.size()) {
+        VkCommandBufferAllocateInfo alloc = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        alloc.commandPool = pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+        alloc.commandBufferCount = 1;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device, &alloc, &cmd) != VK_SUCCESS) return VK_NULL_HANDLE;
+        spare.push_back(cmd);
+    }
+    return spare[used++];
+}
+
+void SetBeforeInline(void (*flush)()) {
+    s.before_inline = flush;
+}
+
+static VkCommandBuffer InlineCommands() {
+    if (s.before_inline) s.before_inline();
+    return s.cmd;
+}
+
 VkCommandBuffer Commands() {
     s.recorded = true;
-    return s.cmd;
+    return InlineCommands();
 }
 
 VkCommandBuffer TransferCommands() {
@@ -1203,6 +1652,12 @@ uint64_t CompletedSerial() {
 }
 
 void Flush() {
+    if (VkFrame::Producer()) {
+        VkFrame::Sync();
+        VkFrame::Record([] { Flush(); });
+        VkFrame::Sync();
+        return;
+    }
     if (!s.ready) {
         return;
     }
@@ -1213,6 +1668,7 @@ void Flush() {
 }
 
 bool WaitSerial(uint64_t serial, uint64_t timeout_ns) {
+    VkFrame::Sync();
     PROFILER_ZONE(g_profiler_ctx, "VK explicit wait");
     if (serial <= QueryCompleted()) {
         return true;
@@ -1232,6 +1688,7 @@ bool WaitSerial(uint64_t serial, uint64_t timeout_ns) {
         s.completed = std::max(s.completed, serial);
         return true;
     }
+    if (r == VK_ERROR_DEVICE_LOST && (VkFrame::Producer() || VkFrame::Replaying())) Fatal("wait failed (%s)", ResultString(r));
     if (r != VK_TIMEOUT) {
         LOGE << "Vulkan: vkWaitSemaphores: " << ResultString(r) << std::endl;
     }
@@ -1239,6 +1696,7 @@ bool WaitSerial(uint64_t serial, uint64_t timeout_ns) {
 }
 
 void DeferDestroy(std::function<void()> destroy) {
+    VkFrame::Wait();
     s.deferred.push_back({RecordingSerial(), std::move(destroy)});
 }
 
@@ -1247,6 +1705,7 @@ void OnSubmit(std::function<void()> before_submit) {
 }
 
 void OnShutdown(std::function<void()> before_shutdown) {
+    VkFrame::Wait();
     s.before_shutdown.push_back(std::move(before_shutdown));
 }
 
@@ -1255,10 +1714,12 @@ void OnFatal(std::function<void()> before_fatal) {
 }
 
 void OnFrameBegin(std::function<void()> frame_begin) {
+    VkFrame::Wait();
     s.frame_begin.push_back(std::move(frame_begin));
 }
 
 int ValidationProblems() {
+    VkFrame::Wait();
     return validation_problems;
 }
 
@@ -1271,6 +1732,7 @@ uint32_t VendorID() {
 }
 
 FrameDiag LastFrameDiag() {
+    VkFrame::Wait();
     return s.last_diag;
 }
 
@@ -1283,28 +1745,49 @@ VkResolveModeFlags DepthResolveModes() {
 }
 
 void BeginLabel(const char* name) {
+    if (VkFrame::Capturing()) {
+        if (!s.labels) return;
+        const char* label = static_cast<const char*>(VkFrame::Copy(name, strlen(name) + 1));
+        VkFrame::Record([=] { BeginLabel(label); });
+        return;
+    }
+    VkFrame::Wait();
     if (s.labels && vkCmdBeginDebugUtilsLabelEXT != NULL && s.cmd != VK_NULL_HANDLE) {
         VkDebugUtilsLabelEXT label = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
         label.pLabelName = name;
-        vkCmdBeginDebugUtilsLabelEXT(s.cmd, &label);
+        vkCmdBeginDebugUtilsLabelEXT(InlineCommands(), &label);
     }
 }
 
 void EndLabel() {
+    if (VkFrame::Capturing()) {
+        if (!s.labels) return;
+        VkFrame::Record([=] { EndLabel(); });
+        return;
+    }
+    VkFrame::Wait();
     if (s.labels && vkCmdEndDebugUtilsLabelEXT != NULL && s.cmd != VK_NULL_HANDLE) {
-        vkCmdEndDebugUtilsLabelEXT(s.cmd);
+        vkCmdEndDebugUtilsLabelEXT(InlineCommands());
     }
 }
 
 void InsertLabel(const char* name) {
+    if (VkFrame::Capturing()) {
+        if (!s.labels) return;
+        const char* label = static_cast<const char*>(VkFrame::Copy(name, strlen(name) + 1));
+        VkFrame::Record([=] { InsertLabel(label); });
+        return;
+    }
+    VkFrame::Wait();
     if (s.labels && vkCmdInsertDebugUtilsLabelEXT != NULL && s.cmd != VK_NULL_HANDLE) {
         VkDebugUtilsLabelEXT label = {VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
         label.pLabelName = name;
-        vkCmdInsertDebugUtilsLabelEXT(s.cmd, &label);
+        vkCmdInsertDebugUtilsLabelEXT(InlineCommands(), &label);
     }
 }
 
 std::string MemoryDescription() {
+    VkFrame::Wait();
     if (s.allocator == VK_NULL_HANDLE) {
         return std::string();
     }
@@ -1327,3 +1810,5 @@ std::string MemoryDescription() {
 }
 
 }  // namespace VkBackend
+
+std::atomic<int> VkBackend::g_log_memory{0};

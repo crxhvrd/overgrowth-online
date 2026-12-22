@@ -46,3 +46,8 @@ test/release/
 test/references/
 test/builds/
 test/spirv/
+# Test runs, their pictures and what is made from the game's own art: stays here. Only the test mods are ours to share
+test/*
+!test/mods/
+Data/Levels/oo_camp_export.xml
+Tools/clouds/bin/

@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "vboringcontainer.h"
 
 #include <Graphics/graphics.h>
@@ -274,6 +275,7 @@ struct FrameMark {
     uint64_t frame;
     size_t start;
     GLsync fence;
+    bool pending;
 };
 const size_t kFrameRingInitialSize = 32 * V_MIBIBYTE;
 const size_t kFrameRingMaxSize = 256 * V_MIBIBYTE;
@@ -314,6 +316,7 @@ bool ReleaseOldest() {
         return false;
     }
     FrameMark& m = ring_marks.front();
+    if (m.pending) VkFrame::Wait();
     if (GLVK(ClientWaitSync)(m.fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
         PROFILER_ZONE_STALL(g_profiler_ctx, "Frame ring: wait for the GPU");
         while (GLVK(ClientWaitSync)(m.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull) == GL_TIMEOUT_EXPIRED) {
@@ -327,7 +330,7 @@ bool ReleaseOldest() {
 // This frame's writes so far as a frame of their own (the ring is at its largest
 // and one frame fills it: the next write waits for these)
 void SplitFrame() {
-    ring_marks.push_back({ring_frame, ring_frame_start, GLVK(FenceSync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)});
+    ring_marks.push_back({ring_frame, ring_frame_start, GLVK(FenceSync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0), false});
     ring_frame_start = ring_head;
 }
 }  // namespace
@@ -383,9 +386,23 @@ FrameRing::Allocation FrameRing::Allocate(size_t size, size_t alignment) {
     }
 }
 
+// Only one pending mark is possible. Do not guess its serial: an upload
+// can flush in the middle of replay. The producer alone owns ring_marks.
+void FrameRing::CompleteFrame(uint64_t serial) {
+    if (!ring_marks.empty() && ring_marks.back().pending) {
+        ring_marks.back().fence = (GLsync)(uintptr_t)serial;
+        ring_marks.back().pending = false;
+    }
+}
+
 void FrameRing::EndFrame() {
     if (ring_buffer != 0 && ring_head != ring_frame_start) {
-        SplitFrame();
+        if (VkFrame::PresentPending()) {
+            ring_marks.push_back({ring_frame, ring_frame_start, nullptr, true});
+            ring_frame_start = ring_head;
+        } else {
+            SplitFrame();
+        }
     }
     for (GLuint id : ring_retired) {
         // (the GPU's pending reads keep it until they're done; the bind cache forgets

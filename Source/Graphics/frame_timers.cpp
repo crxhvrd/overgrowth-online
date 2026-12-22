@@ -4,6 +4,7 @@
 //    Description: See frame_timers.h.
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "frame_timers.h"
 
 #include <Graphics/graphics.h>
@@ -23,6 +24,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <thread>
 #include <unordered_map>
 
@@ -67,7 +69,23 @@ struct FrameSlot {
     std::vector<GLuint> queries;
     size_t used = 0;
     bool pending = false;
+    double wall_ms = 0.0;               // (the trace's: this frame's start to the next one's)
+    std::vector<float> cpu_only;        // by zone
+    float thread[11] = {};               // the render thread's and the backend's waits (kThreadNames), of the frame it had last done
 };
+
+// The trace: a row a frame (the zones as the frame had them)
+struct TraceRow {
+    double wall_ms = 0.0;
+    uint64_t gpu_begin = 0;
+    uint64_t gpu_end = 0;
+    std::vector<float> gpu;
+    std::vector<float> cpu;
+    float thread[11] = {};
+};
+std::vector<TraceRow> trace;
+int trace_left = 0;
+const char* const kThreadNames[11] = {"replay_ms", "async_ms", "barrier_ms", "backpressure_ms", "slot_wait_ms", "present_wait_ms", "acquire_ms", "submit_ms", "queue_present_ms", "memory_calls", "memory_mb"};
 
 struct Acc {
     double gpu_ns = 0.0;
@@ -186,15 +204,34 @@ void Collect(FrameSlot& s) {
         return;
     }
 
+    TraceRow row;
+    const bool tracing = trace_left > 0;
+    if (tracing) {
+        row.wall_ms = s.wall_ms;
+        row.gpu.assign(zone_paths.size(), 0.0f);
+        row.cpu = s.cpu_only;
+        row.cpu.resize(zone_paths.size(), 0.0f);
+        memcpy(row.thread, s.thread, sizeof(row.thread));
+    }
     for (const Record& r : s.records) {
         uint64_t a = graphics->QueryResult(r.q_begin);
         uint64_t b = graphics->QueryResult(r.q_end);
+        if (tracing && b > a) {
+            row.gpu[r.zone] += (float)(double(b - a) / 1.0e6);
+            row.cpu[r.zone] += (float)r.cpu_ms;
+            row.gpu_begin = row.gpu_begin == 0 ? a : std::min(row.gpu_begin, a);
+            row.gpu_end = std::max(row.gpu_end, b);
+        }
         Acc& z = acc[r.zone];
         z.gpu_ns += b > a ? double(b - a) : 0.0;
         z.cpu_ms += r.cpu_ms;
         z.calls += 1.0;
     }
     ++window_frames;
+    if (tracing) {
+        trace.push_back(std::move(row));
+        --trace_left;
+    }
 }
 
 void CloseWindow(Clock::time_point now) {
@@ -285,6 +322,7 @@ void Init() {
 }
 
 void SetEnabled(bool on) {
+    VkFrame::Wait();
     if (on && !QueriesAvailable()) {
         LOGW << "Frame timers: no timer queries (GL 3.3 / ARB_timer_query)" << std::endl;
         on = false;
@@ -314,6 +352,7 @@ void SetEnabled(bool on) {
 }
 
 void SetCpuZones(bool on) {
+    VkFrame::Wait();
     g_cpu_zones = on;
     g_frame_timer_cpu_zones = g_on && g_cpu_zones;
     UpdateQueryCounters();
@@ -331,6 +370,14 @@ void BeginFrame() {
         frame_max_ms = std::max(frame_max_ms, ms);
         frame_list.push_back((float)ms);
         ++wall_frames;
+        FrameSlot& done = slots[slot];
+        done.wall_ms = ms;
+        if (trace_left > 0 && UseVulkan()) {
+            const VkBackend::FrameDiag d = VkBackend::LastFrameDiag();
+            const VkFrame::Stats t = VkFrame::Producer() ? VkFrame::Last() : VkFrame::Stats();
+            const float v[11] = {(float)t.replay_ms, (float)t.async_ms, (float)t.barrier_ms, (float)t.backpressure_ms, (float)d.slot_wait_ms, (float)d.present_wait_ms, (float)d.acquire_ms, (float)d.submit_ms, (float)d.queue_present_ms, (float)d.memory_calls, (float)d.memory_mb};
+            memcpy(done.thread, v, sizeof(v));
+        }
     }
     last_frame = now;
     have_last_frame = true;
@@ -342,6 +389,8 @@ void BeginFrame() {
     s.records.clear();
     s.used = 0;
     s.pending = true;
+    s.wall_ms = 0.0;
+    s.cpu_only.clear();
     stack.clear();  // (a zone left open by an early return)
 
     if (!window_started) {
@@ -448,9 +497,70 @@ void EndCpu(int depth) {
     stack.pop_back();
     if (g_on) {
         Acc& z = acc[o.zone];
-        z.cpu_only_ms += Ms(Clock::now() - o.t0);
+        const double ms = Ms(Clock::now() - o.t0);
+        z.cpu_only_ms += ms;
+        if (trace_left > 0) {
+            std::vector<float>& row = slots[slot].cpu_only;
+            if (row.size() <= (size_t)o.zone) {
+                row.resize(zone_paths.size(), 0.0f);
+            }
+            row[o.zone] += (float)ms;
+        }
         z.cpu_only_calls += 1.0;
     }
+}
+
+void StartTrace(int frames) {
+    trace.clear();
+    trace_left = std::max(0, std::min(frames, 5000));
+}
+
+int TraceLeft() {
+    return trace_left;
+}
+
+bool WriteTrace(const char* path) {
+    std::ofstream f(path);
+    if (!f) {
+        return false;
+    }
+    auto text = [&f](const std::string& t) {
+        f << '"';
+        for (char c : t) {
+            if (c == '"' || c == '\\') {
+                f << '\\';
+            }
+            f << (((unsigned char)c < 32) ? ' ' : c);
+        }
+        f << '"';
+    };
+    auto row = [&f](const char* name, const std::vector<float>& v) {
+        f << ", \"" << name << "\": [";
+        for (size_t i = 0; i < v.size(); ++i) {
+            f << (i ? "," : "") << v[i];
+        }
+        f << "]";
+    };
+    f << "{\"zones\": [";
+    for (size_t i = 0; i < zone_paths.size(); ++i) {
+        f << (i ? ", " : "");
+        text(zone_paths[i]);
+    }
+    f << "],\n\"frames\": [";
+    const uint64_t t0 = trace.empty() ? 0 : trace[0].gpu_begin;
+    for (size_t i = 0; i < trace.size(); ++i) {
+        const TraceRow& r = trace[i];
+        f << (i ? ",\n" : "\n") << "{\"wall_ms\": " << r.wall_ms << ", \"gpu_begin_ms\": " << (double)(int64_t)(r.gpu_begin - t0) / 1.0e6
+          << ", \"gpu_end_ms\": " << (double)(int64_t)(r.gpu_end - t0) / 1.0e6;
+        for (int k = 0; k < 11; ++k) {
+            f << ", \"" << kThreadNames[k] << "\": " << r.thread[k];
+        }
+        row("gpu", r.gpu);
+        row("cpu", r.cpu);
+        f << "}";
+    }
+    f << "\n]}\n";
+    return (bool)f;
 }
 
 Snapshot Last() {

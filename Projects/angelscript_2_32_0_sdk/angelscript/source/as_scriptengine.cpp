@@ -5438,6 +5438,8 @@ int asCScriptEngine::GetNextScriptFunctionId()
 
 void asCScriptEngine::AddScriptFunction(asCScriptFunction *func)
 {
+	if( asUINT(func->id) < callPlanIds.GetLength() ) callPlanIds[func->id] = 0;  // (the id may have been another function's)
+
 	// Update the internal arrays with the function id that is now used
 	if( freeScriptFunctionIds.GetLength() && freeScriptFunctionIds[freeScriptFunctionIds.GetLength()-1] == func->id )
 		freeScriptFunctionIds.PopLast();
@@ -5478,6 +5480,7 @@ void asCScriptEngine::RemoveScriptFunction(asCScriptFunction *func)
 	{
 		if( id >= (int)scriptFunctions.GetLength() ) return;
 		asASSERT( func == scriptFunctions[id] );
+		if( id < (int)callPlanIds.GetLength() ) callPlanIds[id] = 0;
 
 		if( scriptFunctions[id] )
 		{

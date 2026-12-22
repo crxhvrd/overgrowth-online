@@ -383,6 +383,7 @@ class MovementObject : public Object {
     // (OnSameTeam copied and split both characters' lists on every call)
     const std::vector<std::string>& Teams();
     std::string teams_source_;
+    uint64_t teams_version_ = ~0ull;  // (the parameters' when teams_source_ was read)
     std::vector<std::string> teams_;
     void SetEnabled(bool val) override;
     void AttachItemToSlotAttachmentRef(int which, AttachmentType type, bool mirrored, const AttachmentRef* ref, bool from_socket = false);

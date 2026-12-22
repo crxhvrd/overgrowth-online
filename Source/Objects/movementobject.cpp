@@ -1603,6 +1603,7 @@ bool MovementObject::HasFunction(const std::string& function_definition) {
 }
 
 int MovementObject::QueryIntFunction(const std::string& func) {
+    if (!as_context) return 0;
     if (FrameTimers::count_queries) ++FrameTimers::queries.int_callbacks;
     PROFILER_RANGE_IF(binding, "Character script query", 64, FrameTimers::count_queries);
     ASArglist args;
@@ -1885,6 +1886,8 @@ bool MovementObject::OnTeam(const std::string& other_team) {
 // Overgrowth Online (perf C4): split again only when the text changed (an empty list splits to
 // nothing, so the empty start is right)
 const std::vector<std::string>& MovementObject::Teams() {
+    if (teams_version_ == sp.Version()) return teams_;
+    teams_version_ = sp.Version();
     const std::string& source = sp.GetStringVal("Teams");
     if (source != teams_source_) {
         teams_source_ = source;
@@ -5027,14 +5030,18 @@ void MovementObject::Execute(std::string string) {
     if (network_proxy && online->IsActive() && online->owned_script_depth > 0 && string.find("SetTethered(") != std::string::npos) {
         online->TakeOver(GetID(), 60.0f);
     }
-    as_context->Execute(string);
+    if (as_context) as_context->Execute(string);
 }
 
+// Overgrowth Online: a level is left character by character, and one's last script (its dispose) can
+// ask about one that is already gone: it has no script any more (a crash on the way out, 12-21)
 bool MovementObject::ASHasVar(const std::string& name) {
+    if (!as_context) return false;
     return as_context->GetVarPtr(name.c_str()) != NULL;
 }
 
 int MovementObject::ASGetIntVar(const std::string& name) {
+    if (!as_context) return 0;
     if (FrameTimers::count_queries) {
         ++FrameTimers::queries.int_reads;
         if (name == "state" || name == "knocked_out") {
@@ -5048,36 +5055,43 @@ int MovementObject::ASGetIntVar(const std::string& name) {
 }
 
 int MovementObject::ASGetArrayIntVar(const std::string& name, int index) {
+    if (!as_context) return 0;
     if (FrameTimers::count_queries) ++FrameTimers::queries.array_reads;
     PROFILER_RANGE_IF(binding, "Character ArrayInt read", 64, FrameTimers::count_queries);
     return *((int*)as_context->GetArrayVarPtr(name, index));
 }
 
 float MovementObject::ASGetFloatVar(const std::string& name) {
+    if (!as_context) return 0.0f;
     if (FrameTimers::count_queries) ++FrameTimers::queries.float_reads;
     PROFILER_RANGE_IF(binding, "Character Float read", 64, FrameTimers::count_queries);
     return *((float*)as_context->GetVarPtr(name.c_str()));
 }
 
 bool MovementObject::ASGetBoolVar(const std::string& name) {
+    if (!as_context) return false;
     if (FrameTimers::count_queries) ++FrameTimers::queries.bool_reads;
     PROFILER_RANGE_IF(binding, "Character Bool read", 64, FrameTimers::count_queries);
     return *((bool*)as_context->GetVarPtr(name.c_str()));
 }
 
 void MovementObject::ASSetIntVar(const std::string& name, int value) {
+    if (!as_context) return;
     *(int*)as_context->GetVarPtr(name.c_str()) = value;
 }
 
 void MovementObject::ASSetArrayIntVar(const std::string& name, int index, int value) {
+    if (!as_context) return;
     *(int*)as_context->GetArrayVarPtr(name, index) = value;
 }
 
 void MovementObject::ASSetFloatVar(const std::string& name, float value) {
+    if (!as_context) return;
     *(float*)as_context->GetVarPtr(name.c_str()) = value;
 }
 
 void MovementObject::ASSetBoolVar(const std::string& name, bool value) {
+    if (!as_context) return;
     *(bool*)as_context->GetVarPtr(name.c_str()) = value;
 }
 

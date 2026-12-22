@@ -1,0 +1,4 @@
+{"solo": {"plan": "rabbit|wolf;dog|wolf;cat|wolf;rat|wolf", "repeats": 12, "round": 60},
+ "group": {"plan": "rabbit,rabbit|wolf;rabbit,rabbit,rabbit|wolf;dog,dog|wolf", "repeats": 12, "round": 75},
+ "armed": {"plan": "rabbit:knife|wolf;rabbit:sword|wolf;rabbit:staff|wolf;rabbit:spear|wolf", "repeats": 12, "round": 60},
+ "loose": {"plan": "rabbit|wolf;dog|wolf;rabbit,rabbit|wolf", "repeats": 12, "round": 75, "keys": {"aio_test_loose": "spear,knife"}}}

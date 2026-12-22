@@ -7,6 +7,7 @@
 //                       or {"id": 7, "ok": false, "error": "..."}
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "test_bridge.h"
 #include <GUI/dimgui/dimgui.h>
 #include <Editors/entity_type.h>
@@ -260,9 +261,14 @@ void TestBridge::Pump(Engine* engine) {
 
     for (const std::string& line : in) {
         std::string response = Handle(line, engine);
+        if (response.empty()) {
+            continue;  // (answered later: PumpTools)
+        }
         std::lock_guard<std::mutex> guard(lock_);
         outgoing_.push_back(response);
     }
+
+    PumpTools(engine);
 
     // Drive test views at game time, independent of bridge polling and frame rate.
     if (!engine->IsLevelLoaded() || !engine->view_override_) {
@@ -322,6 +328,10 @@ std::string TestBridge::Handle(const std::string& line, Engine* engine) {
             out["ok"] = false;
             out["error"] = e.what();
         }
+
+        if (Defer(out, req.get("wait_s", 30.0).asDouble())) {
+            return "";
+        }
     }
 
     Json::FastWriter writer;
@@ -350,6 +360,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["grab_mouse"] = Input::Instance()->GetGrabMouse();  // (the editor's cursor checks)
         out["cursor_visible"] = engine->CursorVisible();
         out["paused"] = engine->paused;
+        out["clock_held"] = game_timer.test_held;
+        out["drawn_frames"] = (Json::UInt64)drawn_;
         out["level"] = loaded ? sg->level_path_.GetOriginalPath() : "";
         out["my_avatar"] = loaded ? MyAvatar(engine) : -1;
         out["gl_problems"] = GLDebugProblemCount();  // GL debug output: errors, undefined, deprecated ("gl_debug")
@@ -362,6 +374,11 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             out["vk_draws_skipped"] = (Json::UInt64)ds.skipped;
             out["vk_pipelines"] = (Json::UInt64)ds.pipelines;
             out["vk_passes"] = (Json::UInt64)ds.passes;
+            out["vk_secondary_passes"] = (Json::UInt64)ds.secondary_passes;
+            out["vk_secondary_buffers"] = (Json::UInt64)ds.secondary_buffers;
+            out["vk_secondary_failures"] = (Json::UInt64)ds.secondary_failures;
+            out["vk_secondary_draws"] = (Json::UInt64)ds.secondary_draws;
+            out["vk_worker_draws"] = (Json::UInt64)ds.worker_draws;
         }
         Json::Value& o = out["online"];
         o["active"] = online->IsActive();
@@ -624,6 +641,18 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 out[key] = result[key];
             }
         }
+    } else if (cmd == "perf_trace") {
+        // Every zone's times frame by frame: {"frames": n} starts, {"path": ...} writes what there is once "left" is 0
+        if (req.isMember("frames")) {
+            FrameTimers::SetEnabled(true);
+            FrameTimers::SetCpuZones(true);
+            FrameTimers::StartTrace(req["frames"].asInt());
+            VkBackend::g_log_memory = req.get("log_memory", 0).asInt();
+        }
+        if (req.isMember("path") && !FrameTimers::WriteTrace(req["path"].asString().c_str())) {
+            throw std::runtime_error("perf_trace: the file can't be written");
+        }
+        out["left"] = FrameTimers::TraceLeft();
     } else if (cmd == "perf") {
         // Overgrowth Online: the frame timers (Graphics/frame_timers.h): {"enable": bool},
         // and the last one-second window, every zone's GPU and CPU time per frame
@@ -651,6 +680,23 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             vk["wait_ms"] = d.wait_ms;
             vk["slot_wait_ms"] = d.slot_wait_ms;
             vk["present_wait_ms"] = d.present_wait_ms;
+            if (VkFrame::Producer()) {
+                const VkFrame::Stats t = VkFrame::Last();
+                Json::Value& rt = vk["render_thread"];
+                rt["frame"] = (Json::UInt64)t.frame;
+                rt["commands"] = (Json::UInt64)t.commands;
+                rt["packet_bytes"] = (Json::UInt64)t.packet_bytes;
+                rt["async_commands"] = (Json::UInt64)t.async_commands;
+                rt["barriers"] = t.barriers;
+                rt["gpu_slots"] = t.gpu_slots;
+                rt["queue_ms"] = t.queue_ms;
+                rt["replay_ms"] = t.replay_ms;
+                rt["async_ms"] = t.async_ms;
+                rt["barrier_ms"] = t.barrier_ms;
+                rt["backpressure_ms"] = t.backpressure_ms;
+                rt["input_submit_ms"] = t.input_submit_ms;
+                rt["draw_present_ms"] = t.draw_present_ms;
+            }
         }
         static const char* names[] = {"other", "physics", "poses", "ragdolls", "particles", "visibility",
                                       "grass", "clusters", "render_packets", "ray_tracing", "navigation", "network"};
@@ -669,6 +715,15 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             v["worker_ms"] = j.worker_ns / 1.0e6;
             v["caller_ms"] = j.caller_ns / 1.0e6;
             v["wait_ms"] = j.wait_ns / 1.0e6;
+            if (j.groups) {
+                v["groups"] = (Json::UInt64)j.groups;
+                v["ready_at_wait"] = (Json::UInt64)j.ready_at_wait;
+                v["outstanding_at_wait"] = (Json::UInt64)j.outstanding_at_wait;
+                v["group_dispatch_ms"] = j.group_dispatch_ns / 1.0e6;
+                v["overlap_ms"] = j.overlap_ns / 1.0e6;
+                v["group_join_ms"] = j.group_join_ns / 1.0e6;
+                v["group_wait_ms"] = j.group_wait_ns / 1.0e6;
+            }
         }
         static const bool profile_ai = Jobs::EnabledByDefault("OGMP_AI_PROFILE");
         if (profile_ai) {
@@ -783,6 +838,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         // "target": [x, y, z], "fov": degrees} holds the camera there with the game
         // paused; {"clear": true} lets go
         if (req.get("clear", false).asBool()) {
+            ReleaseView();
             engine->view_override_ = false;
             engine->user_paused = false;
             game_timer.render_time_frozen = false;
@@ -792,6 +848,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             if (!p.isArray() || p.size() != 3 || !t.isArray() || t.size() != 3) {
                 throw std::runtime_error("view: pos and target are [x, y, z]");
             }
+            ReleaseView();
             engine->view_override_pos_ = vec3(p[0].asFloat(), p[1].asFloat(), p[2].asFloat());
             engine->view_override_target_ = vec3(t[0].asFloat(), t[1].asFloat(), t[2].asFloat());
             engine->view_override_fov_ = req.get("fov", 0.0).asFloat();
@@ -810,7 +867,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             engine->user_paused = req.get("pause", true).asBool();
             // Shaders' time held at a value of the test's (grass, sky, water the same every run)
             game_timer.frozen_render_time = req.get("time", 100.0).asFloat();
-            game_timer.render_time_frozen = true;
+            game_timer.render_time_frozen = req.get("freeze", true).asBool();
         }
         out["view"] = engine->view_override_;
     } else if (cmd == "shader_check") {
@@ -1557,7 +1614,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         }
     } else if (cmd == "quit") {
         engine->quitting_ = true;
-    } else {
+    } else if (!DispatchTools(cmd, req, out, engine)) {
         throw std::runtime_error("unknown command: " + cmd);
     }
 }

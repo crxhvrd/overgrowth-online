@@ -4,6 +4,7 @@
 //    Description: See vk_draw.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 
 #include "vk_draw.h"
@@ -21,11 +22,13 @@
 #include <Compat/fileio.h>
 #include <Logging/logdata.h>
 #include <Internal/profiler.h>
+#include <Threading/job_system.h>
 
 #include <SDL.h>
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <chrono>
 #include <cstdio>
@@ -116,14 +119,92 @@ bool SameTarget(const Target& a, const Target& b) {
 }
 
 uint64_t passes = 0, draws = 0, skipped = 0, pipelines_made = 0;
+uint64_t secondary_passes = 0, secondary_buffers = 0, secondary_failures = 0;
+uint64_t secondary_draws = 0, worker_draws = 0;
 VkPipeline bound_pipeline = VK_NULL_HANDLE;
+
+// Every write points into this packet, including the TLAS pNext chain. Reserve
+// the worst case before storing any pointers and never move a live packet.
+struct ResolvedVkDraw {
+    ResolvedVkDraw() = default;
+    ResolvedVkDraw(const ResolvedVkDraw&) = delete;
+    ResolvedVkDraw& operator=(const ResolvedVkDraw&) = delete;
+
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkViewport viewport;
+    VkRect2D scissor;
+    float line_width;
+    VkCullModeFlags cull;
+    VkPrimitiveTopology topology;
+    VkBool32 depth_test, depth_write, depth_bias;
+    VkCompareOp compare;
+
+    VkBuffer vbufs[VertexInput::kMaxBindings + 1];
+    VkDeviceSize voffs[VertexInput::kMaxBindings + 1];
+    VkDeviceSize vstrides[VertexInput::kMaxBindings + 1];
+    VkBuffer ib;
+    VkIndexType index_type;
+    uint32_t first, count, instances;
+    size_t command_index;  // safe cut before this draw, or SIZE_MAX inside an occlusion query
+
+    std::vector<VkWriteDescriptorSet> writes;
+    std::vector<VkDescriptorImageInfo> images;
+    std::vector<VkDescriptorBufferInfo> buffers;
+    std::vector<VkBufferView> views;
+    bool bind_textures;
+    VkRt::DrawScene rt_scene;
+    VkWriteDescriptorSetAccelerationStructureKHR rt_scene_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+};
+
+struct PassClear {
+    VkClearAttachment attachments[Target::kMaxColor + 1];
+    uint32_t count;
+    VkClearRect rect;
+};
+
+struct PassCommand {
+    enum Kind { Draw, Clear, Timestamp, BeginQuery, EndQuery };
+    Kind kind;
+    uint32_t index;
+    const ResolvedVkDraw* draw;
+    VkQueryPool pool;
+    VkQueryControlFlags flags;
+};
+
+struct PassBatch {
+    std::vector<std::unique_ptr<ResolvedVkDraw>> packets;
+    std::vector<PassCommand> commands;
+    std::vector<PassClear> clears;
+    size_t used = 0;
+    size_t query_begin = SIZE_MAX;
+    size_t query_first_draw = 0;
+    bool collecting = false;
+
+    void Reset() {
+        collecting = false;
+        query_begin = SIZE_MAX;
+        commands.clear();
+        clears.clear();
+        used = 0;
+    }
+};
+PassBatch batch;
+
+bool ParallelRecording();
+void ReplayPass(bool allow_secondary);
+void RequireInline() {
+    ReplayPass(false);
+}
 
 void EndRendering() {
     if (!rendering) {
         return;
     }
-    rendering = false;
+    // Close a query spanning passes before sealing the command list.
     VkQueries::OnPassEnd();
+    if (batch.collecting) ReplayPass(true);
+    rendering = false;
     vkCmdEndRendering(VkBackend::Commands());
     for (int i = 0; i < active.num_color; ++i) {
         vkgl::EndAttachment(active.target.color[i].texture, active.target.color[i].level, active.target.color[i].layer);
@@ -142,6 +223,30 @@ void Hook() {
         VkBackend::SetBeforeTransfer(&EndRendering);
         VkBackend::OnShutdown(&ResetForShutdown);
     }
+}
+
+void BeginCommands(VkCommandBuffer cmd, const Active& a, VkRenderingFlags flags) {
+    VkRenderingAttachmentInfo colors[Target::kMaxColor];
+    for (int i = 0; i < a.num_color; ++i) {
+        colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        colors[i].imageView = a.color[i].view;
+        colors[i].imageLayout = a.color[i].layout;
+        colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depth.imageView = a.depth.view;
+    depth.imageLayout = a.depth.layout;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = a.depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo info = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.flags = flags;
+    info.renderArea = {{0, 0}, {a.width, a.height}};
+    info.layerCount = 1;
+    info.colorAttachmentCount = (uint32_t)a.num_color;
+    info.pColorAttachments = colors;
+    info.pDepthAttachment = a.has_depth ? &depth : NULL;
+    vkCmdBeginRendering(cmd, &info);
 }
 
 bool BeginRendering(bool depth_read_only = false) {
@@ -190,30 +295,19 @@ bool BeginRendering(bool depth_read_only = false) {
     a.height = h;
     a.samples = std::max(1u, samples);
 
-    VkRenderingAttachmentInfo colors[Target::kMaxColor];
-    for (int i = 0; i < a.num_color; ++i) {
-        colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        colors[i].imageView = a.color[i].view;
-        colors[i].imageLayout = a.color[i].layout;
-        colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    }
-    VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = a.depth.view;
-    depth.imageLayout = a.depth.layout;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth.storeOp = a.depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo info = {VK_STRUCTURE_TYPE_RENDERING_INFO};
-    info.renderArea = {{0, 0}, {w, h}};
-    info.layerCount = 1;
-    info.colorAttachmentCount = (uint32_t)a.num_color;
-    info.pColorAttachments = colors;
-    info.pDepthAttachment = a.has_depth ? &depth : NULL;
-    vkCmdBeginRendering(VkBackend::Commands(), &info);
     active = a;
     rendering = true;
     bound_pipeline = VK_NULL_HANDLE;
     ++passes;
+    // Mark the recording serial now, just as for an immediate begin. Defer
+    // only the command, never the attachment transitions or pass callbacks.
+    VkCommandBuffer cmd = VkBackend::Commands();
+    batch.collecting = a.has_depth && !target.IsWindow() && ParallelRecording();
+    if (batch.collecting) {
+        VkBackend::SetBeforeInline(&RequireInline);
+    } else {
+        BeginCommands(cmd, a, 0);
+    }
     VkQueries::OnPassBegin();
     return true;
 }
@@ -661,7 +755,7 @@ void Record(const Key& key, const VkPrograms::Info& prog, const VertexInput& in)
         LogOnce("more pipelines than are recorded (the rest aren't made ahead)");
         return;
     }
-    const std::string line = RecordOf(key, prog, in, Graphics::Instance()->config_.FSAA_samples());
+    const std::string line = RecordOf(key, prog, in, VkFrame::Replaying() ? VkFrame::Samples() : Graphics::Instance()->config_.FSAA_samples());
     if (!records.insert(line).second) {
         return;
     }
@@ -867,6 +961,9 @@ void StopWarm() {
 
 void ResetForShutdown() {
     StopWarm();
+    VkBackend::SetBeforeInline(nullptr);
+    batch.Reset();
+    batch.packets.clear();
     rendering = false;
     window_color = window_depth = 0;  // (vk_gl destroys them, and the stand-ins)
     window_size[0] = window_size[1] = 0;
@@ -884,6 +981,11 @@ void ResetForShutdown() {
 // ---- targets
 
 void SetTarget(const Target& t) {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { SetTarget(t); });
+        return;
+    }
+    VkFrame::Wait();
     Hook();
     if (rendering && !SameTarget(Resolve(t), active.target)) {
         EndRendering();
@@ -892,10 +994,24 @@ void SetTarget(const Target& t) {
 }
 
 void SetDrawCount(int count) {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { SetDrawCount(count); });
+        return;
+    }
+    VkFrame::Wait();
     draw_count = count;
 }
 
 void Clear(bool color, bool depth, const float rgba[4], bool scissor_test, const int scissor[4]) {
+    if (VkFrame::Capturing()) {
+        float value[4];
+        int box[4];
+        memcpy(value, rgba, sizeof(value));
+        memcpy(box, scissor, sizeof(box));
+        VkFrame::Record([=] { Clear(color, depth, value, scissor_test, box); });
+        return;
+    }
+    VkFrame::Wait();
     if (rendering && depth && active.depth_read_only) {
         EndRendering();
     }
@@ -931,22 +1047,73 @@ void Clear(bool color, bool depth, const float rgba[4], bool scissor_test, const
         return;
     }
     VkClearRect rect = {{{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, 0, 1};
-    vkCmdClearAttachments(VkBackend::Commands(), n, atts, 1, &rect);
+    if (batch.collecting) {
+        PassClear clear = {};
+        clear.count = n;
+        std::copy_n(atts, n, clear.attachments);
+        clear.rect = rect;
+        batch.commands.push_back({PassCommand::Clear, (uint32_t)batch.clears.size()});
+        batch.clears.push_back(clear);
+    } else {
+        vkCmdClearAttachments(VkBackend::Commands(), n, atts, 1, &rect);
+    }
+}
+
+void BeginOcclusion(VkQueryPool pool, uint32_t slot, VkQueryControlFlags flags) {
+    if (batch.collecting) {
+        batch.query_begin = batch.commands.size();
+        batch.query_first_draw = batch.used;
+        batch.commands.push_back({PassCommand::BeginQuery, slot, nullptr, pool, flags});
+    } else {
+        vkCmdBeginQuery(VkBackend::Commands(), pool, slot, flags);
+    }
+}
+
+void EndOcclusion(VkQueryPool pool, uint32_t slot) {
+    if (batch.collecting) {
+        batch.commands.push_back({PassCommand::EndQuery, slot, nullptr, pool});
+        batch.query_begin = SIZE_MAX;
+    } else {
+        vkCmdEndQuery(VkBackend::Commands(), pool, slot);
+    }
+}
+
+void WriteTimestamp(VkQueryPool pool, uint32_t slot) {
+    if (batch.collecting) {
+        batch.commands.push_back({PassCommand::Timestamp, slot, nullptr, pool});
+    } else {
+        vkCmdWriteTimestamp2(VkBackend::Commands(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, slot);
+    }
 }
 
 // ---- vertex input and blocks
 
 void SetVertexInput(const VertexInput& input) {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { SetVertexInput(input); });
+        return;
+    }
+    VkFrame::Wait();
     vertex_input = input;
     vertex_input_set = true;
     vertex_input_hash = VertexHash(input);
 }
 
 void ClearVertexInput() {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { ClearVertexInput(); });
+        return;
+    }
+    VkFrame::Wait();
     vertex_input_set = false;
 }
 
 void SetUniformBuffer(uint32_t binding, GLuint buffer, size_t offset, size_t size) {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { SetUniformBuffer(binding, buffer, offset, size); });
+        return;
+    }
+    VkFrame::Wait();
     if (binding < sizeof(ubos) / sizeof(ubos[0])) {
         ubos[binding].buffer = buffer;
         ubos[binding].offset = offset;
@@ -956,26 +1123,33 @@ void SetUniformBuffer(uint32_t binding, GLuint buffer, size_t offset, size_t siz
 
 // ---- draws
 
-void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t count, bool indexed, GLenum index_type,
-          size_t index_offset, uint32_t instances) {
+namespace {
+
+template <class Units>
+bool ResolveDraw(const Units* textures, ResolvedVkDraw& out, const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t count, bool indexed, GLenum index_type,
+                 size_t index_offset, uint32_t instances) {
+    PROFILER_RANGE(resolve_timer, "VK draw resolution", 64);
     const VkPrograms::Info* prog = VkPrograms::Get(program);
     if (prog == NULL || !vertex_input_set || count == 0 || instances == 0) {
         ++skipped;
-        return;
+        return false;
     }
     if (indexed && index_type == GL_UNSIGNED_BYTE) {
         LogOnce("8-bit indices (not supported)");
         ++skipped;
-        return;
+        return false;
     }
     MakeDummies();
     // Descriptors: the program's textures (what GL has at each unit) and blocks
-    Textures* textures = Textures::Instance();
     const VkDeviceSize max_range = VkBackend::Properties().limits.maxUniformBufferRange;
-    std::vector<VkWriteDescriptorSet> writes;
-    std::vector<VkDescriptorImageInfo> images;
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkBufferView> views;
+    auto& writes = out.writes;
+    auto& images = out.images;
+    auto& buffers = out.buffers;
+    auto& views = out.views;
+    writes.clear();
+    images.clear();
+    buffers.clear();
+    views.clear();
     writes.reserve(prog->bindings.size());
     images.reserve(prog->bindings.size());
     buffers.reserve(prog->bindings.size());
@@ -993,8 +1167,9 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
     }
     bool reads_depth = false;
     // (Overgrowth Online RT: a program tracing reflections reads the scene VkRt traced)
-    VkRt::DrawScene rt_scene;
-    VkWriteDescriptorSetAccelerationStructureKHR rt_scene_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    VkRt::DrawScene& rt_scene = out.rt_scene;
+    rt_scene = VkRt::DrawScene();
+    auto& rt_scene_write = out.rt_scene_write;
     bool rt_needed = prog->traces;
     for (const VkPrograms::Binding& b : prog->bindings) {
         rt_needed = rt_needed || b.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR || b.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1003,7 +1178,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         if (!VkRt::SceneForDraws(&rt_scene)) {
             LogOnce("a draw that traces rays with no scene traced");
             ++skipped;
-            return;
+            return false;
         }
         rt_scene_write.accelerationStructureCount = 1;
         rt_scene_write.pAccelerationStructures = &rt_scene.tlas;
@@ -1096,7 +1271,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
     }
     if (!BeginRendering(reads_depth)) {
         ++skipped;
-        return;
+        return false;
     }
     if (reads_depth && depth_write) {
         LogOnce("a draw that samples the depth it writes (its depth writes dropped)");
@@ -1151,18 +1326,12 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
     }
     if (pipeline == VK_NULL_HANDLE) {
         ++skipped;
-        return;
+        return false;
     }
-    PROFILER_RANGE(commands_timer, "VK command recording", 64);
-    VkCommandBuffer cmd = VkBackend::Commands();
-    if (pipeline != bound_pipeline) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        bound_pipeline = pipeline;
-    }
-
-    // Dynamic state, as GL has it
-    VkViewport viewport = {(float)st.viewport[0], (float)st.viewport[1], (float)std::max(1, st.viewport[2]), (float)std::max(1, st.viewport[3]), 0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    out.pipeline = pipeline;
+    out.layout = prog->layout;
+    out.bind_textures = prog->traces;
+    out.viewport = {(float)st.viewport[0], (float)st.viewport[1], (float)std::max(1, st.viewport[2]), (float)std::max(1, st.viewport[3]), 0.0f, 1.0f};
     int sx0 = 0, sy0 = 0, sx1 = (int)active.width, sy1 = (int)active.height;
     if (st.scissor_test) {
         sx0 = std::max(sx0, st.scissor[0]);
@@ -1170,64 +1339,259 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         sx1 = std::min(sx1, st.scissor[0] + st.scissor[2]);
         sy1 = std::min(sy1, st.scissor[1] + st.scissor[3]);
     }
-    VkRect2D scissor = {{sx0, sy0}, {(uint32_t)std::max(0, sx1 - sx0), (uint32_t)std::max(0, sy1 - sy0)}};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdSetLineWidth(cmd, VkBackend::Features().wideLines ? std::max(1.0f, st.line_width) : 1.0f);
-    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);  // (GL's polygon offset values are never set: 0, 0)
-    vkCmdSetCullMode(cmd, st.cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
-    // GL's counter-clockwise front, in GL's memory layout (no flipped viewport): clockwise here
-    vkCmdSetFrontFace(cmd, VK_FRONT_FACE_CLOCKWISE);
-    vkCmdSetPrimitiveTopology(cmd, topology);
-    vkCmdSetDepthTestEnable(cmd, (st.depth_test && active.has_depth) ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthWriteEnable(cmd, (depth_write && active.has_depth && !active.depth_read_only) ? VK_TRUE : VK_FALSE);
-    vkCmdSetDepthCompareOp(cmd, CompareOp(st.depth_func));
-    vkCmdSetDepthBiasEnable(cmd, st.polygon_offset ? VK_TRUE : VK_FALSE);
-    vkCmdSetPrimitiveRestartEnable(cmd, VK_FALSE);
+    out.scissor = {{sx0, sy0}, {(uint32_t)std::max(0, sx1 - sx0), (uint32_t)std::max(0, sy1 - sy0)}};
+    out.line_width = VkBackend::Features().wideLines ? std::max(1.0f, st.line_width) : 1.0f;
+    out.cull = st.cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    out.topology = topology;
+    out.depth_test = st.depth_test && active.has_depth;
+    out.depth_write = depth_write && active.has_depth && !active.depth_read_only;
+    out.compare = CompareOp(st.depth_func);
+    out.depth_bias = st.polygon_offset;
 
-    // Vertex buffers: every binding (the unused ones and the stand-in at the end)
-    VkBuffer vbufs[VertexInput::kMaxBindings + 1];
-    VkDeviceSize voffs[VertexInput::kMaxBindings + 1];
-    VkDeviceSize vstrides[VertexInput::kMaxBindings + 1];
     VkBuffer stand_in = vkgl::Buffer(dummy.vertex, NULL);
     for (int b = 0; b < VertexInput::kMaxBindings; ++b) {
         VkBuffer vb = vertex_input.buffers[b] != 0 ? vkgl::Buffer(vertex_input.buffers[b], NULL) : VK_NULL_HANDLE;
-        vbufs[b] = vb != VK_NULL_HANDLE ? vb : stand_in;
-        voffs[b] = vb != VK_NULL_HANDLE ? vertex_input.offsets[b] : 0;
-        vstrides[b] = vb != VK_NULL_HANDLE ? vertex_input.strides[b] : 0;
+        out.vbufs[b] = vb != VK_NULL_HANDLE ? vb : stand_in;
+        out.voffs[b] = vb != VK_NULL_HANDLE ? vertex_input.offsets[b] : 0;
+        out.vstrides[b] = vb != VK_NULL_HANDLE ? vertex_input.strides[b] : 0;
     }
-    vbufs[VertexInput::kMaxBindings] = stand_in;
-    voffs[VertexInput::kMaxBindings] = 0;
-    vstrides[VertexInput::kMaxBindings] = 0;
-    vkCmdBindVertexBuffers2(cmd, 0, VertexInput::kMaxBindings + 1, vbufs, voffs, NULL, vstrides);
-    if (indexed) {
-        VkBuffer ib = vkgl::Buffer(vertex_input.element_buffer, NULL);
-        if (ib == VK_NULL_HANDLE) {
-            LogOnce("an indexed draw with no index buffer");
-            ++skipped;
-            return;
-        }
-        vkCmdBindIndexBuffer(cmd, ib, 0, index_type == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+    out.vbufs[VertexInput::kMaxBindings] = stand_in;
+    out.voffs[VertexInput::kMaxBindings] = 0;
+    out.vstrides[VertexInput::kMaxBindings] = 0;
+    out.ib = indexed ? vkgl::Buffer(vertex_input.element_buffer, NULL) : VK_NULL_HANDLE;
+    if (indexed && out.ib == VK_NULL_HANDLE) {
+        LogOnce("an indexed draw with no index buffer");
+        ++skipped;
+        return false;
     }
+    out.index_type = index_type == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    out.first = indexed ? (uint32_t)(index_offset / (index_type == GL_UNSIGNED_SHORT ? 2 : 4)) : first;
+    out.count = count;
+    out.instances = instances;
+    return true;
+}
 
-    if (!writes.empty()) {
-        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prog->layout, 0, (uint32_t)writes.size(), writes.data());
+// The pipeline cache here is local to one command buffer. No renderer lookups,
+// allocations, statistics or owner-only profiler calls during emission.
+void EmitDraw(VkCommandBuffer cmd, VkPipeline& bound, const ResolvedVkDraw& d) {
+    if (d.pipeline != bound) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline);
+        bound = d.pipeline;
     }
-    if (prog->traces) {
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prog->layout, 1, 1, &rt_scene.textures, 0, NULL);
+    vkCmdSetViewport(cmd, 0, 1, &d.viewport);
+    vkCmdSetScissor(cmd, 0, 1, &d.scissor);
+    vkCmdSetLineWidth(cmd, d.line_width);
+    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+    vkCmdSetCullMode(cmd, d.cull);
+    vkCmdSetFrontFace(cmd, VK_FRONT_FACE_CLOCKWISE);
+    vkCmdSetPrimitiveTopology(cmd, d.topology);
+    vkCmdSetDepthTestEnable(cmd, d.depth_test);
+    vkCmdSetDepthWriteEnable(cmd, d.depth_write);
+    vkCmdSetDepthCompareOp(cmd, d.compare);
+    vkCmdSetDepthBiasEnable(cmd, d.depth_bias);
+    vkCmdSetPrimitiveRestartEnable(cmd, VK_FALSE);
+    vkCmdBindVertexBuffers2(cmd, 0, VertexInput::kMaxBindings + 1, d.vbufs, d.voffs, NULL, d.vstrides);
+    if (d.ib != VK_NULL_HANDLE) {
+        vkCmdBindIndexBuffer(cmd, d.ib, 0, d.index_type);
     }
-
-    if (indexed) {
-        const uint32_t index_size = index_type == GL_UNSIGNED_SHORT ? 2 : 4;
-        vkCmdDrawIndexed(cmd, count, instances, (uint32_t)(index_offset / index_size), 0, 0);
+    if (!d.writes.empty()) {
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 0, (uint32_t)d.writes.size(), d.writes.data());
+    }
+    if (d.bind_textures) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 1, 1, &d.rt_scene.textures, 0, NULL);
+    }
+    if (d.ib != VK_NULL_HANDLE) {
+        vkCmdDrawIndexed(cmd, d.count, d.instances, d.first, 0, 0);
     } else {
-        vkCmdDraw(cmd, count, instances, first, 0);
+        vkCmdDraw(cmd, d.count, d.instances, d.first, 0);
+    }
+}
+
+void EmitRange(VkCommandBuffer cmd, VkPipeline& bound, const PassBatch& pass, size_t first, size_t end) {
+    for (size_t i = first; i < end; ++i) {
+        const PassCommand& op = pass.commands[i];
+        switch (op.kind) {
+            case PassCommand::Draw:
+                EmitDraw(cmd, bound, *op.draw);
+                break;
+            case PassCommand::Clear: {
+                const PassClear& clear = pass.clears[op.index];
+                vkCmdClearAttachments(cmd, clear.count, clear.attachments, 1, &clear.rect);
+                break;
+            }
+            case PassCommand::Timestamp:
+                vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, op.pool, op.index);
+                break;
+            case PassCommand::BeginQuery:
+                vkCmdBeginQuery(cmd, op.pool, op.index, op.flags);
+                break;
+            case PassCommand::EndQuery:
+                vkCmdEndQuery(cmd, op.pool, op.index);
+                break;
+        }
+    }
+}
+
+VkCommandBuffer RecordRange(VkBackend::SecondaryPool& pool, const VkCommandBufferInheritanceInfo& inheritance,
+                            const PassBatch& pass, size_t first, size_t end) {
+    VkCommandBuffer cmd = pool.Acquire();
+    if (cmd == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+    VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+    begin.pInheritanceInfo = &inheritance;
+    if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkPipeline bound = VK_NULL_HANDLE;
+    EmitRange(cmd, bound, pass, first, end);
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return cmd;
+}
+
+const int kMaxRanges = 8;
+const int kDrawsPerRange = 32;
+
+// Balance by draw count. Drop cuts inside a query so the primary never
+// needs inheritedQueries and begin/end always share a command buffer.
+struct Ranges {
+    size_t cuts[kMaxRanges + 1] = {};
+    int count = 0;
+
+    explicit Ranges(const PassBatch& pass) {
+        const int n = std::min(kMaxRanges, std::min(Jobs::WorkerCount() + 1, (int)(pass.used / kDrawsPerRange)));
+        for (int i = 1; i < n; ++i) {
+            const size_t cut = pass.used * i / n;
+            if (pass.packets[cut]->command_index != SIZE_MAX) cuts[++count] = cut;
+        }
+        cuts[++count] = pass.used;
+    }
+};
+
+bool RecordPass(const Active& a, const PassBatch& pass, const Ranges& ranges, VkCommandBuffer* buffers) {
+    VkBackend::SecondaryPool* pools = VkBackend::PrepareSecondaryPools(Jobs::WorkerCount() + 1);
+    if (!pools) return false;
+
+    // Match BeginCommands, excluding CONTENTS_SECONDARY as required for
+    // inheritance. There is no stencil attachment or multiview mask.
+    VkFormat colors[Target::kMaxColor];
+    for (int i = 0; i < a.num_color; ++i) colors[i] = a.color[i].format;
+    VkCommandBufferInheritanceRenderingInfo rendering_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+    rendering_info.colorAttachmentCount = (uint32_t)a.num_color;
+    rendering_info.pColorAttachmentFormats = colors;
+    rendering_info.depthAttachmentFormat = a.depth.format;
+    rendering_info.rasterizationSamples = (VkSampleCountFlagBits)a.samples;
+    VkCommandBufferInheritanceInfo inheritance = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+    inheritance.pNext = &rendering_info;
+
+    size_t on_workers[kMaxRanges] = {};
+    // Jobs can steal chunks and the caller can help. The pool follows
+    // the executing thread, while the output index follows draw order.
+    Jobs::ParallelFor(Jobs::JobCategory::RenderPackets, ranges.count, 1, [&](int begin, int end) {
+        const int thread = Jobs::ThreadIndex();
+        for (int i = begin; i < end; ++i) {
+            const size_t lo = ranges.cuts[i];
+            const size_t hi = ranges.cuts[i + 1];
+            const size_t first = lo == 0 ? 0 : pass.packets[lo]->command_index;
+            const size_t last = hi == pass.used ? pass.commands.size() : pass.packets[hi]->command_index;
+            buffers[i] = RecordRange(pools[thread], inheritance, pass, first, last);
+            if (thread != 0) on_workers[i] = hi - lo;
+        }
+    });
+    for (int i = 0; i < ranges.count; ++i) {
+        if (buffers[i] == VK_NULL_HANDLE) return false;
+    }
+    for (int i = 0; i < ranges.count; ++i) worker_draws += on_workers[i];
+    return true;
+}
+
+void ReplayPass(bool allow_secondary) {
+    VkBackend::SetBeforeInline(nullptr);
+    VkCommandBuffer cmd = VkBackend::Commands();
+    const Ranges ranges(batch);
+    VkCommandBuffer buffers[kMaxRanges];
+    bool recorded = false;
+    if (allow_secondary && ranges.count >= 2) {
+        PROFILER_ZONE(g_profiler_ctx, "VK secondary recording");
+        recorded = RecordPass(active, batch, ranges, buffers);
+        if (!recorded) {
+            ++secondary_failures;
+            LogOnce("secondary recording failed, replaying inline");
+        }
+    }
+    // Decide before vkCmdBeginRendering so fallback never needs another
+    // rendering instance, attachment transition or load/store pair.
+    if (recorded) {
+        PROFILER_ZONE(g_profiler_ctx, "VK execute secondaries");
+        BeginCommands(cmd, active, VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
+        vkCmdExecuteCommands(cmd, (uint32_t)ranges.count, buffers);
+        ++secondary_passes;
+        secondary_buffers += ranges.count;
+        secondary_draws += batch.used;
+        bound_pipeline = VK_NULL_HANDLE;
+    } else {
+        PROFILER_ZONE(g_profiler_ctx, "VK inline recording");
+        BeginCommands(cmd, active, 0);
+        EmitRange(cmd, bound_pipeline, batch, 0, batch.commands.size());
+    }
+    // All jobs have joined and Vulkan has consumed the host pointers.
+    // GPU resources remain owned by the original serial-based retirement.
+    batch.Reset();
+}
+
+bool ParallelRecording() {
+    // The job pool's caller slot belongs to simulation while we replay.
+    if (VkFrame::Producer() || VkFrame::Replaying()) return false;
+    static const bool enabled = Jobs::EnabledByDefault("OGMP_VK_PARALLEL_RECORDING");
+    return enabled && Jobs::WorkerCount() > 0;
+}
+
+}  // namespace
+
+template <class Units>
+static void DrawBound(const Units* textures, const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t count,
+                      bool indexed, GLenum index_type, size_t index_offset, uint32_t instances) {
+    const size_t slot = batch.used;
+    if (slot == batch.packets.size()) batch.packets.emplace_back(new ResolvedVkDraw);
+    ResolvedVkDraw& draw = *batch.packets[slot];
+    if (!ResolveDraw(textures, draw, st, program, mode, first, count, indexed, index_type, index_offset, instances)) {
+        return;
+    }
+    if (batch.collecting) {
+        // Resolution can end the previous pass, e.g. on a depth layout
+        // change. Compact the new pass by moving ownership, never the data.
+        if (slot != batch.used) batch.packets[slot].swap(batch.packets[batch.used]);
+        draw.command_index = batch.commands.size();
+        if (batch.query_begin != SIZE_MAX) {
+            draw.command_index = batch.used == batch.query_first_draw ? batch.query_begin : SIZE_MAX;
+        }
+        batch.commands.push_back({PassCommand::Draw, 0, &draw});
+        ++batch.used;
+    } else {
+        PROFILER_RANGE(commands_timer, "VK command recording", 64);
+        EmitDraw(VkBackend::Commands(), bound_pipeline, draw);
     }
     ++draws;
+}
+
+void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t count, bool indexed, GLenum index_type,
+          size_t index_offset, uint32_t instances) {
+    if (VkFrame::Capturing()) {
+        // Copy once directly into the stream. Unit bindings hold only IDs.
+        using Units = Textures::UnitBindings;
+        auto* snapshot = new (VkFrame::Detail::Allocate(sizeof(Units))) Units;
+        Textures::Instance()->SnapshotUnits(*snapshot);
+        const Units* units = snapshot;
+        VkFrame::Record([=] {
+            DrawBound(units, st, program, mode, first, count, indexed, index_type, index_offset, instances);
+        });
+        return;
+    }
+    VkFrame::Wait();
+    DrawBound(Textures::Instance(), st, program, mode, first, count, indexed, index_type, index_offset, instances);
 }
 
 // ---- the window
 
 void Present() {
+    VkFrame::Sync();
     EndRendering();
     if (window_color == 0) {
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -1240,11 +1604,13 @@ void Present() {
 }
 
 GLuint WindowColor() {
+    VkFrame::Sync();
     EnsureWindow();
     return window_color;
 }
 
 bool ReadPixels(int x, int y, int w, int h, GLenum format, GLenum type, void* out, size_t out_size, int color) {
+    VkFrame::Sync();
     EndRendering();
     Target t = Resolve(target);
     const TargetAttachment* a = NULL;
@@ -1263,6 +1629,14 @@ bool ReadPixels(int x, int y, int w, int h, GLenum format, GLenum type, void* ou
 
 void Blit(const Target& src, int src_color, const int src_rect[4], const Target& dst, int dst_color, const int dst_rect[4], bool depth,
           bool linear) {
+    if (VkFrame::Capturing()) {
+        int from[4], to[4];
+        memcpy(from, src_rect, sizeof(from));
+        memcpy(to, dst_rect, sizeof(to));
+        VkFrame::Record([=] { Blit(src, src_color, from, dst, dst_color, to, depth, linear); });
+        return;
+    }
+    VkFrame::Wait();
     EndRendering();
     Target s = Resolve(src), d = Resolve(dst);
     const TargetAttachment* sa = depth ? &s.depth : (src_color < s.num_color ? &s.color[src_color] : NULL);
@@ -1275,6 +1649,7 @@ void Blit(const Target& src, int src_color, const int src_rect[4], const Target&
 }
 
 void PrecreatePipelines() {
+    VkFrame::Sync();
     if (VkBackend::Device() == VK_NULL_HANDLE) {
         return;
     }
@@ -1348,6 +1723,7 @@ void PrecreatePipelines() {
 }
 
 std::vector<std::pair<std::string, uint32_t> > WarmUpPrograms() {
+    VkFrame::Sync();
     LoadRecords();
     const int fsaa = Graphics::Instance()->config_.FSAA_samples();
     std::set<std::pair<std::string, uint32_t> > seen;
@@ -1365,6 +1741,7 @@ std::vector<std::pair<std::string, uint32_t> > WarmUpPrograms() {
 }
 
 void StartWarmUp() {
+    VkFrame::Sync();
     if (!warm_threads.empty() || warm_complete || VkBackend::Device() == VK_NULL_HANDLE) {
         return;
     }
@@ -1414,10 +1791,12 @@ void StartWarmUp() {
 }
 
 bool WarmUpDone() {
+    VkFrame::Wait();
     return warm_complete && warm_running == 0;
 }
 
 bool WarmUpProgress(size_t* done, size_t* total) {
+    VkFrame::Wait();
     if (warm_complete && warm_threads.empty()) {
         return false;
     }
@@ -1427,6 +1806,7 @@ bool WarmUpProgress(size_t* done, size_t* total) {
 }
 
 void DrainWarmUp() {
+    VkFrame::Sync();
     Drain();
     if (!warm_threads.empty() && warm_running == 0) {
         StopWarm();  // (joins the finished threads)
@@ -1436,15 +1816,22 @@ void DrainWarmUp() {
 }
 
 void StopWarmUp() {
+    VkFrame::Sync();
     StopWarm();
 }
 
 Stats GetStats() {
+    VkFrame::Wait();
     Stats s;
     s.draws = draws;
     s.pipelines = pipelines.size();
     s.passes = passes;
     s.skipped = skipped;
+    s.secondary_passes = secondary_passes;
+    s.secondary_buffers = secondary_buffers;
+    s.secondary_failures = secondary_failures;
+    s.secondary_draws = secondary_draws;
+    s.worker_draws = worker_draws;
     return s;
 }
 

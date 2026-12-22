@@ -334,7 +334,7 @@ void SetUpLevel(float initial_difficulty) {
     total_excitement = 0.0f;
     // Audience size increases exponentially based on difficulty
     audience_size = int((rand()%1000+100)*pow(4.0f,initial_difficulty)*0.1f);
-    if(audience_sound_handle == -1) {
+    if(audience_sound_handle == -1 && GetCurrLevelRelPath().findFirst("_gen/") < 0) {  // (nobody watches in a field in the woods)
         audience_sound_handle = PlaySoundLoop(level.GetPath("crowd_sound"),0.0f);
     }
     level_outcome = kUnknown;
@@ -487,7 +487,7 @@ void ReceiveMessage(string msg) {
         string param2 = token_iter.GetToken(msg);
         meta_states[atoi(param1)] = param2;
     } else if(token == "dispose_level") {
-        StopSound(audience_sound_handle);
+        if(audience_sound_handle != -1) StopSound(audience_sound_handle);
     } else if(token == "knocked_over" ||
               token == "passive_blocked" ||
               token == "active_blocked" ||
@@ -750,7 +750,7 @@ void VictoryCheck() {
                     max_score = 2;
                 }
 
-                if(match_score[last_round_winner] < max_score) {
+                if(last_round_winner == -1 || match_score[last_round_winner] < max_score) {  // (a draw: nobody's score)
                     ClearMeta();
                     AddMetaEvent(kMessage, "set_all_hostile false");
                     AddMetaEvent(kMessage, "set_meta_state 0 fighting_over_but_allowed");
@@ -966,8 +966,10 @@ void Update() {
     }
     crowd_cheer_amount += crowd_cheer_vel * time_step;
     crowd_cheer_amount = max(crowd_cheer_amount, 0.1f);
-    SetSoundGain(audience_sound_handle, crowd_cheer_amount*2.0f);
-    SetSoundPitch(audience_sound_handle, min(0.8f + crowd_cheer_amount * 0.5f,1.2f));
+    if(audience_sound_handle != -1) {
+        SetSoundGain(audience_sound_handle, crowd_cheer_amount*2.0f);
+        SetSoundPitch(audience_sound_handle, min(0.8f + crowd_cheer_amount * 0.5f,1.2f));
+    }
     
     bool debug_text = false;
     if(debug_text) {

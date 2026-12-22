@@ -32,7 +32,7 @@ struct Settings {
 };
 
 // PCG32. One stream per purpose (Random(s, kStreamPaths)), so a change in one step leaves the others' rolls alone
-enum Stream : uint32_t { kStreamShape = 1, kStreamPaths, kStreamHeights, kStreamCover, kStreamStarts, kStreamLand, kStreamDress, kStreamColour, kStreamLook };
+enum Stream : uint32_t { kStreamShape = 1, kStreamPaths, kStreamHeights, kStreamCover, kStreamStarts, kStreamLand, kStreamDress, kStreamColour, kStreamLook, kStreamPlaces };
 class Random {
 public:
     Random(const Settings& s, uint32_t stream);

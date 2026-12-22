@@ -162,6 +162,29 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
     uniform float fog_amount;
     uniform float haze_mult;
     uniform vec3 ws_light;
+
+    #if defined(NATURAL)
+        // The open sky behind the live clouds (Source/Graphics/clouds.h; those come over the scene): its last two maps, each as
+        // the wind has moved its high ice since
+        uniform sampler2D tex24;
+        uniform sampler2D tex25;
+        uniform int live_sky;
+        uniform vec4 live_last;  // xyz: moved by, w: the ice's height
+        uniform vec4 live_now;
+        uniform float live_blend;
+        uniform vec4 live_star;    // toward the sun, wherever it is; how much of a night it is
+        uniform vec3 stars_x;      // the stars' own axes: they turn with it
+        uniform vec3 stars_y;
+        uniform vec3 stars_z;
+
+        #include "cloud_dome.glsl"
+        #include "night_sky.glsl"
+
+        vec4 LiveSky(vec3 d) {
+            return mix(texture(tex24, dome_uv(dome_then(d, live_last.xyz, live_last.w))),
+                       texture(tex25, dome_uv(dome_then(d, live_now.xyz, live_now.w))), live_blend);
+        }
+    #endif
 #elif defined(DETAIL_OBJECT)
     #if defined(PLANT)
         #pragma transparent
@@ -325,6 +348,11 @@ uniform mat4 projection_view_mat;
 #if defined(RT_REFLECTIONS) && (defined(PARTICLE) || defined(GPU_PARTICLE_FIELD) || defined(SKY) || defined(DETAIL_OBJECT) || defined(DEPTH_ONLY))
     #undef RT_REFLECTIONS  // (Overgrowth Online RT: reflections are traced in the main path's draws only)
 #endif
+#if defined(NATURAL) && !defined(DEPTH_ONLY) && !defined(SHADOW_CASCADE) && !defined(SKY)
+    #define LIVE_CLOUD_SHADOWS
+    uniform sampler2D tex26;
+#endif
+float CloudShadow(vec3 pos);
 #include "rt_reflect.glsl"
 
 in vec3 world_vert;
@@ -544,12 +572,34 @@ float UnLinearizeDepth(float result) {
 // Overgrowth Online (#NATURAL): distance as real air shows it. Blue light is scattered into the view first and red last,
 // so far hills turn blue and keep their darks; a kilometre here stands for a few
 #if defined(NATURAL) && !defined(DEPTH_ONLY)
+    #include "night_air.glsl"
+    #include "sky_seen.glsl"
+
+    // The light in the shade: less than the sky looks, so the sun is about five times the shade (docs_photoreal_notes.md); a part of it straight
+    // from the sky overhead, as outdoors, where a clear day's open shade is some 8000 K against the sun's 5400 (light bounced off rock and earth
+    // alone made it as warm as the sunny side). Blue under a clear sky, grey under a closed one, next to nothing by night
+    const float NATURAL_SHADE = 0.90, NATURAL_SKYLIGHT = 0.38;
+
+    // How much of a night it is, by how dark the sky is overhead
+    float NaturalNight(samplerCube sky) {
+        return 1.0 - smoothstep(0.006, 0.020, dot(textureLod(sky, vec3(0.0, 1.0, 0.0), 5.0).xyz, vec3(0.2126, 0.7152, 0.0722)));
+    }
+
+    // The sky as water shows it
+    vec3 NaturalReflection(vec3 dir, float lod, samplerCube sky) {
+        dir = normalize(vec3(dir.x, max(dir.y, 0.02), dir.z));  // (never the land's flat picture under it)
+        float night = NaturalNight(sky);
+        return NightAir(sky_seen_among(textureLod(sky, dir, lod).xyz, dir.y, ws_light.y * (1.0 - night)), dir.y, night);
+    }
+
     vec3 NaturalHaze(vec3 color, vec3 relative, samplerCube sky) {
         float far = length(relative);
         vec3 way = relative / max(far, 0.001);
-        vec3 air = textureLod(sky, normalize(vec3(way.x, max(way.y, 0.0) + 0.12, way.z)), 3.0).xyz * vec3(0.50, 0.62, 0.78);
+        vec3 air = textureLod(sky, normalize(vec3(way.x, max(way.y, 0.0) + 0.12, way.z)), 3.0).xyz * vec3(0.62, 0.73, 0.88);  // (a white horizon has pale hills before it, blue all the same)
+        // (by night no brighter than the sky behind it: known by how dark it is overhead)
+        air = NightAir(air, 0.0, NaturalNight(sky));
         far = far * far / (far + 500.0);  // (next to none nearby: woods across a meadow keep their black)
-        vec3 through = exp(-vec3(0.00052, 0.00068, 0.00098) * far);
+        vec3 through = exp(-vec3(0.00024, 0.00032, 0.00048) * far);
         return color * through + air * (1.0 - through);
     }
 #endif
@@ -901,6 +951,9 @@ vec2 LookupFauxCubemap(vec3 vec, float lod) {
         vec3 LookUpReflectionShapes(sampler2DArray reflections_tex, vec3 world_vert, vec3 reflect_dir, float lod) {
             #if defined(NO_REFLECTION_CAPTURE)
                 return vec3(0.0);
+            #elif defined(NATURAL)
+                // Overgrowth Online: the sky of now. The captures are pictures of the level as it was loaded: a sea shone at night
+                return NaturalReflection(reflect_dir, lod, spec_cubemap);
             #else
                 vec3 reflection_color = vec3(0.0);
                 float total = 0.0;
@@ -1198,6 +1251,15 @@ void Caustics(float kBeachLevel, vec3 ws_normal, inout vec3 diffuse_color){
 float CloudShadow(vec3 pos){
     #if defined(TEST_CLOUDS_2) && !defined(DEPTH_ONLY) && !defined(CLOUDS_DO_NOT_CAST_SHADOWS)
         return max(0.0, fractal(pos.zx*0.05+vec2(0.0,time*cloud_speed))*2.0+1.0);
+    #elif defined(LIVE_CLOUD_SHADOWS)
+        // Overgrowth Online: the live sky's clouds (Source/Graphics/clouds.h): where the sun's beam here meets height 0
+        if (cloud_shade.w <= 0.0) {
+            return 1.0;
+        }
+        vec2 at = pos.xz - cloud_shade_at.xy * pos.y;
+        vec2 off = abs(at - cloud_shade.xy - cloud_shade_at.zw) * cloud_shade.z;
+        float left = mix(textureLod(tex26, (at - cloud_shade.xy) * cloud_shade.z, 0.0).r, cloud_mean, smoothstep(0.36, 0.47, max(off.x, off.y)));
+        return 1.0 - (1.0 - left) * cloud_shade.w;
     #else
         return 1.0;
     #endif
@@ -1645,21 +1707,34 @@ void main() {
         #endif
 
         #if defined(NATURAL)
+            vec3 above = normalize(vec3(normal.x, max(normal.y, 0.012), normal.z));
+            vec4 moving = live_sky != 0 ? LiveSky(above) : vec4(0.0);
             // (past the land's edge: the horizon's own haze, not the cubemap's flat picture of the land)
-            if (normal.y < 0.02) {
+            if (live_sky != 0) {
+                color = moving.xyz;
+            } else if (normal.y < 0.02) {
                 color = texture(tex0, normalize(vec3(normal.x, 0.02, normal.z))).xyz;
             }
+            if (live_sky == 0) color = sky_seen_among(color, above.y, ws_light.y);
             {
                 // Highlights, for the eye alone: the land's light and the reflections keep the sky as it was computed. The sunlit
                 // sides of the clouds stand out white from their shaded ones, which stay as they are; and the sun is there to be
                 // seen, behind the clouds
                 const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
-                float clear = texture(tex0, normal).a, bright = dot(color, kLuma);
+                float clear = live_sky != 0 ? moving.a : texture(tex0, normal).a, bright = dot(color, kLuma);
                 float sunny = (1.0 - clear) * smoothstep(0.46, 0.88, bright) * smoothstep(0.02, 0.10, normal.y);
+                sunny = live_sky != 0 ? 0.0 : sunny;  // (no clouds in there)
                 color = mix(color, vec3(1.03, 1.0, 0.965) * bright, 0.8 * sunny) * (1.0 + 2.8 * sunny);
                 float away = acos(clamp(dot(normal, normalize(ws_light)), -1.0, 1.0));
                 vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.95, 0.86), smoothstep(0.05, 0.55, ws_light.y));
-                float open = smoothstep(0.15, 0.9, clear);
+                float open = smoothstep(0.15, 0.9, clear), wide = length(fwidth(normal));
+                if (live_sky != 0) {
+                    // (the sun itself, which the light on the land may not come from: it sinks, reddens and is gone; then the moon)
+                    away = acos(clamp(dot(normal, live_star.xyz), -1.0, 1.0));
+                    warm = mix(vec3(1.0, 0.42, 0.16), mix(vec3(1.0, 0.72, 0.42), vec3(1.0, 0.95, 0.86), smoothstep(0.05, 0.55, live_star.y)), smoothstep(-0.01, 0.09, live_star.y))
+                         * smoothstep(-0.13, 0.03, live_star.y);
+                    color = NightSky(color, normal, open, wide * 0.7071);
+                }
                 color += warm * (60.0 * open * smoothstep(0.0125, 0.0095, away)                      // the disc
                                  + (1.7 * exp(-away * 42.0) + 0.38 * exp(-away * 7.0)) * mix(0.35, 1.0, open));  // its glow, through thin cloud too
             }
@@ -1956,8 +2031,28 @@ void main() {
                 }
             #endif
 
+            #if defined(FALLEN_LEAVES)
+                {
+                    // Overgrowth Online: last year's leaves, brown to dull gold
+                    float tone = clamp(0.5 + 0.8 * noise(world_vert.xz * 2.7), 0.0, 1.0);
+                    colormap.rgb = (0.35 + 1.5 * dot(colormap.rgb, vec3(0.3, 0.6, 0.1))) * mix(vec3(0.125, 0.082, 0.048), vec3(0.235, 0.168, 0.086), tone);
+                }
+            #endif
+
             #if defined(PLANT)
-                colormap.a = pow(colormap.a, max(0.1,min(1.0,3.0/length(ws_vertex))));
+                #if defined(NATURAL)
+                {
+                    // (a smaller picture of a plant has less alpha left, so its thin parts need a lower limit, but only as
+                    // much lower as that. By distance alone, the stock way, a fern at 12 m was a solid black cabbage and
+                    // a tuft of straw a slab)
+                    vec2 texel = tc0 * vec2(textureSize(color_tex, 0));
+                    vec2 across = dFdx(texel), along = dFdy(texel);
+                    float mip = 0.5 * log2(max(max(dot(across, across), dot(along, along)), 1.0));
+                    colormap.a *= 1.0 + 0.34 * min(mip, 5.0);
+                }
+                #else
+                    colormap.a = pow(colormap.a, max(0.1,min(1.0,3.0/length(ws_vertex))));
+                #endif
 
                 // (Overgrowth Online: the stock thinned every blade's alpha from a third of
                 // max_distance on, so far grass looked wispy and filled out as you came near;
@@ -2107,6 +2202,11 @@ void main() {
                     use_amb_cube = GetAmbientCube(world_vert, num_tetrahedra, ambient_color_buffer, ambient_cube_color, 0u);
                 #endif
 
+                #if defined(NATURAL)
+                    const float natural_shade = NATURAL_SHADE;
+                #else
+                    const float natural_shade = 1.0;
+                #endif
                 CALC_DIRECT_DIFFUSE_COLOR
 
                 diffuse_color += decal_diffuse_color;  // Is zero if decals aren't enabled
@@ -2116,17 +2216,17 @@ void main() {
                     // (resolved toward the sky, the way rt_gi traces a blade: a thin card's own
                     // normal would turn half of it away from the light its ground gets)
                     diffuse_color += RtGiResolve(texelFetch(tex22, rt_grass_px, 0), texelFetch(tex23, rt_grass_px, 0).xyz,
-                                                 vec3(0.0, 1.0, 0.0)) * GetAmbientContrib(1.0) * rt_grass_ao;
+                                                 vec3(0.0, 1.0, 0.0)) * GetAmbientContrib(1.0) * natural_shade * rt_grass_ao;
                 } else
                 #endif
                 if(!use_amb_cube){
-                    diffuse_color += LookupCubemapSimpleLod(ws_normal, spec_cubemap, 5.0) * GetAmbientContrib(1.0) * ambient_mult * env_ambient_mult * rt_grass_ao;
+                    diffuse_color += LookupCubemapSimpleLod(ws_normal, spec_cubemap, 5.0) * GetAmbientContrib(1.0) * natural_shade * ambient_mult * env_ambient_mult * rt_grass_ao;
                 } else {
-                    diffuse_color += SampleAmbientCube(ambient_cube_color, ws_normal) * GetAmbientContrib(1.0) * ambient_mult * env_ambient_mult * rt_grass_ao;
+                    diffuse_color += SampleAmbientCube(ambient_cube_color, ws_normal) * GetAmbientContrib(1.0) * natural_shade * ambient_mult * env_ambient_mult * rt_grass_ao;
                 }
 
                 #if defined(NATURAL)
-                    diffuse_color += textureLod(spec_cubemap, vec3(0.0, 1.0, 0.0), 5.0).xyz * vec3(0.80, 0.94, 0.62) * mix(1.0, rt_grass_ao, 0.6);  // (through the leaves above)
+                    diffuse_color += textureLod(spec_cubemap, vec3(0.0, 1.0, 0.0), 5.0).xyz * (NATURAL_SKYLIGHT * rt_grass_ao);
                 #endif
 
                 vec3 spec_color = vec3(0.0);
@@ -2144,7 +2244,7 @@ void main() {
                         float against = pow(max(0.0, dot(normalize(ws_vertex), ws_light)), 4.0);
                         vec3 sun_in = GetDirectColor(shadow_tex.r) * primary_light_color.a;
                         diffuse_color = mix(diffuse_color, diffuse_color * 0.45 + sun_in * 0.30, 0.75);
-                        diffuse_color += sun_in * vec3(0.50, 0.58, 0.10) * (0.12 + 1.3 * against);
+                        diffuse_color += sun_in * vec3(0.48, 0.52, 0.13) * (0.10 + 1.3 * against);
                     }
                 #endif
 
@@ -2154,7 +2254,24 @@ void main() {
                 colormap.xyz = mix(base_color, mix(colormap.xyz, base_color * colormap.xyz / avg_color, tint_weight), dist_fade);
                 colormap.xyz *= 1.0 + overbright_adjusted;
                 #if defined(NATURAL) && defined(PLANT)
-                    colormap.xyz *= vec3(0.80, 0.76, 0.40);  // (living green has next to no blue in it)
+                    {
+                        // (living green has next to no blue in it; straw and seed heads have: without it they went orange)
+                        float living = clamp((colormap.g / max(colormap.r, 0.001) - 1.0) * 7.0, 0.0, 1.0);
+                        colormap.xyz *= mix(vec3(0.70, 0.72, 0.66), vec3(0.80, 0.76, 0.40), living);
+                        // (no two square metres of a meadow alike: tone drifts over it, blades are in each other's shade at
+                        // the root and gone dry at the tip)
+                        float up = grass_tip < 0.0 ? clamp(-1.0 - grass_tip, 0.0, 1.0) : grass_tip;
+                        float drift = 0.6 * noise(world_vert.xz * 0.21) + 0.4 * noise(world_vert.xz * 1.3 + 17.0);
+                        #if defined(FALLEN_LEAVES)
+                            colormap.xyz *= (1.0 + 0.30 * drift) * mix(0.42, 1.05, smoothstep(0.0, 0.55, up));
+                        #else
+                            // (the root comes out of its own soil: black feet stood on pale sand)
+                            colormap.xyz *= (1.0 + 0.30 * drift) * mix(0.60, 1.05, smoothstep(0.0, 0.55, up));
+                            colormap.xyz = mix(base_color * 0.62, colormap.xyz, smoothstep(-0.05, 0.38, up));
+                        #endif
+                        float dry_tip = living * smoothstep(0.35, 1.0, up) * clamp(0.38 + 0.7 * drift, 0.0, 0.75);
+                        colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.42, 1.16, 0.52), dry_tip);
+                    }
                 #endif
 
                 #if defined(SWAMP) || defined(SWAMP2) || defined(CAVE_ARENA)
@@ -3060,6 +3177,19 @@ void main() {
                     #endif
 
                     colormap = mix(colormap * tint, base_color, detail_fade);
+                    #if defined(TERRAIN) && defined(NATURAL)
+                        // (the soil between the blades is in their shade; farther off, where they thin out, it is the field)
+                        colormap.xyz *= mix(vec3(1.0), vec3(0.70, 0.62, 0.60), weight_map[0] * (1.0 - smoothstep(16.0, 46.0, length(ws_vertex))));
+                        {
+                            // (beyond the last grass that is drawn the field goes on in tussocks: by the place in the world, each
+                            // size gone before it would be smaller than a pixel)
+                            float step_ = max(length(dFdx(world_vert.xz)), length(dFdy(world_vert.xz)));
+                            float tussock = 0.40 * noise(world_vert.xz * 0.16) + 0.65 * noise(world_vert.xz * 0.6) * (1.0 - smoothstep(0.5, 1.5, step_))
+                                          + 0.80 * noise(world_vert.xz * 1.9) * (1.0 - smoothstep(0.16, 0.5, step_));
+                            tussock *= smoothstep(12.0, 42.0, length(ws_vertex)) * (weight_map[0] + 0.5 * weight_map[2]);
+                            colormap.xyz *= max(vec3(0.3), 1.0 + vec3(0.52, 0.46, 0.38) * tussock);
+                        }
+                    #endif
 
                     #if defined(NO_DETAILMAPS)
                         colormap = base_color;
@@ -3081,6 +3211,9 @@ void main() {
                         float along = world_vert.x * 0.8 - world_vert.z * 0.6;
                         float streak = noise(vec2(along * 0.55, world_vert.y * 0.035)) * 0.6 + noise(vec2(along * 1.7, world_vert.y * 0.09)) * 0.4;
                         float steep = 1.0 - clamp(ws_normal.y, 0.0, 1.0);
+                        // (the game's lichen is violet and blue: the stone's own warm grey instead, a trace of it left)
+                        float stone = dot(colormap.xyz, vec3(0.3, 0.6, 0.1));
+                        colormap.xyz = mix(stone * vec3(1.05, 1.0, 0.90), min(colormap.xyz, colormap.ggg * vec3(1.15, 1.0, 0.98)), 0.40);
                         colormap.xyz *= vec3(0.90, 0.87, 0.82) * (1.0 + 0.22 * broad);
                         colormap.xyz *= 1.0 - 0.42 * smoothstep(0.10, 0.75, streak) * smoothstep(0.35, 0.8, steep);
                         float grain = clamp(dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) / 0.13, 0.4, 1.8);
@@ -4069,10 +4202,13 @@ void main() {
                         ambient_dim = 1.0;
                     }
                 #endif
+                #if defined(NATURAL)
+                    ambient_dim *= NATURAL_SHADE;
+                #endif
                 diffuse_color += ambient_color * GetAmbientContrib(shadow_tex.g) * ambient_dim * rt_ao;
                 #if defined(NATURAL)
-                    // (what comes down through the leaves: without it the deep woods were black)
-                    diffuse_color += textureLod(spec_cubemap, vec3(0.0, 1.0, 0.0), 5.0).xyz * vec3(0.80, 0.94, 0.62) * mix(1.0, rt_ao, 0.6);
+                    // (straight from the sky: without it the deep woods were black)
+                    diffuse_color += textureLod(spec_cubemap, vec3(0.0, 1.0, 0.0), 5.0).xyz * (NATURAL_SKYLIGHT * rt_ao);
                 #endif
                 #if defined(RT_AMBIENT_DEBUG)
                     // (config rt_debug 2: the ambient light alone, GI's or the probes' and the sky's)
@@ -4102,15 +4238,42 @@ void main() {
                     #if defined(PLANT)
                         vec3 translucent_map = texture(translucency_tex, frag_tex_coords).xyz;
                         #if defined(NATURAL)
+                            // (several bushes and weeds come with an all but black picture of it: a thin leaf lets light through all the same)
+                            translucent_map = max(translucent_map, colormap.xyz * 0.42);
                             colormap.xyz *= vec3(0.56, 0.66, 0.38);
                             translucent_map *= vec3(0.62, 0.78, 0.30) * (0.40 + 1.3 * pow(max(0.0, dot(-pbr_view, ws_light)), 4.0));
                         #endif
                         colormap.xyz *= instance_color_tint.xyz;
                         translucent_map *= instance_color_tint.xyz;
+                        #if defined(NATURAL)
+                        {
+                            // (one bough yellower, the next darker: a crown was one flat green)
+                            float bough = 0.65 * noise(world_vert.xz * 0.45 + world_vert.y * 0.37) + 0.35 * noise(world_vert.xz * 1.9 - world_vert.y * 1.3);
+                            vec3 turn = vec3(1.0 + 0.34 * bough, 1.0 + 0.22 * bough, 1.0 - 0.10 * bough);
+                            colormap.xyz *= turn;
+                            translucent_map *= turn;
+                        }
+                        #endif
                     #elif defined(METALNESS_PBR)
                         colormap.xyz *= instance_color_tint.xyz;
                     #elif !defined(ALPHA) && !defined(DETAILMAP4) && !defined(CHARACTER) && !defined(ITEM)
                         colormap.xyz *= mix(vec3(1.0), instance_color_tint.xyz, normalmap.a);
+                        #if defined(NATURAL) && !defined(TERRAIN) && !defined(SKY)
+                        {
+                            // Overgrowth Online: loose stones, trunks and logs have lain or stood here for years: moss on what
+                            // looks up and on the side away from the sun, in patches by the place, so no two alike
+                            float lum = dot(colormap.xyz, vec3(0.3, 0.6, 0.1));
+                            colormap.b = min(colormap.b, colormap.g * 1.02);
+                            float patches = 0.6 * noise(world_vert.xz * 1.6 + world_vert.y * 1.1) + 0.4 * noise(world_vert.xz * 5.3 - world_vert.y * 4.1);
+                            float shade = -dot(ws_normal.xz, normalize(ws_light.xz + vec2(0.0001)));
+                            float moss = smoothstep(0.25, 0.95, 0.75 * ws_normal.y + 0.30 * shade + 0.75 * patches) * 0.62;
+                            // (the stock mossy logs are green all round already: no more on top, and theirs less bright)
+                            float green = smoothstep(0.12, 0.45, (colormap.g - max(colormap.r, colormap.b)) / max(colormap.g, 0.001));
+                            moss *= 1.0 - green;
+                            colormap.xyz *= mix(vec3(1.0), vec3(0.88, 0.68, 0.72), green);
+                            colormap.xyz = mix(colormap.xyz, vec3(0.040, 0.054, 0.014) * clamp(lum / 0.12, 0.45, 1.7), moss);
+                        }
+                        #endif
                     #endif
                     #if defined(ITEM)
                         colormap.xyz = mix(colormap.xyz, blood_tint * 0.4, blood_amount);
@@ -4144,6 +4307,9 @@ void main() {
                     vec3 pbr_shine = PbrSpecular(pbr_normal, pbr_view, ws_light);
                     #if defined(PLANT)
                         pbr_shine *= 0.40;  // (leaves stand in front of each other, and every which way: no card shows that)
+                    #endif
+                    #if defined(NATURAL)
+                        pbr_shine *= 0.42;  // (the sun there is 2.4 times itself, GetDirectColor: its light, not its glare on bark and stone)
                     #endif
                     spec_color += pbr_sun * pbr_shine;
 

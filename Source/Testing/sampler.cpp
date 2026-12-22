@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -383,6 +384,31 @@ Json::Value Result(int top, const std::string& focus) {
     }
 #endif
     return out;
+}
+
+std::string Callers() {
+#ifdef _WIN32
+    static std::mutex one;  // (DbgHelp: one thread at a time)
+    std::lock_guard<std::mutex> lock(one);
+    static bool symbols = false;
+    if (!symbols) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+        symbols = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE || GetLastError() == ERROR_INVALID_PARAMETER;
+    }
+    void* stack[40];
+    const int n = RtlCaptureStackBackTrace(1, 40, stack, nullptr);
+    std::unordered_map<uint64_t, std::string> cache;
+    std::string out;
+    for (int i = 0; i < n; ++i) {
+        const std::string name = NativeName((uint64_t)stack[i] - 1, cache);
+        if (name.compare(0, 3, "Vma") != 0 && name.compare(0, 3, "vma") != 0) {
+            out += (out.empty() ? "" : " < ") + name;
+        }
+    }
+    return out;
+#else
+    return std::string();
+#endif
 }
 
 }  // namespace Sampler

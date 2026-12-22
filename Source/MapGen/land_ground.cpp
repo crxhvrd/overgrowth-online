@@ -162,9 +162,11 @@ void settle(Land& l) {
             continue;
         }
         const bool tree = o.kind == Tree && l.baked;
-        const float radius = tree ? 1.25f * trees[o.model].trunk * o.scale : .25f * o.radius, sink = o.kind == Tree ? .21f : .10f;
+        // (a fir's or a pine's roots are widest up to a metre over its lowest point: that much more of it goes into the ground)
+        const float root = tree ? trees[o.model].root * o.scale : 0;
+        const float radius = tree ? max(1.25f * trees[o.model].trunk, trees[o.model].wide) * o.scale : .25f * o.radius, sink = (o.kind == Tree ? .21f : .10f) + root;
         const float y = l.ground(o.foot.x, o.foot.z);
-        o.foot.y = max(min(y - sink, lowest(o.foot.x, o.foot.z, radius) - .06f), y - sink - .75f);
+        o.foot.y = max(min(y - sink, lowest(o.foot.x, o.foot.z, radius) - .06f - root), y - sink - (tree ? 1.75f : .75f));
     }
     float post = 0;
     for (auto& p : l.props) {

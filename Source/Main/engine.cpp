@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "engine.h"
 
 #include <Graphics/reversez.h>
@@ -467,6 +468,7 @@ static void RequestLiveUpdate() {
 }
 
 static void LiveUpdate(SceneGraph* scenegraph, AssetManager* asset_manager, ScriptableUI* scriptable_ui) {
+    VkFrame::Sync();
     Input* input = Input::Instance();
     Graphics* graphics = Graphics::Instance();
     Engine* engine = Engine::Instance();
@@ -556,6 +558,7 @@ std::ostream& operator<<(std::ostream& out, const EngineState& in) {
 Engine* Engine::instance_ = NULL;
 
 void Engine::Dispose() {
+    VkFrame::Sync();
     ModLoading::Instance().DeRegisterCallback(this);
     ModLoading::Instance().Dispose();
 
@@ -738,6 +741,11 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
                 {
                     PROFILER_ZONE(g_profiler_ctx, "ImGui_ImplSdlGL3_ProcessEvent");
                     ProcessEventImGui(&event);
+                }
+                if ((event.type >= SDL_KEYDOWN && event.type <= SDL_TEXTINPUT) ||
+                    (event.type >= SDL_MOUSEMOTION && event.type <= SDL_MOUSEWHEEL) ||
+                    (event.type >= SDL_CONTROLLERAXISMOTION && event.type <= SDL_CONTROLLERBUTTONUP)) {
+                    VkFrame::InputPolled();
                 }
                 // Redirect input events to the controller
                 switch (event.type) {
@@ -2785,11 +2793,48 @@ void ApplyPostEffects(std::string post_shader, Engine::DrawingViewport drawing_v
         CHECK_GL_ERROR();
         {  // Apply tone mapping -- compress dynamic range
             PROFILER_GPU_ZONE(g_profiler_ctx, "Tone map");
+            const bool eye = post_shader.find("#NATURAL") != std::string::npos;
+            if (eye) {  // Overgrowth Online: the eye gets used to the dark
+                PostEffects& post = graphics->post_effects;
+                static std::chrono::steady_clock::time_point last;
+                const auto now = std::chrono::steady_clock::now();
+                float passed = std::min(0.25f, std::chrono::duration<float>(now - last).count());
+                last = now;
+                if (!post.eye_tex[1].valid()) {
+                    for (TextureRef& t : post.eye_tex) {
+                        t = textures->makeRectangularTexture(1, 1, GL_RGBA16F, GL_RGBA);
+                        textures->SetSamplingParameter(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                        textures->SetSamplingParameter(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                        textures->SetTextureName(t, "Post::Eye");
+                    }
+                    post.eye_level.clear();
+                }
+                const std::string level_now = Engine::Instance()->GetSceneGraph()->level_path_.GetFullPathStr();
+                if (level_now != post.eye_level) {
+                    post.eye_level = level_now;
+                    passed = -1.0f;
+                }
+                shaders->setProgram(shaders->returnProgram(post_shader + " #METER"));
+                shaders->SetUniformFloat("bloom_mult", passed);
+                textures->bindTexture(final_texture);
+                textures->bindTexture(post.eye_tex[post.eye_now], 4);
+                post.eye_now ^= 1;
+                graphics->PushViewport();
+                graphics->setViewport(0, 0, 1, 1);
+                graphics->BindRenderTarget(post.eye_tex[post.eye_now]);
+                draw_quad();
+                graphics->PopViewport();
+            }
             int shader_id = shaders->returnProgram(post_shader + " #TONE_MAP");
             shaders->setProgram(shader_id);
+            if (eye) {
+                textures->bindTexture(graphics->post_effects.eye_tex[graphics->post_effects.eye_now], 4);
+            }
             shaders->SetUniformInt("screen_width", graphics->render_dims[0]);
             shaders->SetUniformInt("screen_height", graphics->render_dims[1]);
             shaders->SetUniformFloat("saturation", Engine::Instance()->GetSceneGraph()->level->script_params().ASGetFloat("Saturation"));
+            // (Overgrowth Online: colour_preset, 0 Photorealistic, 1 Filmic)
+            shaders->SetUniformFloat("photo_look", config.HasKey("colour_preset") && config["colour_preset"].toNumber<int>() == 1 ? 0.0f : 1.0f);
             if (g_albedo_only) {
                 shaders->SetUniformFloat("black_point", 0.0f);
                 shaders->SetUniformFloat("white_point", 1.0f);
@@ -2996,6 +3041,11 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
     Graphics* graphics = Graphics::Instance();
     PushGPUProfileRange(__FUNCTION__);
 
+    // Overgrowth Online: the live sky's next part (clouds.h), once a frame
+    if (post_effects_type == Engine::kFinal && drawing_viewport == kScreen && scenegraph_ != NULL && scenegraph_->sky != NULL) {
+        scenegraph_->sky->UpdateLive(scenegraph_, ActiveCameras::Get()->GetPos());
+    }
+
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Setup Post Effects")
         graphics->PushRenderTarget();
@@ -3070,7 +3120,10 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
             }
         }
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw color pass");
+        const bool with_clouds = post_effects_type == Engine::kFinal && drawing_viewport == kScreen;
+        scenegraph_->sky->clouds_here = with_clouds ? (temporal_one_screen ? 2 : 1) : 0;
         scenegraph_->Draw(scene_draw_type);
+        scenegraph_->sky->clouds_here = 0;
         Raytrace::EndScene();
     }
 
@@ -3163,6 +3216,7 @@ static void BeginTexturedQuad(int shader_id, const VBOContainer& vert_vbo, const
 }
 
 void Engine::DrawLoadScreen(bool loading_in_progress) {
+    VkFrame::Sync();
 #ifndef GLDEBUG
     // don't draw loading screen on gl debug
     // makes traces more useful
@@ -5656,6 +5710,7 @@ void Engine::LoadLevelData(const Path& level_path) {
 }
 
 void Engine::ClearLoadedLevel() {
+    VkFrame::Sync();
     LoadTimes leaving;  // (its own: it also runs before a load begins)
     leaving.Begin();
     // We want music in menues now, levels have to clear their own sounds.
@@ -5694,6 +5749,7 @@ void Engine::ClearLoadedLevel() {
 }
 
 void Engine::LoadLevel(Path queued_level) {
+    VkFrame::Sync();
     GetAssetManager()->SetLoadWarningMode(false, "", "");
     LoadTimes::Get().Begin();
     Shaders::Instance()->level_path = queued_level;
@@ -6365,6 +6421,9 @@ void Engine::GetShaderNames(std::map<std::string, int>& preload_shaders) {
 
     preload_shaders[post_shader_name] = 0;
     preload_shaders[post_shader_name + " #TONE_MAP"] = 0;
+    if (post_shader_name.find("#NATURAL") != std::string::npos) {
+        preload_shaders[post_shader_name + " #METER"] = 0;
+    }
     preload_shaders[post_shader_name + " #CALC_MOTION_BLUR"] = 0;
     preload_shaders[post_shader_name + " #DOWNSAMPLE"] = 0;
     preload_shaders[post_shader_name + " #BLUR_HORZ"] = 0;
@@ -6624,6 +6683,7 @@ class NewMenuScenegraph: public SceneGraph{
 */
 
 void Engine::ModActivationChange(const ModInstance* mod) {
+    VkFrame::Sync();
     ReloadImGui();
 }
 

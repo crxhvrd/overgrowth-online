@@ -116,6 +116,7 @@ bool IsCompressedGLFormat(GLenum format) {
             return true;
         case GL_DEPTH_COMPONENT24:
         case GL_DEPTH_COMPONENT32F:
+        case GL_R8:
         case GL_RGB8:
         case GL_RGBA8:
         case GL_RGBA:

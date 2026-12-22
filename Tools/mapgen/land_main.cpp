@@ -63,6 +63,7 @@ static void verify(const Land& l) {
     output(l, a.u8string());
     Land again = terrain(l.seed, l.form);
     again.baked = l.baked;
+    again.structures = l.structures;
     populate(again);
     check(again);
     output(again, b.u8string(), true);
@@ -94,10 +95,15 @@ int run(int argc, char** argv) {
         argc -= 2;
         argv += 2;
     }
+    bool structures = argc > 1 && std::string(argv[1]) == "--structures";  // (with what somebody built)
+    if (structures) {
+        --argc;
+        ++argv;
+    }
     std::string arg = argc > 1 ? argv[1] : "";
     bool sweep = arg == "--check", preview = arg == "--view";
     require((sweep && argc <= 4) || (!sweep && argc == 4 && !arg.empty() && (preview || arg[0] != '-')),
-            "Usage: landgen [--baked] [--form n] <folder> <seed> <count> | --view <seed> <out.png> | --check [first [count]]");
+            "Usage: landgen [--baked] [--form n] [--structures] <folder> <seed> <count> | --view <seed> <out.png> | --check [first [count]]");
     uint64_t seed = argc > 2 ? number(argv[2]) : 0, count = preview ? 1 : argc > 3 ? number(argv[3])
                                                                                    : 40;
     require(count && count - 1 <= UINT64_MAX - seed, "invalid seed range");
@@ -106,6 +112,7 @@ int run(int argc, char** argv) {
         auto start = std::chrono::steady_clock::now();
         Land l = terrain(seed + i, form);
         l.baked = baked;
+        l.structures = structures;
         populate(l);
         try {
             check(l);

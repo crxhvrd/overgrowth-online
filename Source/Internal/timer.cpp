@@ -109,6 +109,13 @@ void Timer::SetStepFrequency(int sims) {
 // Get number of timeSteps to use this display frame
 int Timer::GetStepsNeeded() {
     uint32_t tick = SDL_TS_GetTicks();
+    if (test_held) {  // Overgrowth Online (test bridge)
+        const int steps = min(test_steps_left, test_per_frame);
+        test_steps_left -= steps;
+        last_tick = tick;
+        timestep_error = 0.0f;
+        return steps;
+    }
     int num;
     num = ((int)((tick - last_tick) * simulations_per_second * time_scale) / 1000);
     last_tick += (int)((num * 1000) / (simulations_per_second * time_scale));

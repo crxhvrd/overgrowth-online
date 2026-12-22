@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "vbocontainer.h"
 
 #include <Graphics/graphics.h>
@@ -131,7 +132,18 @@ void VBOContainer::Fill(char flags, GLuint size, void* data) {
             }
 
             const bool kUseMapRange = true;
-            if (kUseMapRange) {
+            if (VkFrame::Capturing()) {
+                // This particular orphan/map is write-only and filled in full.
+                // Preserve the allocation size and orphan semantics at replay.
+                const GLuint buffer = gl_VBO;
+                const void* bytes = VkFrame::Copy(data, size);
+                VkFrame::Record([=] {
+                    void* mapped = vkgl::MapNamedBufferRange(buffer, 0, size,
+                        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+                    memcpy(mapped, bytes, size);
+                    vkgl::UnmapNamedBuffer(buffer);
+                });
+            } else if (kUseMapRange) {
                 PROFILER_ZONE(g_profiler_ctx, "glMapBufferRange");
                 // Using the Unsynchronized bit here seems incorrect.
                 // Because we can't actually guarantee on the client side

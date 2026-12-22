@@ -53,19 +53,23 @@ struct LayerSpec {
     float tint;  // how much of the ground's colour it takes: grass some; flowers and seed heads none (they went cyan)
 };
 static const LayerSpec layers[Layers] = {
-    {"grass", "Plants/Groundcover/Grass/WildGrass.xml", 8.5f, .55f, 1.07f, .3f, 36, .55f},
-    {"tall", "Plants/Groundcover/Grass/tall_wild_grass.xml", 1.45f, .46f, .92f, .35f, 34, .55f},
-    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 2.6f, 1, 1.75f, .32f, 32, 0},
-    {"seed", "Plants/Groundcover/GrassSeed.xml", .46f, .48f, .8f, .3f, 30, 0},
-    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .19f, .42f, .92f, .63f, 30, .3f},
-    {"gravel", "Environment/Rocks/lichen_rock_e.xml", 1.8f, .12f, .5f, 1, 30, .5f},
-    {"litter", "Plants/Trees/temperate/dead_bough.xml", .15f, .19f, .43f, 1, 28, .3f},
-    {"yellow", "Forest/flower_yellow.xml", 3.3f, 1, 1.75f, .32f, 32, 0},
-    {"white", "Forest/flower_white.xml", 3.1f, 1, 1.75f, .32f, 32, 0},
-    {"pink", "Forest/flower_pink.xml", 2.8f, 1, 1.75f, .32f, 32, 0},
-    {"brush", "Plants/Groundcover/Grass/brushgrass_clump.xml", 2.7f, .55f, 1.12f, .28f, 34, .36f},
-    {"tufts", "Plants/Groundcover/Grass/fall_tall_grass.xml", 3.1f, 1.1f, 2.1f, .42f, 34, .32f},
-    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4f, .6f, 1.3f, .93f, 30, .4f}};
+    {"grass", "Forest/turf.xml", 2.5f, .62f, 1.2f, .8f, 28, .6f},
+    {"tall", "Forest/tall_turf.xml", 1.5f, .7f, 1.25f, .6f, 30, .6f},
+    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 3.2f, .55f, 1.05f, .32f, 28, 0},
+    {"seed", "Plants/Groundcover/GrassSeed.xml", .5f, .4f, .72f, .3f, 30, .5f},
+    {"ferns", "Plants/Trees/temperate/low_fern_.xml", 1.4f, .26f, .58f, .5f, 30, .5f},
+    {"gravel", "Environment/Rocks/lichen_rock_e.xml", 2.8f, .07f, .3f, 1, 30, .9f},
+    {"litter", "Plants/Trees/temperate/dead_bough.xml", .28f, .08f, .36f, 1, 28, .3f},
+    {"yellow", "Forest/flower_yellow.xml", 4.0f, .5f, 1.0f, .32f, 28, 0},
+    {"white", "Forest/flower_white.xml", 3.6f, .5f, 1.0f, .32f, 28, 0},
+    {"pink", "Forest/flower_pink.xml", 3.2f, .55f, 1.05f, .32f, 28, 0},
+    {"brush", "Forest/wisps.xml", 1.9f, .7f, 1.4f, .5f, 30, .65f},
+    {"tufts", "Forest/straw.xml", 1.7f, .65f, 1.25f, .6f, 30, .8f},
+    {"herbs", "Forest/creeper.xml", 1.5f, .6f, 1.25f, 1, 26, .5f},
+    {"leaves", "Forest/fallen_leaves.xml", 2.8f, .7f, 1.2f, 1, 13, 0},
+    {"bushes", "Plants/Groundcover/HoneySuckle.xml", .6f, .32f, .78f, .3f, 34, .5f},
+    {"weeds", "Plants/Groundcover/ForkedWeed.xml", .3f, .4f, .8f, .4f, 26, .5f},
+    {"sprigs", "Forest/sprig.xml", 3.6f, .4f, .9f, .6f, 18, .6f}};  // (small tufts: they close the turf and fray its edges)
 
 static string header(const string& name, const Land& l) {
     string t = "Data/Textures/Terrain/_gen/" + name;
@@ -85,8 +89,9 @@ static string header(const string& name, const Land& l) {
     s += "    </DetailMaps>\n    <DetailObjects>\n";
     for (auto a : layers) {
         if (!l.baked && string(a.file).find("Forest/") == 0) continue;
-        s += fmt("        <DetailObject obj_path=\"Data/Objects/%s\" weight_path=\"%s_%s.png\" normal_conform=\"%.2f\" density=\"%.2f\" min_embed=\"0\" max_embed=\"0.06\" min_scale=\"%.2f\" max_scale=\"%.2f\" view_distance=\"%d\" jitter_degrees=\"9\" overbright=\"0.08\" tint_weight=\"%.2f\" />\n",
-                 a.file, t.c_str(), a.name, a.conform, a.density, a.lo, a.hi, a.distance, a.tint);
+        const bool stone = string(a.name) == "gravel";  // (bedded in the ground: they stood on it like half eggs)
+        s += fmt("        <DetailObject obj_path=\"Data/Objects/%s\" weight_path=\"%s_%s.png\" normal_conform=\"%.2f\" density=\"%.2f\" min_embed=\"%.2f\" max_embed=\"%.2f\" min_scale=\"%.2f\" max_scale=\"%.2f\" view_distance=\"%d\" jitter_degrees=\"9\" overbright=\"0.08\" tint_weight=\"%.2f\" />\n",
+                 a.file, t.c_str(), a.name, a.conform, a.density, stone ? .3f : 0.f, stone ? .55f : .06f, a.lo, a.hi, a.distance, a.tint);
     }
     return s + R"(    </DetailObjects>
 </Terrain>
@@ -317,7 +322,7 @@ static string level(const Land& l, const string& folder, const string& name, boo
             out.triangles += m.tris;
         } else {
             auto& m = models[o.model];
-            Point tint = o.kind == Tree ? Point{.61f, .74f, .55f} : Point{.78f, .91f, .71f};
+            Point tint = o.kind == Tree ? Point{.61f, .74f, .55f} : Point{.94f, 1.0f, .76f};
             out.part(o, string("Data/Objects/") + m.file, {m.dx, m.height * .5f, m.dz}, tint, m.tris);
         }
         if (o.distant) ++distant;
@@ -329,8 +334,9 @@ static string level(const Land& l, const string& folder, const string& name, boo
     int light = counts[Shrub], small = counts[Shrub] + int(l.props.size());
     for (auto& p : l.props) {
         auto& m = *p.mesh;
+        const bool dark = string(m.file).find("tall_fern_green") != string::npos;  // (the game's texture of it is nearly black)
         out.object("EnvObject", string("Data/Objects/") + m.file, p.centre, p.scale, p.qy, p.qw,
-                   {p.tint, p.tint, p.tint}, p.qx, false, p.qz);
+                   {p.tint * (dark ? 3.2f : 1), p.tint * (dark ? 2.5f : 1), p.tint * (dark ? 2.1f : 1)}, p.qx, false, p.qz);
         out.triangles += m.tris;
         light += m.tris < 600;
         for (size_t i = 0; i < r.path.size(); ++i)

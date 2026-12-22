@@ -4,6 +4,7 @@
 //    Description: See vk_ffx.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 
 #include "vk_ffx.h"
@@ -163,6 +164,7 @@ bool Available() {
 }
 
 bool EvaluateFsr(const FsrFrame& f) {
+    VkFrame::Sync();
     if (!Available()) {
         return false;
     }

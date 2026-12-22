@@ -66,6 +66,7 @@ uniform float near_blur_transition_size;
 uniform float far_blur_transition_size;
 
 uniform float saturation;
+uniform float photo_look;  // 1: the Photorealistic colours, 0: the Filmic ones (generated maps; colour_preset)
 uniform float motion_blur_mult;
 uniform float brightness;
 
@@ -136,6 +137,40 @@ vec4 FXAA(sampler2D buf0, vec2 texCoords, vec2 frameBufSize) {
     }else{
         return vec4(rgbB, 1.0);
     }
+}
+
+// Overgrowth Online: colours as they are, for a day on generated maps. A film's curve bends red, green and blue each by itself: greens and earths get
+// stronger and warmer than they were lit. Here only the brightness is bent, straight through the middle tones, and a colour keeps its hue; only
+// near white it pales, as in an eye or a camera. (Set by KCD II's pictures, docs_photoreal_notes.md)
+vec3 PhotoLook(vec3 x) {
+    const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+    const float kStraight = 0.25, kWhite = 3.4;  // (straight up to the first, white at the second)
+    x *= 1.42;
+    // (a screen's blue looks violet as it pales: a little of it to green, more near the sun)
+    float blue = max(x.b - max(x.r, x.g), 0.0);
+    x = max(x + vec3(-0.35, 1.0, -0.6) * (blue * mix(0.03, 0.09, smoothstep(0.25, 0.80, dot(x, kLuma)))), vec3(0.0));
+    float l = max(dot(x, kLuma), 0.000001);
+    vec3 tone = x / l;
+    float y = 0.18 * pow(l / 0.18, 1.24);        // (a screen in a room looks flatter than the land did)
+    if (y > kStraight) {
+        float over = y - kStraight;
+        y = kStraight + over / (1.0 + over * (1.0 / (1.0 - kStraight) - 1.0 / (kWhite - kStraight)));
+    }
+    // (colours are as much stronger as the contrast is, or the land looks dull)
+    float keep = 1.12 * (1.0 - 0.08 * min(blue / l, 1.0)) * (1.0 - 0.60 * pow(clamp((y - 0.45) / 0.55, 0.0, 1.0), 1.5));
+    vec3 c = y * (1.0 + (tone - 1.0) * keep);
+    // (what no screen can show goes toward its own grey, not to another hue)
+    float top = max(c.r, max(c.g, c.b));
+    c = clamp(mix(c, vec3(y), clamp((top - 1.0) / max(top - y, 0.000001), 0.0, 1.0)), 0.0, 1.0);
+    // Strong light burns: whatever the sun lights brightly loses colour toward white, as in a photograph of a summer day; the shade keeps
+    // its own, and so does the sky (blue is the most of its colour). Leaves (blue the least) are a little fuller to begin with
+    y = dot(c, kLuma);
+    top = max(max(c.r, c.g), c.b);
+    float leaf = smoothstep(0.05, 0.40, (min(c.r, c.g) - c.b) / max(top, 0.00001)) * smoothstep(0.88, 1.12, c.g / max(c.r, 0.00001));
+    float burn = smoothstep(0.14, 0.62, y) * (1.0 - smoothstep(0.0, 0.15, (c.b - max(c.r, c.g)) / max(top, 0.00001)));
+    c = max(y + (c - y) * ((1.0 + 0.20 * leaf) * (1.0 - 0.35 * burn)), vec3(0.0));
+    c *= y / max(dot(c, kLuma), 0.000001);
+    return min(c, vec3(1.0));
 }
 
 //#define VOLCANO
@@ -275,6 +310,24 @@ void main(void)
                                      textureLod( tex0, (temp+vec2(-1.0, 0.0))/dim, src_lod).r);
     gl_FragDepth = max(gl_FragDepth, textureLod( tex0, (temp+vec2(-1.0,-1.0))/dim, src_lod).r);
     gl_FragDepth = max(gl_FragDepth, textureLod( tex0, (temp+vec2( 0.0,-1.0))/dim, src_lod).r);
+#elif defined(METER)
+    // Overgrowth Online: what the eye is used to (one pixel, the natural logarithm of it): the picture's light, its middle and the land more
+    // than the sky; used to the dark in seconds, to light at once. bloom_mult: the time since the last one, < 0: from the start
+    float sum = 0.0, all = 0.0;
+    for (int y = 0; y < 14; ++y) {
+        for (int x = 0; x < 18; ++x) {
+            vec2 at = (vec2(x, y) + 0.5) / vec2(18.0, 14.0), off = (at - vec2(0.5, 0.42)) * vec2(1.5, 1.8);
+            float w = 0.25 + exp(-dot(off, off) * 3.0);
+            float l = dot(max(textureLod(tex0, at, 0.0).rgb, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+            sum += w * log(clamp(l, 0.0004, 4.0));
+            all += w;
+        }
+    }
+    float now = sum / all, was = texelFetch(tex4, ivec2(0), 0).r;
+    if (bloom_mult >= 0.0 && was > -20.0 && was < 5.0) {
+        now = mix(was, now, 1.0 - exp(-bloom_mult / (now > was ? 0.7 : 3.0)));
+    }
+    color = vec4(now, 0.0, 0.0, 1.0);
 #elif defined(TONE_MAP)
     //float temp_wp = 0.3;
     //float temp_bp = 0.002;
@@ -302,9 +355,36 @@ void main(void)
     {
         // Overgrowth Online: a film's curve (Narkowicz's fit of ACES): deep darks, bright clouds and sun roll off
         // instead of clipping
-        vec3 x = max(vec3(0.0), textureLod(tex0, tex, 0.0).xyz) + vec3(0.0030, 0.0032, 0.0030);  // (the deepest shade still shows what stands in it)
-        x *= 0.88;
-        color.xyz = clamp((x * (2.51 * x + 0.10)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);  // (0.03 in his: the woods' shade went black)
+        vec3 x = max(vec3(0.0), textureLod(tex0, tex, 0.0).xyz);
+        // The eye by night (METER): it opens, but not to a second day; black is black, and the colours stay
+        const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
+        float eye = texelFetch(tex4, ivec2(0), 0).r, night = 1.0 - smoothstep(-5.2, -2.9, eye);
+        // By day the eye closes too (a bright open land: less light, the shade of a wood: more)
+        x *= clamp(exp(-0.50 * (eye + 2.6)), 0.72, 10.0);
+        {
+            // (and a little more in open sun, so it is comfortable to look at: the lit land and the clouds, not the blue of the sky)
+            float most = max(max(x.r, x.g), x.b), blue = (x.b - max(x.r, x.g)) / max(most, 0.000001);
+            x *= 1.0 - 0.20 * smoothstep(-2.0, -0.8, eye) * (1.0 - smoothstep(0.02, 0.22, blue));
+        }
+        float bright = dot(x, kLuma);
+        vec3 lit = x;
+        x *= mix(1.13, 0.88 * bright / (bright + 0.006), night);
+        {
+            // In a strong sun colours burn toward white and the light turns softer: the brighter, the less is added and the less colour
+            // is left. (And a little less colour everywhere: the deep toe makes it stronger. The night keeps its own)
+            float day = 1.0 - night, l = dot(x, kLuma), burn = l * l / (l * l + 0.40);
+            x = mix(x, vec3(l), (0.14 + 0.46 * burn) * day) / (1.0 + 0.22 * l * day);
+        }
+        color.xyz = clamp((x * (2.51 * x + mix(0.03, 0.05, night))) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        // (the night is the same in both)
+        color.xyz = mix(color.xyz, PhotoLook(lit), photo_look * (1.0 - night));
+        {
+            // A lens's darker edges, hardly seen: along the picture's sides, round at its corners
+            vec2 size = vec2(screen_width, screen_height), side = size / size.y;
+            vec2 past = abs(gl_FragCoord.xy / size * 2.0 - 1.0) * side - (side - 0.5);
+            float edge = length(max(past, vec2(0.0))) - 0.5;  // (0 at a side's middle, 0.2 in a corner)
+            color.xyz *= 1.0 - 0.15 * smoothstep(-0.42, 0.21, edge);
+        }
     }
     #endif
 
@@ -487,6 +567,20 @@ void main(void)
         color[i] = pow(color[i], 1/2.2);
 #endif
     }
+#if defined(NATURAL)
+    {
+        // Overgrowth Online: half a step of noise, or a night's sky falls apart into bands
+        vec3 n = fract(52.9829189 * fract(vec3(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)), dot(gl_FragCoord.xy + 47.0, vec2(0.06711056, 0.00583715)), dot(gl_FragCoord.xy + 113.0, vec2(0.06711056, 0.00583715))))) - 0.5;
+#ifdef GAMMA_CORRECT_OUTPUT
+        color.rgb = max(color.rgb + n / 255.0, vec3(0.0));
+#else
+        vec3 c = max(color.rgb, vec3(0.0));
+        c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+        c = max(c + n / 255.0, vec3(0.0));
+        color.rgb = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+#endif
+    }
+#endif
 
 #endif
     // 0.2 to 1.8

@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <map>
 #include <fstream>
 #include <Graphics/vboringcontainer.h>
@@ -726,6 +727,7 @@ void Shaders::ReloadShader(int which, ShaderType type) {
 }
 
 void Shaders::Reload(bool force) {
+    VkFrame::Sync();
     CHECK_GL_ERROR();
     StopPreparing();  // (their files may have changed)
     for (unsigned i = 0; i < shaders.size(); ++i) {

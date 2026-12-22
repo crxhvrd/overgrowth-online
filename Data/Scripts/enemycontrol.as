@@ -35,6 +35,7 @@
 #include "ai/exits.as"
 #include "ai/habits.as"
 #include "ai/roles.as"
+#include "ai/wolves.as"
 // TODO: Switch to per-frame debug draw, and move path debug from enemycontroldebug.as to here?
 #include "enemycontroldebug.as"
 
@@ -753,7 +754,7 @@ void Notice(int character_id) {
                 break;
         }
 
-        if(goal == _attack && ((char.HasVar("g_fear_causes_fear_on_sight") && char.GetBoolVar("g_fear_causes_fear_on_sight") && !g_fear_never_afraid_on_sight) || g_fear_always_afraid_on_sight)) {
+        if(goal == _attack && ((char.HasVar("g_fear_causes_fear_on_sight") && char.GetBoolVar("g_fear_causes_fear_on_sight") && !g_fear_never_afraid_on_sight && !AIOWolfFoe(char)) || g_fear_always_afraid_on_sight)) {
             SetGoal(_flee);
         }
 
@@ -1356,7 +1357,7 @@ void CheckForNearbyWeapons(const Timestep &in ts) {
                 }
             } */
 
-            int nearest_weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f) :
+            int nearest_weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(aio_wolf_now ? 24.0f : 18.0f) :
                                  GetNearestPickupableWeapon(this_mo.position, aio_on ? 14.0 : 10.0);
 
             if(nearest_weapon != -1) {
@@ -1376,7 +1377,7 @@ void CheckForNearbyWeapons(const Timestep &in ts) {
 
         if(wants_to_get_weapon) {
             if(get_weapon_delay >= 0.0f) {
-                get_weapon_delay -= aio_blade_judge ? ts.step() : time_step;  // (stock: one tick for each of ours)
+                get_weapon_delay -= aio_wolf_now ? 1.0f : (aio_blade_judge ? ts.step() : time_step);  // (stock: one tick for each of ours)
             } else {
                 old_goal = goal;
                 old_sub_goal = sub_goal;
@@ -2193,7 +2194,7 @@ void UpdateBrain(const Timestep &in ts) {
         if(weapon_slots[primary_weapon_slot] != -1 ||
                 !ItemExists(weapon_target_id) ||
                 !IsItemPickupable(ReadItemID(weapon_target_id)) ||
-                distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > 15.0 * 15.0 ||
+                distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > (aio_wolf_now ? 26.0 * 26.0 : 15.0 * 15.0) ||
                 get_weapon_time > kMaxGetWeaponTime || (old_goal == _attack && !AIOFetchSafe(ReadItemID(weapon_target_id).GetPhysicsPosition(), true))) {
             SetGoal(old_goal);
             SetSubGoal(old_sub_goal);
@@ -2453,6 +2454,10 @@ bool WantsToAttack() {
         return false;  // (in the air: only the flying kicks above)
     }
 
+    if(AIOWolfHoldsBlow()) {
+        return false;  // (a wolf blocks it: ai/wolves.as)
+    }
+
     if(ai_attacking && !startled && combat_allowed) {
         return true;
     } else {
@@ -2501,7 +2506,7 @@ bool ShouldDefend(BlockOrDodge bod) {
 
     // A blade we can't block (bare hands, a knife): the same moment is a dodge, as a player does
     // it; it leaves the attacker open. No quicker, and it fails as often as a block does
-    if(AIOMustDodge(char)) {
+    if(AIOMustDodge(char) || (char.GetIntVar("state") == _attack_state && AIOWolfFoe(char))) {
         return bod == DODGE;
     }
 

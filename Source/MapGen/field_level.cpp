@@ -44,23 +44,45 @@ struct Layer {
     double tint;
 };
 static const Layer kLayers[] = {
-    {"grass", "Plants/Groundcover/Grass/WildGrass.xml", 8.5, .55, 1.07, .3, 34, .55},
-    {"tall", "Plants/Groundcover/Grass/tall_wild_grass.xml", 1.7, .5, 1.0, .35, 34, .55},
-    {"seed", "Plants/Groundcover/GrassSeed.xml", .6, .5, .85, .3, 30, 0},
-    {"white", "Forest/flower_white.xml", 1.5, .9, 1.5, .32, 30, 0},
-    {"yellow", "Forest/flower_yellow.xml", 1.3, .9, 1.5, .32, 30, 0},
-    {"brush", "Plants/Groundcover/Grass/brushgrass_clump.xml", 2.6, .55, 1.05, .28, 32, .36},
-    {"ferns", "Plants/Trees/temperate/low_fern_.xml", .22, .42, .92, .63, 30, .3},
-    {"herbs", "Plants/Groundcover/Groundcover1.xml", 2.4, .6, 1.3, .93, 30, .4},
-    {"litter", "Plants/Trees/temperate/dead_bough.xml", .12, .19, .43, 1, 28, .3}};
+    {"grass", "Forest/turf.xml", 2.5, .55, 1.05, .8, 28, .6},
+    {"tall", "Forest/tall_turf.xml", 1.6, .7, 1.2, .6, 30, .6},
+    {"seed", "Plants/Groundcover/GrassSeed.xml", .6, .4, .72, .3, 30, .5},
+    {"white", "Forest/flower_white.xml", 2.6, .5, .95, .32, 28, 0},
+    {"yellow", "Forest/flower_yellow.xml", 2.4, .5, .95, .32, 28, 0},
+    {"brush", "Forest/wisps.xml", 1.9, .65, 1.3, .5, 30, .65},
+    {"ferns", "Plants/Trees/temperate/low_fern_.xml", 1.3, .28, .62, .5, 30, .5},
+    {"herbs", "Forest/creeper.xml", 1.5, .6, 1.25, 1, 26, .5},
+    {"litter", "Plants/Trees/temperate/dead_bough.xml", .26, .08, .36, 1, 28, .3},
+    {"straw", "Forest/straw.xml", 1.6, .6, 1.15, .6, 30, .8},
+    {"leaves", "Forest/fallen_leaves.xml", 2.8, .7, 1.2, 1, 13, 0},
+    {"bushes", "Plants/Groundcover/HoneySuckle.xml", .7, .35, .8, .3, 34, .5},
+    {"sprigs", "Forest/sprig.xml", 3.6, .4, .9, .6, 18, .6}};  // (small tufts: they close the turf and fray its edges)
 static const int kLayerCount = sizeof(kLayers) / sizeof(kLayers[0]);
+
+// The time of year: what it does to the meadow's ground, the leaves, the needles
+struct Season {
+    const char* name;
+    int odds;
+    double meadow[3], leaf[3], needle[3], dry, flowers, fallen;  // dry: straw all over; fallen: leaves lying out on the field
+};
+static const Season kSeasons[] = {
+    {"spring", 20, {.93, 1.05, .88}, {1.06, 1.1, .84}, {1, 1.02, .96}, -.25, 1.5, 0},
+    {"early summer", 30, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, 0, 1, 0},
+    {"late summer", 24, {1.14, 1.03, .95}, {1.08, .99, .82}, {1.03, 1, .93}, .55, .5, .05},
+    {"autumn", 26, {1.2, 1.01, .86}, {1.74, .98, .41}, {1, .98, .9}, .35, .15, .6}};
+static const Season& season(const Field& f) {
+    Random rng(f.settings, kStreamPlaces);
+    int k = 0;
+    for (int n = rng.range(0, 99); k < 3 && n >= kSeasons[k].odds; ++k) n -= kSeasons[k].odds;
+    return kSeasons[k];
+}
 
 // What a metre of it is: 0..1 each
 struct Spot {
     double y, slope, in, earth, leaves, rock, dry, mask[kLayerCount];
 };
 
-static Spot look(const Field& f, double x, double z) {
+static Spot look(const Field& f, const Season& year, double x, double z) {
     Spot s{};
     s.y = f.height(x, z);
     const double dx = (f.height(x + 1, z) - f.height(x - 1, z)) / 2, dz = (f.height(x, z + 1) - f.height(x, z - 1)) / 2;
@@ -81,13 +103,13 @@ static Spot look(const Field& f, double x, double z) {
     }
     s.leaves = smooth(1.5, -5, s.in + 2 * mid);
     s.rock = std::max(s.rock, smooth(.75, 1.3, s.slope));
-    s.dry = smooth(.1, .7, big + .3 * mid) * smooth(0, 4, s.in);  // (the parts that were mown for hay, gone yellow)
+    s.dry = std::max(0.0, std::min(1.0, smooth(.1, .7, big + .3 * mid) + year.dry * (.75 + .5 * mid))) * smooth(0, 4, s.in);  // (the parts that were mown for hay, gone yellow)
     const double grown = std::max(0.0, 1 - s.earth - s.leaves * .85 - s.rock * .7), rim = smooth(9, 2.5, s.in) * smooth(-5, -1, s.in), clear = furrows ? 0 : 1;
     double* m = s.mask;
-    m[0] = grown * (.62 + .25 * fine + .2 * mid) * clear + (furrows ? .34 + .3 * mid : 0);
+    m[0] = grown * (.95 + .1 * fine + .1 * mid - .35 * s.dry) * clear + (furrows ? .22 + .3 * mid : 0);
     m[1] = grown * clear * std::max(.85 * rim, smooth(.25, .8, mid + .4 * big) * smooth(6, 11, yard) * .35);  // (tall only along the fence and in tufts: nobody hides in the middle)
     m[2] = grown * clear * s.dry * .7;
-    const double flowers = smooth(.1, .55, field_noise(f.key + 13, x, z, 11) + .3 * fine) * grown * clear * smooth(6, 10, yard);
+    const double flowers = year.flowers * smooth(.1, .55, field_noise(f.key + 13, x, z, 11) + .3 * fine) * grown * clear * smooth(6, 10, yard);
     const bool yellow = field_noise(f.key + 14, x, z, 26) > 0;
     m[3] = yellow ? 0 : flowers;
     m[4] = yellow ? flowers : 0;
@@ -96,7 +118,11 @@ static Spot look(const Field& f, double x, double z) {
     if (furrows) m[5] = .5 * smooth(-.1, .5, mid - .3 * fine);
     m[6] = s.leaves * smooth(-.1, .6, mid + .4 * big) * (1 - s.rock);
     m[7] = s.leaves * .55 * smooth(-.2, .5, fine + mid) + (furrows ? .4 * smooth(0, .5, mid) : 0);
-    m[8] = s.leaves * smooth(.1, .7, big + .4 * fine) * .8;
+    m[8] = s.leaves * smooth(-.4, .5, big + .6 * fine) * .8;
+    m[9] = clear * grown * smooth(.3, .9, s.dry + .3 * fine) * smooth(-.6, .3, fine - mid) * (.35 + .65 * std::max(rim, smooth(6, 11, yard) * .6));
+    m[10] = std::max(s.leaves * (.85 + .3 * fine), year.fallen * smooth(-.7, .6, mid + .5 * fine + smooth(12, 0, s.in)) * (1 - .7 * s.earth)) * (1 - s.rock);
+    m[11] = clear * (.8 * rim * smooth(-.1, .5, mid + .3 * fine) * grown + .45 * s.leaves * smooth(.1, .6, fine - big));
+    m[12] = std::max(0.0, 1 - s.rock - .75 * s.leaves) * smooth(.9, .2, s.earth + .25 * fine);
     return s;
 }
 
@@ -106,10 +132,11 @@ static bool write_ground(const Field& f, const std::string& base) {
     const size_t P = (size_t)N * N;
     std::vector<uint8_t> hm(P * 2), colour(P * 3), weight(P * 3), masks[kLayerCount];
     for (auto& m : masks) m.resize(P);
+    const Season& year = season(f);
     rows([&](int row) {
         for (int col = 0; col < N; ++col) {
             const int x = col - 512, z = 511 - row;  // (colour and weight from the north)
-            const Spot s = look(f, x, z);
+            const Spot s = look(f, year, x, z);
             const size_t i = (size_t)row * N + col, south = (size_t)(N - 1 - row) * N + col;  // (the heights from the south)
             const int v = (int)std::max(0.0, std::min(65535.0, s.y * 160 + 22400.5));
             hm[south * 2] = (uint8_t)(v >> 8);
@@ -120,9 +147,9 @@ static bool write_ground(const Field& f, const std::string& base) {
             weight[i * 3 + 2] = byte(255 * leaves);
             // (the landscape's palette, land_cover.cpp: a meadow no brighter than its grass; dry parts go to straw)
             const double light = 1 + .13 * field_noise(f.key + 20, x, z, 23) + .08 * field_noise(f.key + 21, x, z, 5), d = .75 * s.dry;
-            const double meadow[3] = {62 + 34 * d, 73 + 12 * d, 28 + 10 * d};
+            const double meadow[3] = {62 + 19 * d, 73 + 5 * d, 28 + 7 * d};
             static const double wood[3] = {44, 43, 26}, stone[3] = {92, 88, 78}, earth[3] = {88, 70, 48};
-            for (int c = 0; c < 3; ++c) colour[i * 3 + c] = byte(light * (grass * meadow[c] + leaves * wood[c] + rock * stone[c] + s.earth * earth[c]));
+            for (int c = 0; c < 3; ++c) colour[i * 3 + c] = byte(light * (grass * meadow[c] * year.meadow[c] + leaves * wood[c] + rock * stone[c] + s.earth * earth[c]));
             // (the masks lie turned: their sampler goes down a column of the picture, land_level.cpp)
             const size_t turned = (size_t)(511 - x) * N + std::min(N - 1, z + 513);
             if (z + 513 < N)  // (the last two rows share a pixel: two threads wrote it, and the map came out otherwise each time)
@@ -179,14 +206,17 @@ struct Objects {
     }
     // One of the joined trees (tree_baker.h): every part but the last, which is the far crown that stands alone
     // `whole`: its full leaves at any distance, not the thinned ones: what is looked at all the time
-    void tree(const land::Species& s, double x, double y, double z, double yaw, double scale, double tint, bool whole) {
+    void tree(const land::Species& s, double x, double y, double z, double yaw, double scale, double tint, bool whole, const Season& year) {
+        const int kind = int(&s - land::trees);  // (2 and 5 are dead, 3 on are needles)
+        static const double plain[3] = {1, 1, 1};
         const double a = steady::cos(yaw), b = steady::sin(yaw);
         for (size_t i = 0; i + 1 < s.parts.size(); ++i) {
             const land::Part& p = s.parts[i];
             if (whole && p.nearDist > 0) continue;
             std::string file = std::string(p.file).substr(13);
             if (whole && p.farDist < 100) file.insert(file.size() - 4, "_whole");
-            const double colour[3] = {p.tint.x * tint, p.tint.y * tint, p.tint.z * tint};
+            const double* t = i == 0 || file.find("_more") != std::string::npos || kind == 2 || kind == 5 ? plain : kind >= 3 ? year.needle : year.leaf;
+            const double colour[3] = {p.tint.x * tint * t[0], p.tint.y * tint * t[1], p.tint.z * tint * t[2]};
             add("EnvObject", file, x + scale * (a * p.centre.x + b * p.centre.z), y + scale * p.centre.y, z + scale * (a * p.centre.z - b * p.centre.x), scale, scale, scale, 0, steady::sin(yaw / 2), 0, steady::cos(yaw / 2), colour);
         }
     }
@@ -194,6 +224,7 @@ struct Objects {
 
 static void forest(const Field& f, Objects& out) {
     Random rng(f.settings, kStreamColour);
+    const Season& year = season(f);
     auto roll = [&](double a, double b) { return a + (b - a) * rng.range(0, 10000) / 10000; };
     // land_trees.cpp's: 0 elm, 1 great elm, 2 dead elm, 3 fir, 4 sparse fir, 5 dead fir, 6 pine. Mixed, leafy, dark
     static const int mix[3][7] = {{46, 5, 5, 20, 8, 3, 13}, {72, 9, 6, 6, 2, 1, 4}, {16, 2, 2, 38, 14, 8, 20}};
@@ -219,13 +250,14 @@ static void forest(const Field& f, Objects& out) {
         if (near(x, z, room)) continue;
         grid[((int)(z + 128) / 4) * 64 + (int)(x + 128) / 4].push_back({x, z, room});
         double low = f.ground(x, z);  // (its foot where the slope under its roots is lowest)
-        for (int i = 0; i < 4; ++i) low = std::min(low, f.ground(x + .7 * steady::cos(i * kPi / 2), z + .7 * steady::sin(i * kPi / 2)));
-        out.tree(land::trees[k], x, low - .18, z, roll(0, 2 * kPi), scale, roll(.84, 1.06), in > -42);
+        const double wide = std::max(.7, land::trees[k].wide * scale);
+        for (int i = 0; i < 4; ++i) low = std::min(low, f.ground(x + wide * steady::cos(i * kPi / 2), z + wide * steady::sin(i * kPi / 2)));
+        out.tree(land::trees[k], x, low - .18 - land::trees[k].root * scale, z, roll(0, 2 * kPi), scale, roll(.84, 1.06), in > -42, year);
     }
     // Its edge and its floor: bushes thick along the fence, so one does not look through under the crowns
     struct Plant { const char* file; double h, lo, hi, tint[3]; };
     static const Plant plants[] = {{"Plants/Trees/temperate/thick_bush.xml", 4.59, .5, .95, {.78, .91, .71}}, {"Plants/Trees/temperate/short_bush.xml", 3.78, .45, .85, {.78, .91, .71}},
-                                   {"Plants/Trees/temperate/young_evergreen.xml", 3.77, .6, 1.15, {1, 1, 1}}, {"Plants/Trees/temperate/tall_fern_green.xml", 1.54, .6, 1.0, {.85, .95, .8}},
+                                   {"Plants/Trees/temperate/young_evergreen.xml", 3.77, .6, 1.15, {1, 1, 1}}, {"Plants/Trees/temperate/tall_fern_green.xml", 1.54, .5, .85, {1.8, 1.5, 1.1}},
                                    {"Plants/Trees/temperate/evergreen_roots_mossy.xml", 1.52, .6, .9, {1, 1, 1}}, {"Environment/Rocks/medium_lichen_rock.xml", 1.0, .7, 1.3, {.85, .88, .82}}};
     int planted = 0;
     for (int n = 0; n < 7000 && planted < 620; ++n) {
@@ -233,7 +265,7 @@ static void forest(const Field& f, Objects& out) {
         if (in > -.9 || in < -36 || (in < -7 && !rng.chance(22)) || f.path(x, z) < 1.8 || near(x, z, 1.2)) continue;
         const int pick = rng.range(0, 99), k = pick < 36 ? 0 : pick < 56 ? 1 : pick < 74 ? 2 : pick < 92 ? 3 : pick < 96 ? 4 : 5;
         const double scale = roll(plants[k].lo, plants[k].hi), shade = roll(.82, 1.04), yaw = roll(0, 2 * kPi);
-        const double tint[3] = {plants[k].tint[0] * shade, plants[k].tint[1] * shade, plants[k].tint[2] * shade};
+        const double tint[3] = {plants[k].tint[0] * shade * (k < 2 ? .5 + .5 * year.leaf[0] : 1), plants[k].tint[1] * shade, plants[k].tint[2] * shade * (k < 2 ? .5 + .5 * year.leaf[2] : 1)};  // (bushes turn half as much as the trees)
         grid[((int)(z + 128) / 4) * 64 + (int)(x + 128) / 4].push_back({x, z, .9});
         out.add("EnvObject", plants[k].file, x, f.ground(x, z) + plants[k].h * scale / 2 - (k >= 4 ? .35 : .1), z, scale, scale, scale, 0, steady::sin(yaw / 2), 0, steady::cos(yaw / 2), tint);
         ++planted;
@@ -258,7 +290,7 @@ bool write_field(const Layout& l, const std::string& folder, const std::string& 
     }
     for (const FieldProp& p : f.props) {
         if (p.file) o.add("EnvObject", p.file, p.x, p.y, p.z, p.scale, p.scale, p.scale, p.qx, p.qy, p.qz, p.qw, p.tint);
-        else o.tree(land::trees[1], p.x, p.y, p.z, 0, p.scale, 1, true);
+        else o.tree(land::trees[1], p.x, p.y, p.z, 0, p.scale, 1, true, season(f));
     }
     static const double white[3] = {1, 1, 1};
     for (size_t i = 0; i < f.corners.size(); ++i) {  // (the wall nobody sees, just behind the fence)
@@ -282,8 +314,8 @@ bool write_field(const Layout& l, const std::string& folder, const std::string& 
     for (const Layer& a : kLayers)
         xml += fmt("        <DetailObject obj_path=\"Data/Objects/%s\" weight_path=\"%s_%s.png\" normal_conform=\"%.2f\" density=\"%.2f\" min_embed=\"0\" max_embed=\"0.06\" min_scale=\"%.2f\" max_scale=\"%.2f\" view_distance=\"%d\" jitter_degrees=\"9\" overbright=\"0.08\" tint_weight=\"%.2f\" />\n",
                    a.file, t.c_str(), a.name, a.conform, a.density, a.lo, a.hi, a.distance, a.tint);
-    // The hour: morning, noon, late afternoon, a hazy evening. The sun's direction turns with the seed
-    static const struct { double up, fog; } moods[] = {{1.25, .86}, {2.1, .8}, {1.05, .9}, {1.4, 1.15}};  // (up: high enough to come over the trees)
+    // The hour: a misty morning, noon, afternoon, a low evening sun. Its direction turns with the seed
+    static const struct { double up, fog; } moods[] = {{.92, 1.5}, {2.1, .8}, {1.15, .9}, {.74, 1.02}};  // (up: high enough to come over the trees)
     Random sky(f.settings, kStreamColour + 1);
     const double turn = sky.range(0, 628) / 100.0, sx = steady::cos(turn), sz = steady::sin(turn), up = moods[f.mood].up, l3 = std::sqrt(1 + up * up);
     xml += "    </DetailObjects>\n</Terrain>\n<OutOfDate NavMesh=\"false\" />\n<AmbientSounds>\n    <Ambient path=\"Data/Sounds/ambient/amb_grassfield_loop\" />\n</AmbientSounds>\n<Script>multi_arena.as</Script>\n<LevelScriptParameters>\n"

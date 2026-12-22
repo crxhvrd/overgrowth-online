@@ -4,11 +4,13 @@
 //    Description: See vk_queries.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 
 #include "vk_queries.h"
 
 #include <Graphics/Vulkan/vk_backend.h>
+#include <Graphics/Vulkan/vk_draw.h>
 #include <Graphics/render_backend.h>
 #include <Logging/logdata.h>
 
@@ -33,6 +35,7 @@ struct Pool {
 };
 
 struct Query {
+    bool queued = false;  // pending use or deletion in the CPU packet stream
     bool timestamp = false;
     std::vector<uint32_t> slots;  // this use's (an occlusion query across passes: one per pass)
     uint64_t frame = 0;           // the frame its slots are from
@@ -170,7 +173,7 @@ void StartSlot() {
         active = 0;
         return;
     }
-    vkCmdBeginQuery(VkBackend::Commands(), occlusion.pool, slot, precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    VkDraw::BeginOcclusion(occlusion.pool, slot, precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     it->second.slots.push_back(slot);
     slot_open = true;
 }
@@ -181,7 +184,7 @@ void EndSlot() {
         slot_open = false;
         return;
     }
-    vkCmdEndQuery(VkBackend::Commands(), occlusion.pool, it->second.slots.back());
+    VkDraw::EndOcclusion(occlusion.pool, it->second.slots.back());
     it->second.serial = VkBackend::RecordingSerial();
     slot_open = false;
 }
@@ -190,6 +193,7 @@ void EndSlot() {
 
 GLuint Create(bool timestamp) {
     const GLuint id = VkStub::NewId();
+    VkFrame::Wait();
     if (!shut_down) {
         queries[id].timestamp = timestamp;
     }
@@ -197,6 +201,12 @@ GLuint Create(bool timestamp) {
 }
 
 void Delete(GLuint query) {
+    if (VkFrame::Capturing()) {
+        queries[query].queued = true;
+        VkFrame::Record([=] { Delete(query); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -207,6 +217,12 @@ void Delete(GLuint query) {
 }
 
 void BeginOcclusion(GLuint query) {
+    if (VkFrame::Capturing()) {
+        queries[query].queued = true;
+        VkFrame::Record([=] { BeginOcclusion(query); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down || !Ensure()) {
         return;
     }
@@ -214,6 +230,7 @@ void BeginOcclusion(GLuint query) {
         EndOcclusion();  // (GL: an error; the other one ends)
     }
     Query& q = queries[query];
+    q.queued = false;
     q.timestamp = false;
     q.slots.clear();
     q.frame = frame;
@@ -227,6 +244,11 @@ void BeginOcclusion(GLuint query) {
 }
 
 void EndOcclusion() {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { EndOcclusion(); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down || active == 0) {
         return;
     }
@@ -241,10 +263,17 @@ void EndOcclusion() {
 }
 
 void WriteTimestamp(GLuint query) {
+    if (VkFrame::Capturing()) {
+        queries[query].queued = true;
+        VkFrame::Record([=] { WriteTimestamp(query); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down || !Ensure()) {
         return;
     }
     Query& q = queries[query];
+    q.queued = false;
     q.timestamp = true;
     q.slots.clear();
     q.frame = frame;
@@ -259,11 +288,23 @@ void WriteTimestamp(GLuint query) {
         q.has_value = true;
         return;
     }
-    vkCmdWriteTimestamp2(VkBackend::Commands(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps.pool, slot);
+    VkDraw::WriteTimestamp(timestamps.pool, slot);
     q.slots.push_back(slot);
 }
 
+// Polling a previous frame's untouched slot needs no replay. In
+// particular, a camera can check 96 characters after drawing shadows.
+static void BeforeRead(GLuint query) {
+    VkFrame::Wait();
+    if (!VkFrame::Capturing()) return;
+    auto it = queries.find(query);
+    if (query == active || VkFrame::PresentPending() || (it != queries.end() && it->second.queued)) {
+        VkFrame::Sync();
+    }
+}
+
 bool Available(GLuint query) {
+    BeforeRead(query);
     if (shut_down || !usable) {
         return true;
     }
@@ -278,6 +319,7 @@ bool Available(GLuint query) {
 }
 
 uint64_t Result(GLuint query) {
+    BeforeRead(query);
     if (shut_down || !usable) {
         return 1000000;  // (no pools: visible)
     }

@@ -71,6 +71,8 @@
 #define TEX_RT_GI 22        // Overgrowth Online (RT): global illumination, ray traced and denoised (Raytrace, envobject #RT_GI): SH0
 #define TEX_PBR 24           // Overgrowth Online: the material map (occlusion, roughness, metalness)
 #define TEX_PBR_LAYERS 25    // ... the layers', an array
+#define TEX_NIGHT_SKY 27     // Overgrowth Online: 27-29, the live sky's night (LiveSky::Bind, envobject #SKY #NATURAL)
+#define TEX_CLOUD_SHADE 26   // Overgrowth Online: the live clouds' shadows (LiveSky, envobject #NATURAL)
 #define TEX_RT_GI_SH1 23    // ... and its SH1 (the colour pass resolves the two with its own normals)
 
 //-----------------------------------------------------------------------------
@@ -329,6 +331,21 @@ class Textures {
     // bound where 2D and cube ones are cleared, see ClearUnits), and the unit's sampler.
     // The Vulkan renderer's descriptors read these
     void UnitBinding(int unit, UnitKind kind, GLuint* texture, GLuint* sampler) const;
+    // Vulkan draw snapshot: numeric resource names only. A program can read
+    // several target kinds from the same unit, including a pinned RT texture.
+    struct UnitBindings {
+        GLuint textures[PhoenixTextures::_texture_units][kUnitKinds];
+        GLuint samplers[PhoenixTextures::_texture_units];
+        void UnitBinding(int unit, UnitKind kind, GLuint* texture, GLuint* sampler) const {
+            const bool valid = (unsigned)unit < PhoenixTextures::_texture_units && (unsigned)kind < kUnitKinds;
+            *texture = valid ? textures[unit][kind] : 0;
+            *sampler = valid ? samplers[unit] : 0;
+        }
+    };
+    void SnapshotUnits(UnitBindings& out) const {
+        memcpy(out.textures, unit_texture_, sizeof(unit_texture_));
+        memcpy(out.samplers, unit_sampler_, sizeof(unit_sampler_));
+    }
     int frame_ring_texel_unit() const { return frame_ring_texel_unit_; }
     // A rectangle of a level from CPU data (text atlases, video frames)
     void UpdateRegion(const TextureRef& tex_ref, int level, int x, int y, int width, int height, GLenum format, GLenum type, const void* data);

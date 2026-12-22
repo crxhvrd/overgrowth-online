@@ -147,8 +147,10 @@ struct ShaderClusterInfo {
     float viewport[4];
     float z_near;
     float z_mult;
-    float pad3;
+    float cloud_mean;  // Overgrowth Online: the live clouds' shadows (LiveSky::Shadows)
     float pad4;
+    float cloud_shade[4];
+    float cloud_shade_at[4];
 };
 
 static ShaderClusterInfo last_cluster_info;  // Overgrowth Online: what uniform_ring_buffer last had (written again in a later frame)
@@ -1168,6 +1170,14 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     if (!graphics->drawing_shadow && !(graphics->queued_screenshot && graphics->screenshot_mode == 1)) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw sky");
         sky->Draw(this);
+        // Overgrowth Online: the live sky's clouds (clouds.h), the scene over them
+        if (opaque_draw_count > 1) {
+            graphics->SetDrawBuffers(1);
+        }
+        sky->DrawClouds(camera, true);
+        if (opaque_draw_count > 1) {
+            graphics->SetDrawBuffers(opaque_draw_count);
+        }
     }
 
     {
@@ -1284,6 +1294,8 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         if (opaque_draw_count > 1) {
             graphics->SetDrawBuffers(1);
         }
+
+        sky->DrawClouds(camera, false);  // Overgrowth Online: the live sky's clouds (clouds.h)
 
         Temporal::OpaqueDrawn();  // Overgrowth Online (FSR): the reactive mask is what comes after
 
@@ -1454,15 +1466,26 @@ void SceneGraph::Update(float timestep, float curr_game_time) {
         level->Message("post_reset");
     }
 
-    // uint64_t start_count = SDL_GetPerformanceCounter();
+    static const bool overlap_display = Jobs::EnabledByDefault("OGMP_GROUP_DISPLAY");
+    const bool defer_display = Jobs::GroupsEnabled() && overlap_display && Jobs::WorkerCount() > 0;
+    Jobs::Group display;
     {
         PROFILER_ZONE(g_profiler_ctx, "Bullet world update");
-        bullet_world_->Update(timestep);
+        bullet_world_->Update(timestep, defer_display ? &display : nullptr);
     }
-    // uint64_t end_count = SDL_GetPerformanceCounter();
     {
         PROFILER_ZONE(g_profiler_ctx, "Plant world update");
-        plant_bullet_world_->Update(timestep);
+        // Bush collision uses a separate world and bodies. Its native step
+        // never consumes level display/history. Stop before collision scripts.
+        if (display.Submitted()) {
+            PROFILER_RANGE(window, "Bullet display overlap", 1);
+            plant_bullet_world_->StepSimulation(timestep);
+            PROFILER_RANGE_END(window);
+            bullet_world_->WaitForDisplay(display);
+            plant_bullet_world_->FinishUpdate();
+        } else {
+            plant_bullet_world_->Update(timestep);
+        }
     }
 
     {
@@ -2456,6 +2479,7 @@ void SceneGraph::UnlinkUpdateObject(Object* obj, int entry) {
 }
 
 void SceneGraph::Dispose() {
+    Jobs::Drain();
     *visibility_ = SceneVisibility();
     camera_objects_.clear();
     non_env_objects_.clear();
@@ -2842,7 +2866,6 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
 
     clusterInfo.z_near = z_near;
     clusterInfo.z_mult = z_mult;
-    clusterInfo.pad3 = 0.0f;
     clusterInfo.pad4 = 0.0f;
 
     // resize buffers if necessary
@@ -2862,6 +2885,18 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
                                        z_near, z_mult, num_z_clusters, g_no_decal_elements};
     const bool jobs = ClusterJobs();
     static std::vector<ClusterRange> ranges;
+    const std::vector<DynamicLight>& dynamic_lights = dynamic_light_collection.dynamic_lights;
+    const unsigned int num_lights = dynamic_lights.size();
+    LOG_ASSERT_LT(num_lights, 65536);
+    const bool parallel_lights = jobs && num_lights >= 128;
+    static const bool group_clusters = Jobs::EnabledByDefault("OGMP_GROUP_CLUSTERS");
+    const bool grouped = Jobs::GroupsEnabled() && group_clusters && jobs &&
+                         (decal_objects_.size() >= 128 || parallel_lights);
+    static std::vector<ClusterRange> projected_lights;
+    auto project_lights = [&](int begin, int end) {
+        auto& out = grouped ? projected_lights : ranges;
+        for (int i = begin; i < end; ++i) out[i] = projection.Light(dynamic_lights[i]);
+    };
 
     // Small collections and switch-off retain immediate linked-list insertion.
     auto assign = [&](const ClusterRange& r, unsigned item, auto& counts, bool parallel) {
@@ -2923,23 +2958,23 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
 
         // LOGI << "num_decals = " << num_decals << std::endl;
 
-        for (unsigned int i = 0; i < numclusters; i++) {
-            cluster_decal_counts[i] = 0;
-        }
+        if (!grouped) std::fill(cluster_decal_counts.begin(), cluster_decal_counts.end(), 0u);
 
         ShaderDecal decal;
         const bool decal_normals = config["decal_normals"].toNumber<bool>();
         const bool parallel = jobs && num_decals >= 128;
         static std::vector<DecalBounds> inputs;
         if (parallel) {
-            inputs.resize(num_decals);
             ranges.resize(num_decals);
-            for (int i = 0; i < num_decals; ++i) {
-                const auto* dec = static_cast<const DecalObject*>(decal_objects_[i]);
-                inputs[i].enabled = dec->enabled_;
-                if (!dec->enabled_) continue;
-                inputs[i].transform = dec->GetTransform();
-                inputs[i].box = dec->box_;
+            if (!grouped) {
+                inputs.resize(num_decals);
+                for (int i = 0; i < num_decals; ++i) {
+                    const auto* dec = static_cast<const DecalObject*>(decal_objects_[i]);
+                    inputs[i].enabled = dec->enabled_;
+                    if (!dec->enabled_) continue;
+                    inputs[i].transform = dec->GetTransform();
+                    inputs[i].box = dec->box_;
+                }
             }
             // The old path leaves these unused lanes unspecified when normals are off.
             if (!decal_normals) memset(decal.decal_normal, 0, sizeof(decal.decal_normal));
@@ -2951,7 +2986,34 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
 
         PROFILER_RANGE_END(gather_timer);
         PROFILER_RANGE(decal_timer, "Project decals", 1);
-        if (parallel) {
+        if (grouped) {
+            // One range, possibly a chunk straddling the two arrays. Projection
+            // uses only frozen inputs and private slots, never grid counters.
+            const int split = parallel ? num_decals : 0;
+            const int lights = parallel_lights ? (int)num_lights : 0;
+            if (lights) projected_lights.resize(lights);
+            auto group = Jobs::Dispatch(Jobs::JobCategory::Clusters, split + lights, 32, [&](int begin, int end) {
+                // The pointer list and plain object fields are frozen through
+                // Wait. Keep matrix arithmetic on an aligned stack copy.
+                for (int i = begin; i < std::min(end, split); ++i) {
+                    const auto* dec = static_cast<const DecalObject*>(decal_objects_[i]);
+                    if (!dec->enabled_) {
+                        ranges[i] = {};
+                        continue;
+                    }
+                    alignas(16) mat4 transform;
+                    memcpy(transform.entries, dec->GetTransform().entries, sizeof(transform.entries));
+                    ranges[i] = projection.Decal(transform, dec->box_);
+                }
+                if (end > split) project_lights(std::max(begin - split, 0), end - split);
+            });
+            {
+                PROFILER_RANGE(window, "Cluster projection overlap", 1);
+                std::fill(cluster_decal_counts.begin(), cluster_decal_counts.end(), 0u);
+                std::fill(cluster_light_counts.begin(), cluster_light_counts.end(), 0u);
+            }
+            Jobs::Wait(group);
+        } else if (parallel) {
             Jobs::ParallelFor(Jobs::JobCategory::Clusters, num_decals, 32, [&](int begin, int end) {
                 for (int i = begin; i < end; ++i) {
                     const DecalBounds& d = inputs[i];
@@ -3005,12 +3067,8 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         finish(parallel, num_alive_decals, cluster_decal_counts, decal_grid_lookup, cluster_decals);
     }
 
-    const std::vector<DynamicLight>& dynamic_lights = dynamic_light_collection.dynamic_lights;
     std::vector<float> light_data_buffer;
     unsigned int num_alive_lights = 0;
-
-    unsigned int num_lights = dynamic_lights.size();
-    LOG_ASSERT_LT(num_lights, 65536);
 
     mat4 cluster_view_mat = cluster_mat * view_mat;
 
@@ -3020,18 +3078,18 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     ShaderLight l;
     l.padding = 0.0f;
 
-    for (unsigned int i = 0; i < numclusters; i++) {
-        cluster_light_counts[i] = 0;
-    }
+    if (!grouped) std::fill(cluster_light_counts.begin(), cluster_light_counts.end(), 0u);
 
     // DynamicLight is already a frozen value array for the duration of this join.
-    const bool parallel_lights = jobs && num_lights >= 128;
     PROFILER_RANGE(light_timer, "Project lights", 1);
     if (parallel_lights) {
-        ranges.resize(num_lights);
-        Jobs::ParallelFor(Jobs::JobCategory::Clusters, (int)num_lights, 32, [&](int begin, int end) {
-            for (int i = begin; i < end; ++i) ranges[i] = projection.Light(dynamic_lights[i]);
-        });
+        if (grouped) {
+            // Decal compaction and row construction have finished with ranges.
+            ranges.swap(projected_lights);
+        } else {
+            ranges.resize(num_lights);
+            Jobs::ParallelFor(Jobs::JobCategory::Clusters, (int)num_lights, 32, project_lights);
+        }
     } else {
         std::fill(cluster_list_heads.begin(), cluster_list_heads.end(), 0u);
         cluster_list_contents.clear();
@@ -3057,7 +3115,7 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     finish(parallel_lights, num_alive_lights, cluster_light_counts, light_grid_lookup, cluster_lights);
     PROFILER_RANGE_END(light_lists_timer);
     LOG_ASSERT_EQ(sizeof(ShaderDecal), (12 + 4 + 4 + 4) * 4);
-    LOG_ASSERT_EQ(sizeof(ShaderClusterInfo), (8 * 4) * 4);
+    LOG_ASSERT_EQ(sizeof(ShaderClusterInfo), (10 * 4) * 4);
 
     {
         PROFILER_RANGE(pack_timer, "Pack cluster buffers", 1);
@@ -3170,6 +3228,11 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
             if (uniform_ring_buffer.gl_id == -1) {
                 uniform_ring_buffer.Create(128 * 1024);
             }
+            const LiveSky::Shade& shade = LiveSky::Shadows();
+            clusterInfo.cloud_mean = shade.mean;
+            clusterInfo.pad4 = 0.0f;
+            memcpy(clusterInfo.cloud_shade, shade.shade, sizeof(shade.shade));
+            memcpy(clusterInfo.cloud_shade_at, shade.at, sizeof(shade.at));
             uniform_ring_buffer.Fill(sizeof(ShaderClusterInfo), &clusterInfo);
             last_cluster_info = clusterInfo;
         }

@@ -920,6 +920,29 @@ void ParticleSystem::Draw(SceneGraph* scenegraph) {
     if (!particles.empty() && !graphics->drawing_shadow) {
         Camera* cam = ActiveCameras::Get();
         GLubyte* blockBuffer = (GLubyte*)alloca(16384);
+        static const bool prepare = Jobs::EnabledByDefault("OGMP_PARTICLE_PREP");
+        static const bool group_particles = Jobs::EnabledByDefault("OGMP_GROUP_PARTICLES");
+        const bool parallel_interp = prepare && particles.size() >= 512 && Jobs::WorkerCount() > 0;
+        const bool defer = parallel_interp && group_particles && Jobs::GroupsEnabled();
+        auto interpolate = [this](float weight, const vec3& eye, int begin, int end) {
+            for (int j = begin; j < end; ++j) {
+                Particle& p = *particles[j];
+                p.interp_position = mix(p.old_position, p.position, weight);
+                p.interp_rotation = mix(p.old_rotation, p.rotation, weight);
+                p.interp_size = mix(p.old_size, p.size, weight);
+                p.interp_color = mix(p.old_color, p.color, weight);
+                p.cam_dist = distance_squared(p.interp_position, eye);
+            }
+        };
+        Jobs::Group interpolation_jobs;
+        if (defer) {
+            const vec3 eye = cam->GetPos();
+            const float weight = game_timer.GetInterpWeight();
+            interpolation_jobs = Jobs::Dispatch(Jobs::JobCategory::Particles, (int)particles.size(), 128,
+                [=](int begin, int end) { interpolate(weight, eye, begin, end); });
+        }
+        // Render state and shadow matrices don't touch the particle list.
+        PROFILER_RANGE_IF(window, "Particle interpolation overlap", 1, interpolation_jobs.Submitted());
         GLState gl_state;
         gl_state.blend = true;
         gl_state.depth_test = true;
@@ -944,27 +967,24 @@ void ParticleSystem::Draw(SceneGraph* scenegraph) {
             temp_shadow_matrix[3] = cam->biasMatrix * graphics->simple_shadow_mat;
         }
 
+        PROFILER_RANGE_END(window);
         PROFILER_ENTER(g_profiler_ctx, "Interpolate particles");
         PROFILER_RANGE(interpolation, "Particle interpolation", 1);
-        float interp = game_timer.GetInterpWeight();
-        static const bool prepare = Jobs::EnabledByDefault("OGMP_PARTICLE_PREP");
-        if (prepare && particles.size() >= 512 && Jobs::WorkerCount() > 0) {
+        if (parallel_interp) {
             PROFILER_RANGE(distances, "Particle interpolation and distance jobs", 1);
-            const vec3 eye = ActiveCameras::Get()->GetPos();
-            Jobs::ParallelFor(Jobs::JobCategory::Particles, (int)particles.size(), 128, [&](int begin, int end) {
-                for (int j = begin; j < end; ++j) {
-                    Particle& p = *particles[j];
-                    p.interp_position = mix(p.old_position, p.position, interp);
-                    p.interp_rotation = mix(p.old_rotation, p.rotation, interp);
-                    p.interp_size = mix(p.old_size, p.size, interp);
-                    p.interp_color = mix(p.old_color, p.color, interp);
-                    p.cam_dist = distance_squared(p.interp_position, eye);
-                }
-            });
+            if (defer) {
+                Jobs::Wait(interpolation_jobs);
+            } else {
+                const float weight = game_timer.GetInterpWeight();
+                const vec3 eye = ActiveCameras::Get()->GetPos();
+                Jobs::ParallelFor(Jobs::JobCategory::Particles, (int)particles.size(), 128,
+                    [&](int begin, int end) { interpolate(weight, eye, begin, end); });
+            }
             PROFILER_RANGE_END(distances);
             PROFILER_RANGE_END(interpolation);
             PROFILER_LEAVE(g_profiler_ctx);
         } else {
+            const float interp = game_timer.GetInterpWeight();
             for (auto& particle : particles) {
                 Particle& p = *particle;
                 p.interp_position = mix(p.old_position, p.position, interp);

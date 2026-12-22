@@ -1412,7 +1412,9 @@ void HudDraw() {
     float cine = HudCinematic(player);
     bool shown = hud_on && cine < 0.02f;  // a finisher shot hides the HUD
 
-    if(!hud_on && cine <= 0.0f) {
+    bool note = ui_time < camera_note_until && cine <= 0.0f;
+
+    if(!hud_on && cine <= 0.0f && !note) {
         HudLayerHide();
         return;
     }
@@ -1470,6 +1472,10 @@ void HudDraw() {
 
     if(cine > 0.0f) {
         HudDrawLetterbox(cine);
+    }
+
+    if(note) {  // (the camera key)
+        HudText("camera", camera_note, kHudFontNumber, vec2(hud_w * 0.5f, hud_h * 0.8f), kHudCentre, vec4(1.0f, 1.0f, 1.0f, min(1.0f, (camera_note_until - ui_time) * 3.0f)));
     }
 
     ImGui_End();

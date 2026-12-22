@@ -30,9 +30,34 @@ out vec4 color;
 
 #if defined(MOTION)
 
+// The clouds over the scene (clouds.cpp): near ones pass by the camera, and the wind has them
+uniform sampler2D tex4;
+uniform sampler2D tex5;
+uniform int clouds_on;
+uniform float view_near;
+uniform int stars_turn;    // the night sky goes round: where a direction of it was the last frame (rows)
+uniform vec3 stars_was_x;
+uniform vec3 stars_was_y;
+uniform vec3 stars_was_z;
+uniform int among;  // 0: the clouds are behind all of the scene
+#include "cloud_view.glsl"
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 written = texelFetch(tex2, p, 0);
+    if (clouds_on != 0 && (among != 0 || written.w <= 0.5)) {
+        vec2 uv = (vec2(p) + 0.5) / vec2(screen_width, screen_height);
+        float cloud = 1.0 - textureLod(tex4, uv, 0.0).a;
+        if (cloud > 0.4) {
+            vec3 ray = view_ray(uv);
+            float away = textureLod(tex5, uv, 0.0).r * 1000.0, depth = texelFetch(tex1, p, 0).r;
+            vec3 was = view_was(normalize(ray) * away);
+            if ((depth <= 0.0 || (among != 0 && view_near / depth * length(ray) > away)) && was.z > 0.0) {
+                color = vec4(uv - was.xy, 0.0, 0.0);
+                return;
+            }
+        }
+    }
     if (written.w > 0.5) {
         color = vec4(written.xy, 0.0, 0.0);
         return;
@@ -40,6 +65,14 @@ void main() {
     vec2 size = vec2(screen_width, screen_height);
     vec2 uv = (vec2(p) + 0.5) / size;
     float depth = texelFetch(tex1, p, 0).r;
+    if (depth <= 0.0 && clouds_on != 0 && stars_turn != 0) {
+        vec3 d = normalize(view_ray(uv));
+        vec3 was = view_was(vec3(dot(d, stars_was_x), dot(d, stars_was_y), dot(d, stars_was_z)) * 1e7);
+        if (was.z > 0.0) {
+            color = vec4(uv - was.xy, 0.0, 0.0);
+            return;
+        }
+    }
     // (the sky, depth 0, is a point at infinity: w 0 here, its direction turned)
     vec4 prev = reprojection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     vec2 motion = vec2(0.0);

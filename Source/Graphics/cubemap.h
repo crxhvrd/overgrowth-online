@@ -34,4 +34,4 @@ enum HemisphereEnabled { HEMISPHERE,
 }
 
 mat4 GetCubeMapRotation(int i);
-void CubemapMipChain(TextureRef cube_map_tex_ref, Cubemap::HemisphereEnabled hemisphere_enabled, const vec3 *hemisphere_vec);
+void CubemapMipChain(TextureRef cube_map_tex_ref, Cubemap::HemisphereEnabled hemisphere_enabled, const vec3 *hemisphere_vec, int only_level = 0);  // (0: every level)

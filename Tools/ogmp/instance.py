@@ -26,6 +26,11 @@ EXE = ROOT + "/Build/Release/" + EXE_NAME
 def exe_and_dir():
     """The exe and working dir to run: the GNS test build in the repo, or
     (OGMP_EXE / OGMP_WORKDIR) e.g. the Steam build in a release layout."""
+    steam = ROOT + "/Build_steam/Release/" + EXE_NAME
+    if "OGMP_EXE" not in os.environ and os.environ.get("OGMP_OLD_EXE") != "1" and os.path.exists(EXE) and os.path.exists(steam) \
+            and os.path.getmtime(EXE) < os.path.getmtime(steam) - 60:
+        # (12-21: two sets of results came from a day-old build nobody meant to test)
+        raise SystemExit(f"{EXE} is older than the Steam build: set OGMP_EXE={steam} (or OGMP_OLD_EXE=1 to test the old one)")
     return os.environ.get("OGMP_EXE", EXE), os.environ.get("OGMP_WORKDIR", ROOT).rstrip("/")
 TEST_DIR = ROOT + "/test"
 RUN_DIR = TEST_DIR + "/run"
@@ -52,7 +57,7 @@ DEFAULT_KEYS = {
 
 def _powershell(*args):
     return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"] + list(args),
-                          capture_output=True, text=True)
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
 def our_processes():
@@ -75,7 +80,7 @@ def our_processes():
 def stop_all():
     stopped = []
     for pid, _ in our_processes():
-        subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)], capture_output=True)
+        subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL, capture_output=True)
         stopped.append(pid)
     return stopped
 
@@ -119,6 +124,7 @@ class Instance:
                 self.keys[k.strip()] = v.strip()
         self.mods = [m for m in mods or [] if m]
         self.extra_args = extra_args
+        self.link_mods = False  # mods as links to their folders, not copies (a map pack: a minute less)
         self.pid = None
         self.bridge = None
 
@@ -126,6 +132,10 @@ class Instance:
 
     def prepare(self):
         if os.path.isdir(self.dir):
+            mods = self.writedir + "Data/Mods"
+            for m in os.listdir(mods) if os.path.isdir(mods) else []:
+                if os.path.isjunction(f"{mods}/{m}"):
+                    os.rmdir(f"{mods}/{m}")  # (the link only)
             shutil.rmtree(self.dir)
         os.makedirs(self.writedir + "Data", exist_ok=True)
         lines = open(BASE_CONFIG, encoding="utf-8").read().splitlines() if os.path.exists(BASE_CONFIG) else []
@@ -146,7 +156,12 @@ class Instance:
 
         for mod in self.mods:
             dest = self.writedir + "Data/Mods/" + os.path.basename(mod.rstrip("/"))
-            shutil.copytree(mod, dest)
+            if self.link_mods:
+                import _winapi
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                _winapi.CreateJunction(os.path.abspath(mod), os.path.abspath(dest))
+            else:
+                shutil.copytree(mod, dest)
             m = re.search(r"<Id>([^<]+)</Id>", open(mod + "/mod.xml", encoding="utf-8").read())
             ids.append((m.group(1), "0.1.0"))
 
@@ -170,7 +185,7 @@ class Instance:
         self.launcher = subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", TOOLS + "/start_noactivate.ps1",
              "-Exe", exe, "-Dir", work, "-CmdArgs", args, "-Slot", str(self.index)],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         seen = ""
         m = None
 
@@ -193,7 +208,7 @@ class Instance:
             self.bridge.close()
             self.bridge = None
         if self.pid is not None:
-            subprocess.run(["taskkill.exe", "/F", "/PID", str(self.pid)], capture_output=True)
+            subprocess.run(["taskkill.exe", "/F", "/PID", str(self.pid)], stdin=subprocess.DEVNULL, capture_output=True)
         self.pid = None
 
     def alive(self):
@@ -212,7 +227,7 @@ class Instance:
                 time.sleep(0.5)
 
         if self.pid is not None and self.alive():
-            subprocess.run(["taskkill.exe", "/F", "/PID", str(self.pid)], capture_output=True)
+            subprocess.run(["taskkill.exe", "/F", "/PID", str(self.pid)], stdin=subprocess.DEVNULL, capture_output=True)
 
         self.pid = None
 

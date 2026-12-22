@@ -126,7 +126,7 @@ void AIOReadOpenings(MovementObject@ t) {
 bool AIOTryOpeningStrike(MovementObject@ t, float dist) {
     const int kStrikeOpenings = kOpenBack | kOpenBusy | kOpenGuard | kOpenStartled;
 
-    if((aio_open & kStrikeOpenings) == 0 || !combat_allowed || startled || dont_attack_before > time ||
+    if(aio_wolf_now || (aio_open & kStrikeOpenings) == 0 || !combat_allowed || startled || dont_attack_before > time ||
             time < aio_open_next || time < aio_breath_until) {
         return false;
     }
@@ -231,8 +231,8 @@ bool AIOTryChaserKick(MovementObject@ t, const string &in kind) {
     }
 
     if(t.GetIntVar("knocked_out") != _awake || t.GetIntVar("state") == _ragdoll_state || !t.GetBoolVar("on_ground") ||
-            t.GetIntVar("species") == _wolf) {
-        return false;  // (kicking a wolf just feeds it)
+            (t.GetIntVar("species") == _wolf && !AIOWolfFoe(t))) {
+        return false;
     }
 
     vec3 to_me = AIOFlat(this_mo.position - t.position);
@@ -537,6 +537,10 @@ int aio_weapon_logged = -1;
 
 float AIOWeaponValue(ItemObject@ io) {
     string label = io.GetLabel();
+
+    if(aio_wolf_now) {
+        return AIOWolfWeaponValue(label);
+    }
 
     if(aio_blade_judge && label == "knife") {
         return 0.55f;  // nothing blocks it, but it blocks nothing either: against any longer blade it loses

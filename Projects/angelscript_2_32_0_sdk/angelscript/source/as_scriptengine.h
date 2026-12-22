@@ -359,6 +359,7 @@ public:
 
 	// Stores all functions, i.e. registered functions, script functions, class methods, behaviours, etc.
 	asCArray<asCScriptFunction *> scriptFunctions;       // doesn't increase ref count
+	asCArray<asWORD>              callPlanIds;           // Overgrowth Online: asSCallPlan numbers by function id (as_callfunc.h)
 	asCArray<int>                 freeScriptFunctionIds;
 	asCArray<asCScriptFunction *> signatureIds;
 

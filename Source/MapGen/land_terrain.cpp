@@ -563,25 +563,33 @@ static void margin(Land& l) {
         int z = s == 0 ? -radius : s == 1 ? t : s == 2 ? radius : -t;
         profile[i] = max(l.cell(x, z).y, l.cell(std::clamp(x, -wall, wall), std::clamp(z, -wall, wall)).y);
     }
-    for (int i = 0; i < count; ++i) {
-        crest[i] = profile[i];
-        for (int j = -72; j <= 72; ++j) {
-            float y = profile[(i + j + count) % count];
-            crest[i] = max(crest[i], y - .18f * std::abs(j));
-            mean[i] += y / 145;
-        }
-    }
+    // (each height carried on both ways as far as its slope reaches: cut off at 72 m it ended in a straight wall out to the horizon)
+    crest = profile;
+    for (int i = 0; i < 2 * count; ++i) crest[(i + 1) % count] = max(crest[(i + 1) % count], crest[i % count] - .27f);
+    for (int i = 2 * count; i > 0; --i) crest[(i - 1) % count] = max(crest[(i - 1) % count], crest[i % count] - .27f);
+    for (int i = 0; i < count; ++i)
+        for (int j = -72; j <= 72; ++j) mean[i] += profile[(i + j + count) % count] / 145;
     for (int z = -H; z < H; ++z)
         for (int x = -H; x < H; ++x) {
-            int r = max(std::abs(x), std::abs(z));
-            if (r <= radius) continue;
+            const int r = max(std::abs(x), std::abs(z));
+            // (the foot of the last hills: round at the corners, now near, now far, never the map's own square)
+            const float e = steady::pow(steady::pow(std::abs(float(x)), 5.f) + steady::pow(std::abs(float(z)), 5.f), .2f);
+            if (e <= 384) continue;
             auto& c = l.cells[at(x, z)];
             if (l.sea && c.bank <= 0) continue;
             float a = noise(float(x), float(z), 184, l.key + 191), b = noise(float(x), float(z), 69, l.key + 192);
             float rise = 27 + 6 * a + 3 * b + 5 * steady::sin(x * .006f + z * .01f);
-            int i = edge(std::clamp(x, -radius, radius), std::clamp(z, -radius, radius));
-            float target = max(crest[i] + (l.form == 0 ? 26 : 19) + 3 * b, mean[i] + rise);
-            float weight = smooth(391 + 18 * sat(.5f + .8f * a + .4f * b), 484 + 15 * b + 9 * a, float(r)) * smooth(1, 29, c.bank);
+            const float out = r < radius ? float(radius) / r : 1;  // (inside the square, at its corners: the nearest point of it)
+            const float lean = 26 * noise(float(x), float(z), 120, l.key + 198) * smooth(384, 470, e);
+            auto pin = [&](float v) { return std::clamp(int(std::floor(v + .5f)), -radius, radius); };
+            int px = pin(x * out + (std::abs(z) >= std::abs(x) ? lean : 0)), pz = pin(z * out + (std::abs(x) > std::abs(z) ? lean : 0));
+            if (std::abs(x) > std::abs(z)) px = x > 0 ? radius : -radius;
+            else pz = z > 0 ? radius : -radius;
+            int i = edge(px, pz) % count;
+            const float hills = 13 * noise(float(x), float(z), 118, l.key + 199) + 6 * noise(float(x), float(z), 47, l.key + 200);
+            float target = max(crest[i] + (l.form == 0 ? 13 : 9) + 3 * b, mean[i] + .72f * rise) + hills;
+            const float foot = 384 + 46 * sat(.45f + .9f * noise(float(x), float(z), 88, l.key + 201) + .35f * noise(float(x), float(z), 33, l.key + 202));
+            float weight = smooth(foot, foot + 104 + 34 * a, e) * smooth(1, 29, c.bank) * smooth(12, 60, c.trail);
             c.y = mix(c.y, max(target, c.y * .19f + target * .81f), weight);
         }
 }

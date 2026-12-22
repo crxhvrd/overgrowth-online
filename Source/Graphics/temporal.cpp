@@ -8,6 +8,7 @@
 
 #include <Graphics/camera.h>
 #include <Graphics/glstate.h>
+#include <Graphics/clouds.h>
 #include <Graphics/graphics.h>
 #include <Graphics/shaders.h>
 #include <Graphics/textures.h>
@@ -343,6 +344,7 @@ bool Resolve(const VBOContainer& quad_vert_vbo, const VBOContainer& quad_index_v
         shaders->SetUniformMat4("reprojection", Reprojection());
         textures->bindTexture(graphics->screen_depth_tex, 1);
         textures->bindTexture(graphics->screen_mv_tex, 2);
+        LiveSky::BindMotion(4);
         graphics->BindRenderTarget(s.motion);
         DrawQuad(shader_id, quad_vert_vbo, quad_index_vbo);
     }

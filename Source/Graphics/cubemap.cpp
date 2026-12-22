@@ -63,7 +63,7 @@ mat4 GetCubeMapRotation(int i) {
     return mat4();
 }
 
-void CubemapMipChain(TextureRef cube_map_tex_ref, Cubemap::HemisphereEnabled hemisphere_enabled, const vec3* hemisphere_vec) {
+void CubemapMipChain(TextureRef cube_map_tex_ref, Cubemap::HemisphereEnabled hemisphere_enabled, const vec3* hemisphere_vec, int only_level) {
     PROFILER_GPU_ZONE(g_profiler_ctx, "CubemapMipChain");
     Graphics* graphics = Graphics::Instance();
     Shaders* shaders = Shaders::Instance();
@@ -77,6 +77,9 @@ void CubemapMipChain(TextureRef cube_map_tex_ref, Cubemap::HemisphereEnabled hem
         ++level;
         tex_width /= 2;
         angle *= 2.0f;
+        if (only_level > 0 && level != only_level) {  // (Overgrowth Online: the live sky does one a frame)
+            continue;
+        }
         for (int i = 0; i < 6; ++i) {
             CHECK_GL_ERROR();
             // (Overgrowth Online stage 5.0: face i of this level, through BindRenderTarget)

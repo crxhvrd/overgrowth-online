@@ -284,6 +284,7 @@ class Engine : public ModLoadingCallback {
     float finished_loading_time;
 
     ScriptableUI* scriptable_menu_;
+    friend class ASContext* TestBridgeMenuContext();
     friend void TestBridgeExecMenu(const std::string& code);  // (the test bridge: exec in a menu)
 
     Path queued_level_;

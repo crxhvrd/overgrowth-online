@@ -141,7 +141,7 @@ class ASContext {
     std::string GetCallstack();
     void DumpCallstack(std::ostream& out);
     void LogCallstack();
-    void Execute(const std::string& code, bool newContext = false);
+    int Execute(const std::string& code, bool newContext = false);  // asEXECUTION_FINISHED (0), or how it failed
     void* GetVarPtr(const char* name);
     void* GetArrayVarPtr(const std::string& name, int index);
     int CompileScriptFromText(const std::string& text);

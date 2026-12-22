@@ -51,6 +51,7 @@
 #include <set>
 
 class btBroadphaseInterface;
+namespace Jobs { class Group; }
 class btCollisionDispatcher;
 class btConstraintSolver;
 class btDefaultCollisionConfiguration;
@@ -106,7 +107,12 @@ class BulletWorld {
     // when it crosses no object's box in the broadphase (all Bullet's ray test could reach)
     bool RayMayHit(const vec3& start, const vec3& end) const;
 
-    void Update(float timestep);
+    // Only defer display across an independent world's native step.
+    // WaitForDisplay must precede either world's next script callback.
+    void Update(float timestep, Jobs::Group* display = nullptr);
+    void StepSimulation(float timestep);
+    void FinishUpdate(Jobs::Group* display = nullptr);
+    void WaitForDisplay(Jobs::Group& display);
     void Draw(const TextureRef &light_cube);
 
     // Collision checks
@@ -170,7 +176,7 @@ class BulletWorld {
     void SetJointStrength(btTypedConstraint *joint, float strength);
     // Update functions
     void HandleCollisionEffects();
-    void UpdateBulletObjectTransforms();
+    void UpdateBulletObjectTransforms(Jobs::Group* display = nullptr);
     void HandleContactEffect(const btCollisionObject *obj_a, const btCollisionObject *obj_b, const btManifoldPoint &pt);
     void UpdateAABB();
     // Linking and unlinking

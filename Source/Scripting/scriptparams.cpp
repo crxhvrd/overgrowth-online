@@ -22,6 +22,7 @@
 //-----------------------------------------------------------------------------
 #include "scriptparams.h"
 
+#include <atomic>
 #include <Scripting/angelscript/ascontext.h>
 #include <Internal/memwrite.h>
 #include <Logging/logdata.h>
@@ -70,6 +71,11 @@ void ScriptParams::RegisterScriptType(ASContext *context) {
 
 namespace {
 std::string null_str;
+}
+
+void ScriptParams::Touch() {
+    static std::atomic<uint64_t> last(0);
+    version_ = ++last;
 }
 
 const std::string &ScriptParams::GetStringVal(const std::string &val) const {
@@ -172,6 +178,7 @@ int ScriptParams::ASGetInt(const std::string &key) {
 }
 
 void ScriptParams::ASRemove(const std::string &key) {
+    Touch();
     parameter_map_.erase(key);
 }
 
@@ -184,6 +191,7 @@ uint32_t ScriptParams::GetObjectID() const {
 }
 
 bool ScriptParams::RenameParameterKey(const std::string &curr_name, const std::string &next_name) {
+    Touch();
     if (HasParam(curr_name)) {
         ScriptParam sp = parameter_map_[curr_name];
         parameter_map_.erase(curr_name);
@@ -195,6 +203,7 @@ bool ScriptParams::RenameParameterKey(const std::string &curr_name, const std::s
 }
 
 void ScriptParams::ASSetFloat(const std::string &key, float num) {
+    Touch();
     parameter_map_[key].SetFloat(num);
 
     if (Online::Instance()->IsActive()) {
@@ -203,6 +212,7 @@ void ScriptParams::ASSetFloat(const std::string &key, float num) {
 }
 
 void ScriptParams::ASSetInt(const std::string &key, int num) {
+    Touch();
     parameter_map_[key].SetInt(num);
 
     if (Online::Instance()->IsActive()) {
@@ -211,6 +221,7 @@ void ScriptParams::ASSetInt(const std::string &key, int num) {
 }
 
 void ScriptParams::ASAddInt(const std::string &key, int default_val) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         return;
     }
@@ -220,24 +231,28 @@ void ScriptParams::ASAddInt(const std::string &key, int default_val) {
 }
 
 void ScriptParams::ASAddIntSlider(const std::string &key, int default_val, const std::string &details) {
+    Touch();
     ASAddInt(key, default_val);
     ScriptParam &sp = parameter_map_[key];
     sp.editor().SetDisplaySlider(details);
 }
 
 void ScriptParams::ASAddFloatSlider(const std::string &key, float default_val, const std::string &details) {
+    Touch();
     ASAddFloat(key, default_val);
     ScriptParam &sp = parameter_map_[key];
     sp.editor().SetDisplaySlider(details);
 }
 
 void ScriptParams::ASAddIntCheckbox(const std::string &key, bool default_val) {
+    Touch();
     ASAddInt(key, default_val);
     ScriptParam &sp = parameter_map_[key];
     sp.editor().SetCheckbox();
 }
 
 void ScriptParams::ASAddFloat(const std::string &key, float default_val) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         return;
     }
@@ -247,6 +262,7 @@ void ScriptParams::ASAddFloat(const std::string &key, float default_val) {
 }
 
 void ScriptParams::ASAddString(const std::string &key, const std::string &default_val) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         return;
     }
@@ -256,6 +272,7 @@ void ScriptParams::ASAddString(const std::string &key, const std::string &defaul
 }
 
 void ScriptParams::InsertScriptParam(const std::string &key, ScriptParam sp) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         parameter_map_[key].UpdateValuesFromSocket(sp);
     } else {
@@ -264,6 +281,7 @@ void ScriptParams::InsertScriptParam(const std::string &key, ScriptParam sp) {
 }
 
 void ScriptParams::InsertNewScriptParam(const std::string &key, ScriptParam &param) {
+    Touch();
     parameter_map_[key] = param;
     if (Online::Instance()->IsActive()) {
         Online::Instance()->SendStringScriptParam(obj_id, key, parameter_map_[key]);
@@ -271,6 +289,7 @@ void ScriptParams::InsertNewScriptParam(const std::string &key, ScriptParam &par
 }
 
 void ScriptParams::ASAddJSONFromString(const std::string &key, const std::string &default_val) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         return;
     }
@@ -280,6 +299,7 @@ void ScriptParams::ASAddJSONFromString(const std::string &key, const std::string
 }
 
 void ScriptParams::ASAddJSON(const std::string &key, SimpleJSONWrapper &details) {
+    Touch();
     if (parameter_map_.find(key) != parameter_map_.end()) {
         return;
     }
@@ -305,10 +325,12 @@ const ScriptParamMap &ScriptParams::GetParameterMap() const {
 }
 
 void ScriptParams::SetParameterMap(const ScriptParamMap &spm) {
+    Touch();
     parameter_map_ = spm;
 }
 
 void ScriptParams::ASSetString(const std::string &key, const std::string &val) {
+    Touch();
     parameter_map_[key].SetString(val);
 
     if (Online::Instance()->IsActive()) {

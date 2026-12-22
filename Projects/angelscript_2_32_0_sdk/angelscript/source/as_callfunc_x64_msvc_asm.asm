@@ -156,6 +156,65 @@ callfunc:
 CallX64 ENDP
 
 
+; Overgrowth Online: the call itself for functions with a call plan (as_callfunc.cpp). The arguments
+; are ready, one qword each; the first four go to both register files (the callee reads the one
+; its parameter type says), so nothing here depends on the types.
+; asQWORD CallX64Fast(const asQWORD *args, asQWORD stackArgs, asPWORD func, asQWORD *xmm0)
+; args has at least 4 readable qwords.
+PUBLIC CallX64Fast
+
+CallX64Fast PROC FRAME
+
+	push rbp
+.pushreg rbp
+	push rbx
+.pushreg rbx
+	sub rsp, 028h
+.allocstack 028h
+	mov rbp, rsp
+.setframe rbp, 0
+.endprolog
+
+	mov rbx, r9			; where xmm0 goes after the call
+	mov r10, rcx		; args
+	mov rax, r8			; function
+
+	test rdx, rdx
+	jz   fastregs
+
+	; Room for the arguments past the fourth, the stack kept 16 byte aligned
+	lea r11, [rdx + 1]
+	and r11, -2
+	shl r11, 3
+	sub rsp, r11
+faststack:
+	mov rcx, qword ptr [r10 + rdx*8 + 24]
+	mov qword ptr [rsp + rdx*8 + 24], rcx
+	dec rdx
+	jnz faststack
+
+fastregs:
+	mov rcx, qword ptr [r10]
+	mov rdx, qword ptr [r10 + 8]
+	mov r8,  qword ptr [r10 + 16]
+	mov r9,  qword ptr [r10 + 24]
+	movsd xmm0, qword ptr [r10]
+	movsd xmm1, qword ptr [r10 + 8]
+	movsd xmm2, qword ptr [r10 + 16]
+	movsd xmm3, qword ptr [r10 + 24]
+
+	call rax
+
+	movsd qword ptr [rbx], xmm0
+
+	lea rsp, [rbp + 028h]
+	pop rbx
+	pop rbp
+	ret
+
+CallX64Fast ENDP
+
+
 PUBLIC GetReturnedFloat
 
 ; asDWORD GetReturnedFloat()

@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #ifndef __PS4__
+#include <Graphics/Vulkan/vk_frame.h>
 #include <Testing/test_bridge.h>
 #include <Testing/sampler.h>
 #include <Internal/config.h>
@@ -241,6 +242,8 @@ int GameMain(int argc, char* argv[]) {
         }
         engine->Update();
         STIMING_END_COARSE(STUpdate);
+        // One update at most, including limiter iterations without a draw.
+        VkFrame::Wait();
 
         bool time_to_draw = true;
         static uint32_t last_time = 0;
@@ -276,6 +279,7 @@ int GameMain(int argc, char* argv[]) {
 
             if (time_to_draw) {
                 STIMING_START_COARSE(STDraw);
+                if (VkFrame::Producer()) VkFrame::Begin(graphics->config_.FSAA_samples());
                 engine->Draw();
                 last_time = SDL_TS_GetTicks();
                 STIMING_END_COARSE(STDraw);
@@ -285,6 +289,7 @@ int GameMain(int argc, char* argv[]) {
         if (time_to_draw) {
             STIMING_START_COARSE(STDrawSwap);
             Graphics::Instance()->SwapToScreen();
+            VkFrame::Publish();
             STIMING_END_COARSE(STDrawSwap);
 
             PROFILER_ZONE(g_profiler_ctx, "Clear graphics state");
@@ -305,6 +310,7 @@ int GameMain(int argc, char* argv[]) {
     TestBridge::Instance()->Stop();
 
     LOGI << "Cleanly disposing of loaded assets..." << std::endl;
+    VkFrame::Sync();
     Jobs::Shutdown();
     engine->Dispose();
     // engine->~Engine();

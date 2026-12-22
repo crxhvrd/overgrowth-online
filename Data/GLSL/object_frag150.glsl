@@ -26,8 +26,10 @@ layout (std140) uniform ClusterInfo {
     vec4 viewport;
     float z_near;
     float z_mult;
-    float pad3;
+    float cloud_mean;    // Overgrowth Online: the live clouds' shadows (envobject.frag's CloudShadow): what is left of the sun far from the camera
     float pad4;
+    vec4 cloud_shade;    // how far the wind has moved them, 1 / the map's size, how strong (0: none)
+    vec4 cloud_shade_at; // the sun's slope (how far its beam goes sideways, a metre of height), the map's middle
 };
 
 // this MUST match the one in source or bad things happen

@@ -397,7 +397,7 @@ bool CheatMenuPage(const string &in page) {
         if(Online_IsActive()) AddNote("Everyone in your game gets it", settings_content);
         int kind = max(0, min(int(kWeatherNames.length()) - 1, CfgInt("ow_kind", kWeatherOwn)));
         AddChoices(kWeatherNames, "weather_kind", 3, kind);
-        if(kind >= kWeatherRain) {
+        if(kind >= kWeatherRain && kind <= kWeatherBlizzard) {
             AddUnitSlider("How much falls", settings_content, Option("ow_amount", 1.0f), 0.2f, 2.0f, 20.0f, 200.0f, "%");
             cheat_snap_keys.insertLast("ow_amount");
             cheat_snap_ranges.insertLast(1.8f);

@@ -39,6 +39,14 @@ struct Target {
     TargetAttachment depth;
     bool IsWindow() const { return num_color == 0 && depth.texture == 0; }
 };
+#ifdef VK_DEFINE_HANDLE
+// The query manager owns slots and lifetimes. Queue the actual commands
+// with the draws so they stay in order even inside a buffered pass.
+void BeginOcclusion(VkQueryPool pool, uint32_t slot, VkQueryControlFlags flags);
+void EndOcclusion(VkQueryPool pool, uint32_t slot);
+void WriteTimestamp(VkQueryPool pool, uint32_t slot);
+#endif
+
 void SetTarget(const Target& target);  // (the same one again: nothing ends)
 void SetDrawCount(int count);          // GL's draw buffers: colour attachments written (-1: all)
 // GL's glClear: the scissor box when its test is on
@@ -117,6 +125,8 @@ void StopWarmUp();
 
 struct Stats {
     uint64_t draws = 0, pipelines = 0, passes = 0;
+    uint64_t secondary_passes = 0, secondary_buffers = 0, secondary_failures = 0;
+    uint64_t secondary_draws = 0, worker_draws = 0;  // worker_draws excludes help from the caller
     uint64_t skipped = 0;  // draws with no program, layout or target
 };
 Stats GetStats();

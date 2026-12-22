@@ -22,6 +22,8 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
+#include <Testing/test_bridge.h>
 #include "graphics.h"
 
 #include <map>
@@ -915,6 +917,7 @@ void Graphics::startDraw(vec2 start, vec2 end, ScreenType screen_type) {
 }
 
 void Graphics::TakeScreenshot() {
+    VkFrame::Sync();
     unsigned long width = window_dims[0];
     unsigned long height = window_dims[1];
 
@@ -975,7 +978,11 @@ void Graphics::SwapToScreen() {
 
     if (UseVulkan()) {  // Overgrowth Online (GL 4.6 stage 5.2): the window's frame, flipped
         PROFILER_ZONE_STALL(g_profiler_ctx, "Vulkan present");
-        VkDraw::Present();
+        if (VkFrame::Capturing()) {
+            VkFrame::SchedulePresent();
+        } else {
+            VkDraw::Present();
+        }
         LogSlowFrame();
         if (VkBackend::FramesPresented() == 120) {
             deletefile(VulkanStartGuard().c_str());  // (it started: see InitScreen)
@@ -987,6 +994,7 @@ void Graphics::SwapToScreen() {
         LogSlowFrame();
     }
     FrameRing::EndFrame();  // Overgrowth Online (GL 4.6 stage 2.3)
+    TestBridge::Instance()->NoteFrame();
 
     if (queued_screenshot) {
         ++queued_screenshot;
@@ -1112,12 +1120,14 @@ void Graphics::GetShaderNames(std::map<std::string, int>& preload_shaders) {
 }
 
 void Graphics::WindowResized(ivec2 value) {
+    VkFrame::Sync();
     if (config_.full_screen() == FullscreenMode::kWindowed) {
         CheckForWindowResize();
     }
 }
 
 void Graphics::Dispose() {
+    VkFrame::Sync();
     GL_PERF_FINALIZE();
 
     static_shadow_depth_ref.clear();
@@ -1447,6 +1457,7 @@ extern float last_shadow_update_time;
 
 // Set up the screen
 void Graphics::InitScreen() {
+    VkFrame::Sync();
     PROFILER_ZONE(g_profiler_ctx, "Graphics::InitScreen");
     Textures* textures = Textures::Instance();
     Shaders* shaders = Shaders::Instance();
@@ -2163,6 +2174,7 @@ void Graphics::LogGPUMemory(const char* when) {
 }
 
 void Graphics::ResizeWindow(int& w, int& h) {
+    VkFrame::Sync();
     if (config_.full_screen() == FullscreenMode::kFullscreen) {
         SDL_DisplayMode fullscreen_mode;
         SDL_zero(fullscreen_mode);
@@ -2226,6 +2238,7 @@ void Graphics::SetUpWindowDims(int& w, int& h) {
 }
 
 void Graphics::SetResolution(int w, int h, bool force) {
+    VkFrame::Sync();
     LOGI << "SetResolution has been called" << std::endl;
     if (render_dims[0] == w && render_dims[1] == h && !force) {
         return;
@@ -2243,6 +2256,7 @@ void Graphics::SetResolution(int w, int h, bool force) {
 }
 
 void Graphics::SetTargetMonitor(int targetMonitor) {
+    VkFrame::Sync();
     if (SDL_GetWindowDisplayIndex(sdl_window_) != targetMonitor) {
         if (currentFullscreenType == FullscreenMode::kFullscreen) {
             SDL_SetWindowFullscreen(sdl_window_, SDL_FALSE);
@@ -2268,6 +2282,7 @@ void Graphics::CheckForWindowResize() {
 }
 
 void Graphics::SetFullscreen(FullscreenMode::Mode val) {
+    VkFrame::Sync();
     config_.SetFullscreen(val);
 
     // If entering windowed mode, resize the window to half the display resolution and center it,

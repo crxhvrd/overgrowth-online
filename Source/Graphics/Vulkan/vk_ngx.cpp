@@ -4,6 +4,7 @@
 //    Description: See vk_ngx.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 
 #include "vk_ngx.h"
@@ -361,6 +362,7 @@ bool RrAvailable() {
 }
 
 bool EvaluateDlss(const DlssFrame& f) {
+    VkFrame::Sync();
     const bool rr = f.ray_reconstruction;
     if (!DlssAvailable() || (rr && !s.rr_available)) {
         return false;

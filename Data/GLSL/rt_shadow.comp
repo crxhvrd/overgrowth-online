@@ -90,7 +90,8 @@ layout(push_constant) uniform Params {
 
 // (instance masks; an emitter is opaque, but it glows: lava, #GLOW, #EMISSIVE, whose light
 // the point lights in and around it are, so their rays pass it)
-const uint kOpaque = 0x01u, kAlphaTested = 0x02u, kEmitter = 0x04u;
+const uint kOpaque = 0x01u, kAlphaTested = 0x02u | 0x40u,  // (0x40: a crown that has a stand-in for GI's rays, 0x20, which none of these meet)
+            kEmitter = 0x04u;
 const uint kCharacter = 0x08u;  // (a character's skinned mesh carries it beside kOpaque)
 const uint kEverything = kOpaque | kAlphaTested | kEmitter;
 // (grass: its own mask. It shadows the sun, but AO and lamp rays pass it: under a lawn every

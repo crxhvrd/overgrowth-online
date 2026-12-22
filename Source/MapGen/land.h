@@ -95,8 +95,12 @@ enum Layer { Grass,
              Brush,
              Tufts,
              Herbs,
+             Leaves,
+             Bushes,
+             Weeds,
+             Sprigs,
              Layers };
-static_assert(Layers <= 13);
+static_assert(Layers <= 17);
 struct Model;
 enum Support { Soil,
                Tread,
@@ -128,6 +132,7 @@ struct Land {
     float open = .5;  // 0 closed forest ... 1 open country, as suits the form
     float dip;        // bedding angle about world Z
     bool sea = false; // the water at the map's edge goes on to the horizon
+    bool structures = false;  // what somebody built: wonders, ruins, farms, camps, graves (off: nature alone)
     Look look;
     Route route;
     vector<int> sinks;  // cells the land drains into besides open water (a swallow hole, a gap at the map's edge)
@@ -170,6 +175,7 @@ struct Part {
 };
 struct Species {
     float height, crown, trunk;
+    float root, wide;  // where its foot is widest: how high above its lowest point, how far out (under that it draws in again: to be buried)
     vector<Part> parts;
 };
 extern const Species trees[];
@@ -179,6 +185,7 @@ extern const int Forms;
 Land terrain(uint64_t seed, int form = -1);  // form -1: the seed chooses
 void dress(Land& l);  // its look
 void populate(Land& l);
+void places(Land& l);  // the wonder and the ruins, huts and gateways (land_places.cpp); before anything grows
 void settle(Land& l);
 void check(Land& l, bool talk = true);
 void output(const Land& l, const std::string& folder, bool quiet = false);

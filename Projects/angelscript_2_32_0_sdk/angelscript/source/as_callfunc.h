@@ -47,6 +47,7 @@ class asCContext;
 class asCScriptEngine;
 class asCScriptFunction;
 class asCObjectType;
+class asCTypeInfo;
 struct asSSystemFunctionInterface;
 
 int DetectCallingConvention(bool isMethod, const asSFuncPtr &ptr, int callConv, void *auxiliary, asSSystemFunctionInterface *internal);
@@ -93,6 +94,28 @@ enum internalCallConv
 	ICC_THISCALL_OBJFIRST_RETURNINMEM,
 	ICC_VIRTUAL_THISCALL_OBJFIRST,
 	ICC_VIRTUAL_THISCALL_OBJFIRST_RETURNINMEM
+};
+
+// Overgrowth Online (user 12-21, battle_96): half of the main thread was the script engine, and
+// 15% of it working out, for every call from a script into C++, how to pass the arguments. None
+// of that changes after registration, so it's worked out at the function's first call.
+// Each character has an engine of its own, all with the same functions: a plan holds nothing of
+// one engine's and they all share it (as_callfunc.cpp, g_plans). An engine has only the plans'
+// numbers, by function id (callPlanIds): what a call reads is then mostly in the cache already.
+// Only for the plain cases (MakeCallPlan); the others take the original path.
+struct asSCallPlan
+{
+	enum { UNKNOWN = 0, SLOW = 0xFFFF, MAX_ARGS = 14, MAX_PLANS = 16384 };
+	enum { OBJ_POPPED = 1, OBJ_AUX = 2, VIRTUAL = 4, RET_ON_STACK = 8, CLEAN = 16, COMPOSITE = 32, COMPOSITE_PTR = 64, TYPED = 128 };
+	enum { R_QWORD, R_DWORD, R_FLOAT, R_DOUBLE, R_HANDLE, R_MEMORY };
+	asPWORD func;
+	int     baseOffset;
+	int     compositeOffset;
+	short   popSize;
+	asBYTE  flags, ret;
+	asBYTE  objSlot, retSlot, firstArg, argCount, total;
+	asBYTE  src[MAX_ARGS]; // each argument's place on the script stack, in dwords; the top bit: a dword, not a qword
+	asBYTE  unused[21];
 };
 
 struct asSSystemFunctionInterface

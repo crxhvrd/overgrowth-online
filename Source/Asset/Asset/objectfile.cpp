@@ -180,6 +180,20 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         range->QueryFloatAttribute("far", &draw_far);
     }
 
+    gi_model.clear();
+    gi_offset = vec3(0.0f);
+    gi_tint = vec3(1.0f);
+    TiXmlElement* gi = hDoc.FirstChildElement("Object").FirstChildElement("GiModel").Element();
+    if (gi && gi->GetText()) {
+        gi_model = gi->GetText();
+        gi->QueryFloatAttribute("x", &gi_offset[0]);
+        gi->QueryFloatAttribute("y", &gi_offset[1]);
+        gi->QueryFloatAttribute("z", &gi_offset[2]);
+        gi->QueryFloatAttribute("r", &gi_tint[0]);
+        gi->QueryFloatAttribute("g", &gi_tint[1]);
+        gi->QueryFloatAttribute("b", &gi_tint[2]);
+    }
+
     color_tint = vec3(1.0f);
 
     TiXmlElement* ct = hDoc.FirstChildElement("Object").FirstChildElement("ColorTint").Element();

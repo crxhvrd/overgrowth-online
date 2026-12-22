@@ -62,7 +62,8 @@ void check(Land& l, bool talk) {
         }
         if (o.kind == Tree) {
             float embed = l.ground(p.x, p.z) - p.y;
-            require(embed > .2f && embed < .97f, "tree root off ground");
+            const float root = l.baked ? trees[o.model].root * o.scale : 0;  // (what draws in again under the widest roots)
+            require(embed > .2f + root && embed < (l.baked ? 1.97f : .97f) + root, "tree root off ground");
             for (int i = 40; i < int(r.path.size()) - 40; i += 2) {
                 float d = len(p.x - r.path[i].x, p.z - r.path[i].z);
                 if (d < nearest) {
@@ -140,7 +141,7 @@ void check(Land& l, bool talk) {
     }
     // (a brook along a slope has one low side; with both sides low it would run on a wall)
     require(wallUnder < 3.5f && wallOther < 1, ("brook on a wall: the ground beside it is " + std::to_string(wallUnder) + " and " + std::to_string(wallOther) + " m under it, step " + std::to_string(wallAt)).c_str());
-    require(l.landmarks.size() >= 1 && l.landmarks.size() <= 6, "landmark count");
+    require((!l.structures || l.landmarks.size() >= 1) && l.landmarks.size() <= 11, "landmark count");
     if (talk) std::printf("  %zu brooks, %d pools, %d log crossings, %zu landmarks, %d steps\n", l.brooks.size(), pools, spans, l.landmarks.size(), steps);
     require(pieces <= 4000 && rockTris <= 1500000, "rock budget exceeded");
     if (talk) std::printf("%llu %s | relief %.1fm, forest %.1f%%, path %.1fm, grade %.2f%%, %zu clearings\n",

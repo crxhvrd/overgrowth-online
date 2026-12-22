@@ -12,9 +12,11 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 struct SDL_Window;
 
@@ -63,8 +65,14 @@ std::string MemoryDescription();  // (VMA's budget: "N of M MB free (device-loca
 struct FrameDiag {
     uint32_t submits = 0, waits = 0;
     double wait_ms = 0.0, slot_wait_ms = 0.0, present_wait_ms = 0.0;
+    double acquire_ms = 0.0;       // (vkAcquireNextImageKHR, the last submit, vkQueuePresentKHR: the calls themselves)
+    double submit_ms = 0.0;
+    double queue_present_ms = 0.0;
+    int memory_calls = 0;           // the driver's memory allocated and freed (each may stall the GPU on Windows), and how much
+    double memory_mb = 0.0;
 };
 FrameDiag LastFrameDiag();
+extern std::atomic<int> g_log_memory;  // (diagnostics: so many of the next allocations and frees are logged with who asked)
 
 // ---- for the resource layer (vk_gl.cpp) and the passes
 
@@ -76,6 +84,21 @@ const VkPhysicalDeviceProperties& Properties();
 // The command buffer being recorded: transfers and passes go into it in the
 // engine's (GL's) order
 VkCommandBuffer Commands();
+// A direct primary command such as a debug label must first replay any
+// buffered pass inline, without ending the pass.
+void SetBeforeInline(void (*flush)());
+
+// One entry per Jobs::ThreadIndex(), including the helping owner at 0.
+// Only that thread may acquire/record buffers until the slot is retired.
+struct SecondaryPool {
+    VkDevice device = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> spare;
+    size_t used = 0;
+    VkCommandBuffer Acquire();
+};
+SecondaryPool* PrepareSecondaryPools(size_t count);
+
 // For transfers (copies, blits, layout changes outside a pass): the pass being drawn
 // ends first (SetBeforeTransfer)
 VkCommandBuffer TransferCommands();

@@ -1556,6 +1556,7 @@ void EnvObject::LoadModel() {
             model_id_ = Models::Instance()->loadModel(ofr->model_name, flags, own_centred_models ? ofr->model_name + "_centred" : std::string());
             winding_flip = false;
         }
+        gi_model_id_ = ofr->gi_model.empty() || winding_flip ? -1 : Models::Instance()->loadModel(ofr->gi_model, flags);
         if (old_model_id != -1 && old_model_id != model_id_) {
             if (scenegraph_) scenegraph_->EnvChanged(this, true);
             physics_recalc = true;

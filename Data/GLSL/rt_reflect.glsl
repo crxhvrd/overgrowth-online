@@ -85,7 +85,7 @@ bool RtAlphaSolid(rayQueryEXT q) {
 // Something between `origin` and t_max along `dir` (the sun's shadow at a hit)
 bool RtBlocked(vec3 origin, vec3 dir, float t_max) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xEFu, origin, 0.0, dir, t_max);  // (not grass: a whole field put out a reflection's sun)
+    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xCFu, origin, 0.0, dir, t_max);  // (not grass: a whole field put out a reflection's sun)
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && RtAlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
@@ -195,7 +195,7 @@ vec3 RtPointLights(vec3 p, vec3 n, vec3 face, float dim, bool waterfall) {
     bool blocked = false;
     if (t_max > 0.0) {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, 0x03u, origin, 0.0, dir,
+        rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, 0x43u, origin, 0.0, dir,
                               t_max);
         while (rayQueryProceedEXT(q)) {
             if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && RtAlphaSolid(q)) {
@@ -224,7 +224,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
     float dist = length(pos - cam_pos);
     vec3 origin = pos + normal * (0.01 + dist * 0.002);
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsNoneEXT, 0xFFu, origin, 0.0, dir, 10000.0);
+    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsNoneEXT, 0xDFu, origin, 0.0, dir, 10000.0);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && RtAlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
@@ -277,7 +277,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
         }
         float sun = 0.0;
         if (lambert > 0.0 && primary_light_color.a > 0.0) {
-            sun = RtBlocked(hit + n * (0.01 + hit_t * 0.001), l, 10000.0) ? 0.0 : 1.0;
+            sun = RtBlocked(hit + n * (0.01 + hit_t * 0.001), l, 10000.0) ? 0.0 : CloudShadow(hit);
         }
         // (the place's own ambient light, dimmed by its shadow decals: dark in a cave, not
         // the sky's; and the point lights there)

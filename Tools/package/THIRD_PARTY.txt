@@ -64,3 +64,8 @@ Compiled into the game, under their own licences:
   glad                  public domain (generated OpenGL loader)
   NVAPI                 NVIDIA's NVAPI licence
   nvImage               NVIDIA SDK sample code (DDS loading)
+
+The night sky's pictures (Data/Textures/OvergrowthOnline/night_*.png) are made from
+"Deep Star Maps 2020", https://svs.gsfc.nasa.gov/4851 (public domain).
+Credit: NASA/Goddard Space Flight Center Scientific Visualization Studio.
+Gaia DR2: ESA/Gaia/DPAC.

@@ -1,161 +1,245 @@
+<div align="center">
+
 # Overgrowth Online
 
-Overgrowth Online is an unofficial, community-made continuation of [Overgrowth], built on the open-source engine Wolfire Games released. It brings the game online and keeps developing the engine and the game further.
+A deep modification of the Phoenix Engine, the open-source engine behind<br>
+[Wolfire Games' Overgrowth](https://overgrowth.wolfire.com). Free and community-made.
 
-It is in active development.
+[![Latest release](https://img.shields.io/github/v/release/crxhvrd/overgrowth-online?label=download&style=for-the-badge&color=2ea44f)](https://github.com/crxhvrd/overgrowth-online/releases/latest)
+![Windows 64-bit](https://img.shields.io/badge/Windows-64--bit-0078d4?style=for-the-badge)
+[![License](https://img.shields.io/badge/code-Apache--2.0-lightgrey?style=for-the-badge)](LICENSE)
 
-Only code is here. The game's data (art, levels, sounds) comes from your own copy of Overgrowth, which you can buy from [Wolfire Games].
+[Install](#install) •
+[Play online](#play-online) •
+[Generated maps](#generated-maps) •
+[Insane AI](#the-insane-difficulty) •
+[Graphics](#graphics) •
+[Mods](#mods) •
+[Help](#questions-and-problems) •
+[For developers](#for-developers)
 
-Overgrowth Online is not affiliated with or endorsed by Wolfire Games.
+<img src="Docs/Images/hero.jpg" alt="A generated coast in Overgrowth Online" width="100%">
 
-## What's in it
+</div>
 
-- **Online play:** host a camp, gather your friends in it, and leave together for story co-op, arena matches or building a level.
-- **Generated maps:** a new arena for every match, and landscapes of nine kinds to explore, alone or online.
-- **The Insane difficulty:** a fourth difficulty with a new AI.
-- **Cheats and weather** in the pause menu, and a **HUD** and **camera** with their own settings pages. All of them work offline too.
-- **A rebuilt renderer** on OpenGL 4.6 and Vulkan 1.3, with DLSS, FSR and ray tracing on Vulkan, that spreads its work over all processor cores.
+> [!NOTE]
+> You need your own copy of [Overgrowth on Steam](https://store.steampowered.com/app/25000/Overgrowth/). Overgrowth Online is unofficial, and is not affiliated with or endorsed by Wolfire Games. It is a public test build in active development, so expect bugs.
 
-## Playing online
+## What you get
 
-Multiplayer in the main menu has three choices: host a camp, join a game (public games, Steam friends or direct IP) and your character. It also lists the friends who are playing.
+| | |
+|---|---|
+| **Online play** | Your character is simulated on your own machine, so the network adds no input lag. Other fighters arrive as compact streams of about 35 kbit/s each, and the defender's machine decides hits. The host checks every message it gets. |
+| **Generated maps** | A seeded generator in C++ builds arenas and landscapes of about a square kilometre in seconds. The same seed gives the same map, to the last byte, on every PC. |
+| **Insane AI** | A fourth difficulty with its own decision layer: it predicts whose blow lands first, tracks health and guard, and gives a group roles. |
+| **Renderer** | Rebuilt on OpenGL 4.6 and Vulkan 1.3: SPIR-V shaders, GPU skinning, a reversed-Z float depth buffer and TAA. Vulkan adds DLSS, FSR 3.1 and ray tracing. |
+| **Multithreading** | Culling, draw lists, grass, particles, physics positions, the ray-tracing scene and the AI's path searches run on all processor cores. Originally almost everything ran on one. |
+| **Materials** | Physically based roughness, metalness and occlusion on generated maps, with parallax from height maps. Any mod can use them. |
+| **Built-in tools** | Cheats, weather and time of day in the pause menu, and settings pages for the HUD, the camera and the AI. |
 
-### The camp
+No friends online? The story, the arena with bots and the generated maps can all be played alone.
 
-A camp is a small level where everyone gathers as their own character. The host picks the next game on a card, sets its rules, and starts it when the players are ready. Afterwards everyone returns to the camp, with the results on its board.
+## Install
+
+**You need:** Overgrowth on Steam, 64-bit Windows, and Steam running. Everyone you play with needs the same version of Overgrowth Online.
+
+1. Download the zip from the [latest release](https://github.com/crxhvrd/overgrowth-online/releases/latest) and extract it.
+2. Close Overgrowth and run **`install.bat`**. It finds the game through Steam.
+3. Start Overgrowth from Steam as usual.
+
+**Want the normal game?** Hold <kbd>Shift</kbd> while it starts. The original stays installed, and Overgrowth Online keeps its own settings and mods.
+
+<details>
+<summary><b>The installer can't find the game</b></summary>
+
+Tell it where the game is:
+
+```bat
+install.bat "D:\SteamLibrary\steamapps\common\Overgrowth"
+```
+
+In Steam, right-click Overgrowth > Manage > Browse local files shows the folder. If the installer doesn't work at all, `README.txt` in the zip explains how to install by hand.
+</details>
+
+<details>
+<summary><b>Uninstall</b></summary>
+
+Close Overgrowth and run `uninstall.bat`. Steam's "Verify integrity of game files" also restores the original game.
+</details>
+
+## Play online
+
+<img src="Docs/Images/camp.jpg" alt="The camp, where players gather" width="100%">
+
+**Main menu > Multiplayer** has three choices: host a camp, join a game (public games, Steam friends or direct IP) and your character.
+
+A **camp** is a small level where everyone gathers as their own character. The host picks the next game on a card and starts it when the players are ready. Afterwards everyone returns to the camp, with the results on its board.
+
+| Game | What it is |
+|---|---|
+| **Story co-op** | The campaigns' levels together, at a difficulty the host picks. Teammates can revive those who go down. |
+| **Arena** | Free for all, two to four sides, or a duel ladder where the winner stays. Bots fill the empty places. |
+| **Landscape** | A walk through a generated land. |
+| **Build a level** | Several people in one editor, live. See [Building levels together](Docs/Building-Levels.md). |
+
+<details>
+<summary><b>More about the arena</b></summary>
+
+- **Teams wear their colour:** dyed clothes and a soft edge light tell friend from foe without the HUD. The host can turn it down or off.
+- **Match:** first to a number of points, a number of rounds, or minutes.
+- **Bots** fight at any difficulty up to Insane.
+- **Weapons:** 31 to choose from. One for everybody, random, random but all alike, one in the middle, those on the map, or none. Shields and a randomizer are optional.
+- **A fair start:** opponents start out of throwing range where the arena has the room, and nothing can be thrown in the first 2 seconds.
+</details>
+
+<details>
+<summary><b>More about hosting</b></summary>
 
 - **Who may join:** public, friends or invite only, with an optional password, "Ask to join", and spectators.
 - **The host can** kick, ban, or hand the camp over to another player with "Make host". Anyone can mute a player for themselves.
 - **Presets** save a whole card of rules to use again.
-
-### Story co-op
-
-Play the campaigns' levels together, at a difficulty the host picks. Players who go down can be revived by their teammates. Everyone plays as their own character, or as the hero the level was made for.
-
-### Arena
-
-- **Sides:** free for all, two to four sides, or a duel ladder, where the winner stays and the others queue and watch.
-- **Teams wear their colour:** dyed clothes and a soft edge light, so friend and foe can be told apart without the HUD. The host can turn it down or off.
-- **Match:** first to a number of points, a number of rounds, or minutes.
-- **Bots** fill the match up to the number of fighters you choose, at any difficulty up to Insane.
-- **Weapons:** 31 to choose from. One for everybody, random, random but all alike, one in the middle, those on the map, or none. Shields and a randomizer are optional.
-- **A fair start:** opponents start out of throwing range where the arena has the room, and nothing can be thrown in the first 2 seconds.
+- **Story characters:** everyone plays as their own character, or as the hero the level was made for.
+- **Direct IP** needs UDP port 25744 open on the host, and shares the host's IP address with those who join.
+</details>
 
 ## Generated maps
 
-Pick them in the camp, when you choose the next expedition. A map is made in a few seconds and is gone after it has been played: the next one is new.
+Pick one in the camp when you choose the next expedition. It takes a few seconds to make and is gone once played: the next one is new.
 
-- **Generated arena:** an abandoned field in a dense forest, with old fences and plots. The outline, the light and the forest change, and so does what stands in the middle: a farmhouse without its roof, a great old tree, a ruin, a dry pond or a giant fallen trunk. Every map is checked before anyone sees it: every start reaches the middle and the other starts.
-- **Generated landscape:** about a square kilometre of land, made to be walked. There are nine kinds: river valley, lake, rolling woods, lone mountain, dry canyons, long ridge, joined valleys, fen and sea coast. Each gets its own kind of wood, season, hour and sky. There are no enemies or goals in it yet.
-- **Online,** the host sends only the recipe. Every player's game makes the same map from it and compares the result; if one comes out different, the host sends it the files.
+<table>
+<tr>
+<td width="50%"><img src="Docs/Images/arena.jpg" alt="A generated arena"></td>
+<td width="50%"><img src="Docs/Images/landscape.jpg" alt="A generated landscape"></td>
+</tr>
+<tr>
+<td><b>Arena:</b> an abandoned field in a dense forest. The outline, the light and the forest change, and so does the middle: a roofless farmhouse, a great old tree, a ruin, a dry pond or a giant fallen trunk.</td>
+<td><b>Landscape:</b> about a square kilometre to walk. There are nine kinds, each with its own wood, season, hour and sky. There are no enemies or goals in them yet.</td>
+</tr>
+</table>
+
+**The nine landscapes:** river valley, lake, rolling woods, lone mountain, dry canyons, long ridge, joined valleys, fen and sea coast.
+
+<details>
+<summary><b>How the generator works</b></summary>
+
+- **Landscapes** are planned on a 1024 x 1024 grid, one height sample a metre: the land's form first, then water, paths, rock and plants. The terrain mesh is then thinned to far fewer triangles, and trees and stones are set down on that final surface.
+- **Trees** are baked from the game's own models into separate trunks, leaves and distant versions, so a whole wood can be drawn.
+- **Arenas** are checked before they are used: fair starts, closed borders and walkable ground.
+- **The same on every PC:** the generator has its own random numbers and its own sine, cosine and powers, because the system's differ in the last digits between processors.
+- **Online,** the host sends only a short recipe. Every player's game builds the map from it and compares a fingerprint of the files. If one comes out different, the host sends the files themselves.
+</details>
 
 ## The Insane difficulty
 
-Casual, Hardcore and Expert keep the original AI. Insane uses a new one, tuned in Settings > Insane AI, where each of its habits can be switched off. Among other things it:
+Casual, Hardcore and Expert keep the original AI. **Insane** uses a new one. Among other things it:
 
-- jumps, kicks and strikes when it works out that the blow will land before yours;
-- keeps count of its own and your health and guard, and retreats to heal when it has to;
-- picks up weapons it sees, and fights differently with and against blades;
-- looks at every enemy around it before it rolls, dodges or gets up;
-- works as a team when it outnumbers you: one holds your attention, one goes behind you, one cuts off your way out.
+- **Timing:** estimates when its blow and yours would land, and strikes when its own lands first.
+- **Condition:** keeps count of its own and your health and guard, and retreats to heal when it has to.
+- **Weapons:** picks up what it sees, throws weapons, and has separate behaviour for fighting with and against blades.
+- **Awareness:** looks at every enemy around it before it rolls, dodges or gets up, and hears allies go down.
+- **Movement:** jump kicks, wall kicks, ledge grabs, feints and fake retreats. A jump needs a reason, and an arc that arrives.
+- **Teamwork:** when it outnumbers you, one holds your attention, one goes behind you, one cuts off your way out. A group falls back when its morale breaks.
 
-Enemies are not all equally good: each gets its own skill when it appears, from beginner to flawless. "Skill differences" in the same settings narrows that down or turns it off.
+Enemies are not equally good: each gets its own skill, from beginner to flawless. **It doesn't read your inputs.** Each of its habits can be switched off in Settings > Insane AI.
 
-It doesn't read your inputs. "Learn what you do next", which makes it remember your habits during a fight, is experimental and off by default.
+## Graphics
 
-## Cheats and weather
+The game starts on OpenGL. For DLSS, FSR and ray tracing, choose **Vulkan** in Settings > Screen > Renderer and restart the game.
 
-Cheats and Weather are in the pause menu. They include god mode, healing, teleporting, spawning fighters, rain, snow and the time of day. Online, the host decides who may use cheats, and the weather is the same for everyone.
+| Your graphics card | Try this |
+|---|---|
+| **No Vulkan 1.3** | Stay on OpenGL. TAA and MSAA work there. |
+| **Any with Vulkan 1.3** | Vulkan with AMD FSR 3.1, for a higher frame rate or cleaner edges. |
+| **GeForce RTX** | Vulkan with NVIDIA DLSS, or DLAA at full resolution. |
+| **With ray tracing** | Settings > Ray Tracing: sun shadows, lamp shadows, ambient occlusion, reflections and global illumination, each with its own switch. Denoised by NVIDIA NRD, DLSS Ray Reconstruction or a built-in denoiser. |
 
-## Rendering compared to the original game
-
-The renderer is being rebuilt under the original look. Every step is checked against screenshots of the build before it; the look changes in the table are deliberate.
-
-| | Original Overgrowth | Overgrowth Online |
-|---|---|---|
-| Graphics API | OpenGL 3.2 | OpenGL 4.6, or Vulkan 1.3 (Settings > Screen > Renderer). If Vulkan fails to start, the game goes back to OpenGL |
-| Platforms | Windows, macOS, Linux | Windows |
-| Graphics resources | One shared vertex array, filtering stored on each texture, hundreds of loose uniforms looked up by name | Direct state access, immutable textures, sampler objects, vertex layouts, uniform blocks with fixed bindings, per-frame data in one ring buffer |
-| Shaders | GLSL compiled by the driver; a variant missed at load time compiled during play | The same GLSL, also built to SPIR-V. On Vulkan the game's shaders ship precompiled, mods' shaders compile once and are cached, and pipelines are prepared during the menus and at level load. Compiled shaders are kept between launches |
-| Character skinning | On the CPU. The optional GPU path was slow on NVIDIA GPUs in big battles (10-12 ms a frame with 96 characters on an RTX 5070 Ti) | On the GPU, the bones read from a buffer filled each frame |
-| Depth buffer | 24-bit | Reversed-Z with 32-bit float depth: more precision in the distance |
-| What is drawn | Every object checked one by one on one processor core | Found by areas of the map on all cores, and shared by the depth, colour and shadow passes |
-| Processor cores | Almost everything on one core | Grass, draw lists, the ray-tracing scene, lights and decals, physics positions, particles, faces, the AI's path searches and sight checks, and online snapshots are prepared on all cores |
-| Materials | Colour and normal maps with a fixed shine per shader | The same on the game's levels; physically based (roughness, metalness, occlusion) on generated maps, and for any mod that asks for it. Height maps give parallax, with the sun shadowing the bumps |
-| Anti-aliasing | MSAA (2x to 8x) | MSAA, or TAA on either renderer, with a sharpness slider. Characters and items write their own motion vectors; the rest of the scene is reprojected from the camera |
-| Upscaling | None | On Vulkan: NVIDIA DLSS on GeForce RTX GPUs and AMD FSR 3.1 on any GPU, at native resolution as anti-aliasing (DLAA, FSR Native AA) or in Quality, Balanced, Performance and Ultra Performance modes. They use the same motion vectors as TAA |
-| Ray tracing | None | On Vulkan, on graphics cards that support it: sun shadows, lamp and fire shadows, ambient occlusion, reflections and global illumination, each with its own switch. Denoised by NVIDIA NRD, DLSS Ray Reconstruction or a built-in denoiser |
-| Bloom | Per colour channel: sunsets and backlit ears glowed pure red | Keeps each pixel's colour |
-| Noise (dithering, grain) | A sine-based hash that comes out differently on each GPU and driver | An integer hash (PCG2D): the same on every GPU, on OpenGL and Vulkan |
-| Errors | OpenGL errors hidden in release builds (an unused display list built for every item) | None on the test levels, checked with an OpenGL debug context and the Vulkan validation layer |
-
-Next: GPU culling with multi-draw indirect and compute particles, then Intel XeSS.
-
-## Compared to Wolfire's multiplayer prototype
-
-Wolfire's online prototype (2021) was left unfinished. Overgrowth Online started from it and reworked it:
-
-| | Wolfire's prototype | Overgrowth Online |
-|---|---|---|
-| Your character | Runs on the host: every move waits for the network | Runs on your machine: the network adds no input lag |
-| Other characters | Full poses about 120 times a second, about 5 Mbit/s per player | Compact streams, about 35 kbit/s per player in a two-player game, smooth on any ping |
-| Guests' frame rate | About half the host's: every streamed character's morph targets were looked up per vertex, twice a frame | Close to the host's |
-| Hits | Decided on the host | Decided by the defender's own machine |
-| Joining | Steam invites, or TCP by IP | Steam friends, a server browser, direct IP |
-| Weapons | Pick-ups not shared | Held, thrown, stuck in a body or left on the ground: the same on every machine, tested with guests on different pings |
-| Sounds | No footsteps from other players | Shared |
-| Game modes | Any level, without co-op or PvP rules | Story co-op, arena PvP with bots, building levels together |
-| Who may change what | Any connected player could delete, spawn or move any object and rewrite player states and settings | The host checks every message: a player can only affect their own character; hits and grabs must be in reach |
-| Malformed packets | Could crash the game | Dropped unread; tested with forged attacks |
-
-## Build a level
-
-Several people can build one level together, live. In a camp, the host picks Build a level as the next game: an empty level, the camp itself, your saved levels and autosaves, mods' levels or the campaigns' levels. Once it starts, the level is a build session. Friends join the usual way: Steam friends, the server browser or direct IP. Each player who is allowed to build opens their own editor with F1 and goes back to play with F1. The game keeps running for everyone meanwhile. A line at the top of the screen says what F1 and Ctrl+S do and whether time is running.
-
-The host controls the session from the Build session panel in the editor (top right), or from Windows > Multiplayer settings:
-
-- **Freeze time** pauses the game for everyone.
-- **Restart the level** restarts it for everyone, after rebuilding the AI's paths.
-- **Rebuild the AI's paths** appears once edits have made them out of date.
-- **Players who join may build** and a box per player decide who may use the editor.
-- **Builders may save** lets builders save with Ctrl+S.
-- **Edit lines in the chat** posts lines like "Bob placed 3 objects and changed 1 object".
-
-In any other online session, the host can turn building on with "Building in this session".
-
-### What you can do
-
-- **Edit with every editor tool:** place, move, rotate and scale objects, copy and paste, delete, group and ungroup, use prefabs, change object properties, colours, script parameters and connections, decals, lights and hotspots, including modded objects. Anything an object saves in its parameters goes to everyone.
-- **Change the sky and the level's settings.** These are sent after an editor operation, or at once while time is frozen.
-- **See the other builders:** each one's camera appears as a named marker in their own colour, and what they have selected is outlined.
-- **Watch drags live:** other builders see your objects move while you drag them, and the final position arrives when you let go.
-- **Undo and redo** (Ctrl+Z, Ctrl+Y) your own edits. Everyone has their own history.
-- **Join a session already under way:** you load the level, then receive every edit made since it was loaded or last saved.
-- **Rely on autosaves:** while a build session is on, the host saves a copy every 5 minutes if anything changed. It goes to `Data/Levels/autosave/<level>_autosave.xml` in the host's write folder, and the level's own file is left alone. The editor shows when the level was last saved and whether there are unsaved changes.
-- **Get fresh reflections and AI paths:** reflection captures re-render on every machine shortly after edits stop. The host rebuilds the AI's paths when the level restarts and saves them with the level.
-
-### What you can't do (yet)
-
-- **Edit an object someone else has selected.** The first player to select an object holds it until they deselect it. Others' changes to it are put back, with a message saying why.
-- **Move players' characters.** A player's character isn't part of the level, so a builder can't move someone else's character. Moving your own isn't saved into the level either.
-- **Save unless allowed.** Only the host's copy of the level is saved. Without "Builders may save", a builder's Ctrl+S asks the host, who gets a Save / Not now prompt.
-- **Use files only you have.** Builders can only place what every machine has: the stock game and the mods everyone has enabled. New models, textures or sounds aren't sent. The one exception is the level file itself: a level from the host's write folder is sent to the guests.
-- **Edit things that move by themselves without selecting them.** While time runs, characters, items and hotspots count as edits only while you hold them (selected) and use an editor tool on them. Otherwise their movement is the game's, and nothing is sent. Freeze time to rearrange a level that is in motion.
-- **Keep a hotspot's running state.** An edited object is recreated from its saved description on every machine, so a hotspot's script state that isn't stored in its parameters restarts. Data a mod keeps outside the level, such as in the save file, isn't synced. A mod can sync that data itself through the [script API](Docs/Markdown/Overgrowth%20Online%20Script%20API.md): `Online_Send`, `Online_SendToHost` or `Online_SendToPlayer` to send, `Online_Listen` to receive, and the `online:joined` event to bring new players up to date.
+If Vulkan can't start, the game goes back to OpenGL by itself. What has changed under the hood is in [Rendering compared to the original game](Docs/Rendering.md).
 
 ## Mods
 
 Other mods are not guaranteed to work online and have not been tested.
 
-- The Multiplayer menu opens only when every enabled mod declares online support (`<SupportsOnline>true</SupportsOnline>` in its `mod.xml`). Most Workshop mods don't, so they have to be disabled to play online. The declaration is the mod author's own claim; nothing checks it.
-- Everyone in a game needs the same mods enabled. Only the mod names are compared, not their versions: different versions of the same mod can still join each other and fall out of sync.
-- Mods that only add assets (characters, weapons, maps, textures) are the most likely to work. Mods that replace the character scripts (`aschar.as`, `enemycontrol.as`) break online play: the network code relies on hooks in those scripts.
-- The Overhaul mod is no longer needed: its AI, HUD, camera, weather and cheats are part of the game, and Large Battles is gone. An old copy of the mod is ignored, and the installer removes it.
+- **To play online,** every enabled mod must declare online support. Most Workshop mods don't, so disable them first.
+- **Everyone needs the same mods.** Only their names are compared, so make sure the versions match too.
+- **Most likely to work:** mods that only add characters, weapons, maps or textures. Mods that replace the character scripts break online play.
+- **The Overhaul mod is no longer needed.** Its AI, HUD, camera, weather and cheats are part of the game now.
 
-## License
+<details>
+<summary><b>For mod authors</b></summary>
 
-Based on [Overgrowth's source code](https://github.com/WolfireGames/overgrowth). Unless otherwise noted, the code is licensed under `Apache-2.0`; see [LICENSE]. Third-party libraries keep their own licenses.
+- Declare online support with `<SupportsOnline>true</SupportsOnline>` in `mod.xml`. Nothing checks the claim, so test it.
+- The network code relies on hooks in `aschar.as` and `enemycontrol.as`: a mod that replaces them breaks online play.
+- Mods can send their own data online: see the [script API](Docs/Markdown/Overgrowth%20Online%20Script%20API.md).
+- **Physically based materials:** put `<colour map>_pbr.png` beside a colour map (red occlusion, green roughness, blue metalness, alpha height) and add `#PBR` to a level's Custom Shader.
+</details>
 
-[Overgrowth]: https://overgrowth.wolfire.com
-[Wolfire Games]: https://wolfire.com
-[LICENSE]: LICENSE
+## Questions and problems
+
+<details>
+<summary><b>Does it change my normal game?</b></summary>
+
+The installer puts a small launcher in place of `Overgrowth.exe` and keeps the original as `Overgrowth_stock.exe`. Your normal settings and mods are not touched: Overgrowth Online has its own in `Documents\Wolfire\OvergrowthOnline`. Hold <kbd>Shift</kbd> at the start for the normal game.
+</details>
+
+<details>
+<summary><b>The Multiplayer menu won't open</b></summary>
+
+An enabled mod probably doesn't declare online support. Disable your mods and try again.
+</details>
+
+<details>
+<summary><b>I can't join my friend</b></summary>
+
+Check that you both have the same version of Overgrowth Online, the same mods enabled, and Steam running. When joining by IP, the host needs UDP port 25744 open.
+</details>
+
+<details>
+<summary><b>The first start on Vulkan is slow</b></summary>
+
+The first time a level is loaded, some shaders are compiled for your graphics card. The results are saved, so later loads are faster.
+</details>
+
+<details>
+<summary><b>Where are the cheats and the weather?</b></summary>
+
+In the pause menu: god mode, healing, teleporting, spawning fighters, rain, snow and the time of day. Online, the host decides who may use cheats, and the weather is the same for everyone.
+</details>
+
+<details>
+<summary><b>Does it run on Linux or macOS?</b></summary>
+
+No, only on 64-bit Windows.
+</details>
+
+## New in 0.53.0
+
+<img src="Docs/Images/night.jpg" alt="Moonlit clouds over a generated landscape" width="100%">
+
+- **Volumetric clouds** (Vulkan): ray-marched through 3D noise every frame, a kilometre and more up. They drift with the wind, grow, change with the weather and shade the land, and you can fly through them with the free camera.
+- **A computed sky:** its light is scattered through the air for the sun's height, so dawn, noon and dusk colour themselves. It lights the land, the haze and the ray tracing too.
+- **Real nights:** the stars and the Milky Way come from NASA's star maps and turn around the sky's pole with the hour.
+- **Eye adaptation:** the picture's average brightness sets the exposure. It opens slowly in the dark and closes a little in open sun.
+- **New daylight:** strong, nearly white sunlight that fades bright surfaces toward white, a deep blue sky that pales toward the horizon, and distance haze that takes blue light first.
+- **More natural woods and fields** on generated maps, with trees rooted properly on slopes.
+- **Camera views on a key:** step through them with <kbd>V</kbd>.
+- **Insane AI that knows wolves** and fights them differently.
+
+## For developers
+
+Only code is in this repository. The game's art, levels and sounds come from your own copy of Overgrowth.
+
+| Page | What's in it |
+|---|---|
+| [Compiling](COMPILING.md) | Wolfire's guide to building the game. Overgrowth Online is built and tested on Windows only |
+| [Rendering](Docs/Rendering.md) | What the new renderer does, against the original |
+| [Networking](Docs/Networking.md) | How online play works, against Wolfire's 2021 prototype |
+| [Building levels together](Docs/Building-Levels.md) | What builders can and can't do |
+| [Script API](Docs/Markdown/Overgrowth%20Online%20Script%20API.md) | The online functions for mods |
+
+## License and thanks
+
+Based on [Overgrowth's source code](https://github.com/WolfireGames/overgrowth), released by Wolfire Games. Unless otherwise noted, the code is licensed under `Apache-2.0`; see [LICENSE](LICENSE). Third-party libraries keep their own licenses, listed in [THIRD_PARTY.txt](Tools/package/THIRD_PARTY.txt).
+
+The night sky is made from [NASA's Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851).
+
+<div align="right"><a href="#overgrowth-online">Back to top</a></div>

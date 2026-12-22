@@ -14,10 +14,10 @@ if not "%1"=="mapgen" cl %FLAGS% sweep.cpp %GEN%\field_plan.cpp %GEN%\map_layout
 if not "%1"=="sweep" cl %FLAGS% main.cpp %GEN%\field_plan.cpp %GEN%\field_level.cpp %GEN%\land_trees.cpp %GEN%\map_layout.cpp %GEN%\map_check.cpp %GEN%\map_random.cpp %GEN%\map_terrain.cpp %GEN%\map_level.cpp %GEN%\map_png.cpp /Febin\mapgen.exe || exit /b 1
 if not "%1"=="" exit /b 0
 :land
-cl %FLAGS% /Fobin\land\ land_main.cpp %GEN%\land_check.cpp %GEN%\land_cover.cpp %GEN%\land_ground.cpp %GEN%\land_level.cpp %GEN%\land_look.cpp %GEN%\land_terrain.cpp %GEN%\land_forms.cpp %GEN%\land_trees.cpp %GEN%\land_view.cpp %GEN%\map_random.cpp %GEN%\map_png.cpp /Febin\landgen.exe || exit /b 1
+cl %FLAGS% /Fobin\land\ land_main.cpp %GEN%\land_check.cpp %GEN%\land_cover.cpp %GEN%\land_ground.cpp %GEN%\land_level.cpp %GEN%\land_look.cpp %GEN%\land_places.cpp %GEN%\land_terrain.cpp %GEN%\land_forms.cpp %GEN%\land_trees.cpp %GEN%\land_view.cpp %GEN%\map_random.cpp %GEN%\map_png.cpp /Febin\landgen.exe || exit /b 1
 if not "%1"=="" exit /b 0
 :trees
-cl %FLAGS% trees_main.cpp %GEN%\tree_baker.cpp /Febin\trees.exe || exit /b 1
+cl %FLAGS% trees_main.cpp %GEN%\tree_baker.cpp %GEN%\plant_baker.cpp /Febin\trees.exe || exit /b 1
 exit /b 0
 :forms
 if not exist bin\forms mkdir bin\forms

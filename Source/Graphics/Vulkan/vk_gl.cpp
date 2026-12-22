@@ -4,6 +4,7 @@
 //    Description: See vk_gl.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
@@ -13,9 +14,13 @@
 #include <Graphics/Vulkan/vk_formats.h>
 #include <Logging/logdata.h>
 #include <Internal/config.h>
+#include <stdexcept>
 #include <Internal/error.h>
 
 #include <algorithm>
+#include <iterator>
+#include <map>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -132,6 +137,7 @@ Staging Stage(VkDeviceSize size) {
             current_chunk = free_chunks.back();
             free_chunks.pop_back();
         } else if (!MakeChunk(std::max(size, kChunkSize), &current_chunk)) {
+            if (VkFrame::Replaying()) throw std::runtime_error("out of Vulkan buffer memory");
             FatalError("Error", "Vulkan: out of memory for staging %u bytes", (unsigned)size);
         }
         at = 0;
@@ -452,6 +458,21 @@ void CopyIn(Texture* t, Storage& s, GLint level, GLint x, GLint y, GLint z, GLsi
     upload_bytes += bytes;
 }
 
+// Convert while client pixels still exist. Source and GPU byte counts
+// can differ. Texture definitions/deletions drain before changing names.
+void QueueUpload(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
+                 const void* converted, size_t bytes) {
+    VkFrame::Record([=] {
+        Texture* dst = FindTexture(texture, "queued texture upload");
+        Storage* storage = StorageOf(dst, "queued texture upload");
+        if (!storage) return;
+        Staging st = Stage(bytes);
+        if (converted) memcpy(st.ptr, converted, bytes);
+        else memset(st.ptr, 0, bytes);
+        CopyIn(dst, *storage, level, x, y, z, w, h, d, st, bytes);
+    });
+}
+
 void SubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type,
               const void* pixels) {
     Texture* t = FindTexture(texture, "TextureSubImage");
@@ -464,6 +485,12 @@ void SubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w,
         return;
     }
     const size_t bytes = VkFormats::Size(s->fmt, w, h, d);
+    if (VkFrame::Capturing()) {
+        void* converted = pixels ? VkFrame::Detail::Allocate(bytes) : nullptr;
+        if (pixels) VkFormats::Convert(s->fmt, format, type, pixels, w, h, d, converted);
+        QueueUpload(texture, level, x, y, z, w, h, d, converted, bytes);
+        return;
+    }
     Staging st = Stage(bytes);
     if (pixels == NULL) {
         memset(st.ptr, 0, bytes);
@@ -483,6 +510,10 @@ void CompressedSubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, 
     const size_t bytes = VkFormats::Size(s->fmt, w, h, d);
     if (s->fmt.kind != VkFormats::kCompressed || (size_t)size < bytes) {
         LogOnce("compressed data that doesn't fit its texture");
+        return;
+    }
+    if (VkFrame::Capturing()) {
+        QueueUpload(texture, level, x, y, z, w, h, d, VkFrame::Copy(data, bytes), bytes);
         return;
     }
     Staging st = Stage(bytes);
@@ -544,17 +575,65 @@ void ReadBack(Texture* t, Storage& s, GLint level, GLint x, GLint y, GLint z, GL
 
 // ---- buffers
 
+// Buffers written every frame get other memory each time (GL's orphaning). Fresh from the
+// allocator, their sum near a block's edge had it free a 64 MB block and ask the driver
+// for it again every few frames: Windows stalls the GPU for each, 7 to 12 ms. So those the
+// GPU is done with are kept, by size class, for the next one asked for
+struct Spare {
+    VkBuffer buffer;
+    VmaAllocation alloc;
+    uint8_t* mapped;
+    std::chrono::steady_clock::time_point since;
+};
+std::map<VkDeviceSize, std::deque<Spare>>& spares = *new std::map<VkDeviceSize, std::deque<Spare>>();  // the longest kept first
+const std::chrono::seconds kSpareKept(20);
+
+// Four classes to a power of two: at most a quarter more than asked for
+VkDeviceSize SizeClass(VkDeviceSize size) {
+    VkDeviceSize step = 64;
+    while (step * 8 < size) {
+        step *= 2;
+    }
+    return (size + step - 1) / step * step;
+}
+
+void DropBacking(VkBuffer buffer, VmaAllocation alloc, uint8_t* mapped, VkDeviceSize room) {
+    if (shut_down || room == 0) {
+        vmaDestroyBuffer(VkBackend::Allocator(), buffer, alloc);
+        return;
+    }
+    spares[room].push_back({buffer, alloc, mapped, std::chrono::steady_clock::now()});
+}
+
+// Those nothing asked for in a while go, a few a frame (all: at the end)
+void TrimSpares(bool all) {
+    const auto now = std::chrono::steady_clock::now();
+    int left = 4;
+    for (auto it = spares.begin(); it != spares.end();) {
+        std::deque<Spare>& kept = it->second;
+        while (!kept.empty() && (all || (left > 0 && now - kept.front().since > kSpareKept))) {
+            vmaDestroyBuffer(VkBackend::Allocator(), kept.front().buffer, kept.front().alloc);
+            kept.pop_front();
+            --left;
+        }
+        it = kept.empty() ? spares.erase(it) : std::next(it);
+    }
+}
+
 struct Backing {
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
     uint8_t* mapped = NULL;  // host-visible ones
     VkDeviceSize size = 0;
+    VkDeviceSize room = 0;  // what the buffer holds, a host-visible one's size class (0: not kept as a spare)
 
     ~Backing() {
         if (buffer != VK_NULL_HANDLE) {
             VkBuffer b = buffer;
             VmaAllocation a = alloc;
-            VkBackend::DeferDestroy([b, a]() { vmaDestroyBuffer(VkBackend::Allocator(), b, a); });
+            uint8_t* m = mapped;
+            VkDeviceSize r = room;
+            VkBackend::DeferDestroy([b, a, m, r]() { DropBacking(b, a, m, r); });
         }
     }
 };
@@ -585,8 +664,21 @@ BufferObj* FindBuffer(GLuint name, const char* what) {
 
 std::shared_ptr<Backing> MakeBacking(VkDeviceSize size, bool host) {
     std::shared_ptr<Backing> b(new Backing());
+    b->size = size;
+    if (host) {
+        b->room = SizeClass(std::max<VkDeviceSize>(size, 16));
+        auto kept = spares.find(b->room);
+        if (kept != spares.end() && !kept->second.empty()) {  // (the last one back: the others grow old and go)
+            const Spare spare = kept->second.back();
+            kept->second.pop_back();
+            b->buffer = spare.buffer;
+            b->alloc = spare.alloc;
+            b->mapped = spare.mapped;
+            return b;
+        }
+    }
     VkBufferCreateInfo info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = std::max<VkDeviceSize>(size, 16);  // (Vulkan has no empty buffers)
+    info.size = host ? b->room : std::max<VkDeviceSize>(size, 16);  // (Vulkan has no empty buffers)
     info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
                  VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -599,10 +691,10 @@ std::shared_ptr<Backing> MakeBacking(VkDeviceSize size, bool host) {
     }
     VmaAllocationInfo got;
     if (vmaCreateBuffer(VkBackend::Allocator(), &info, &ai, &b->buffer, &b->alloc, &got) != VK_SUCCESS) {
+        if (VkFrame::Replaying()) throw std::runtime_error("out of Vulkan buffer memory");
         FatalError("Error", "Vulkan: out of memory for a %u-byte buffer", (unsigned)size);
     }
     b->mapped = host ? (uint8_t*)got.pMappedData : NULL;
-    b->size = size;
     return b;
 }
 
@@ -695,7 +787,8 @@ void ShutdownAll() {
         DestroyChunk(c);
     }
     free_chunks.clear();
-    shut_down = true;
+    shut_down = true;  // (what is still to be dropped: destroyed, not kept)
+    TrimSpares(true);
 }
 
 // (Registers the shutdown with the backend the first time a resource is made)
@@ -705,18 +798,21 @@ void Hook() {
         hooked = true;
         VkBackend::OnShutdown(&ShutdownAll);
         VkBackend::OnFrameBegin(&RecycleChunks);  // (staging back to its keep after a load)
+    VkBackend::OnFrameBegin([] { TrimSpares(false); });
     }
 }
 
 }  // namespace
 
 void NextTextureWritable() {
+    VkFrame::Sync();
     next_writable = true;
 }
 
 // ---- textures
 
 void APIENTRY CreateTextures(GLenum target, GLsizei n, GLuint* out) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -728,6 +824,7 @@ void APIENTRY CreateTextures(GLenum target, GLsizei n, GLuint* out) {
 }
 
 void APIENTRY GenTextures(GLsizei n, GLuint* out) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -735,6 +832,7 @@ void APIENTRY GenTextures(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteTextures(GLsizei n, const GLuint* names) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -748,6 +846,7 @@ void APIENTRY DeleteTextures(GLsizei n, const GLuint* names) {
 }
 
 GLboolean APIENTRY IsTexture(GLuint texture) {
+    VkFrame::Sync();
     if (shut_down) {
         return GL_FALSE;
     }
@@ -755,6 +854,7 @@ GLboolean APIENTRY IsTexture(GLuint texture) {
 }
 
 void APIENTRY TextureStorage2D(GLuint texture, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -762,6 +862,7 @@ void APIENTRY TextureStorage2D(GLuint texture, GLsizei levels, GLenum internalfo
 }
 
 void APIENTRY TextureStorage3D(GLuint texture, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -770,6 +871,7 @@ void APIENTRY TextureStorage3D(GLuint texture, GLsizei levels, GLenum internalfo
 
 void APIENTRY TextureStorage2DMultisample(GLuint texture, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height,
                                           GLboolean fixedsamplelocations) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -779,6 +881,7 @@ void APIENTRY TextureStorage2DMultisample(GLuint texture, GLsizei samples, GLenu
 
 void APIENTRY TextureSubImage2D(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format,
                                 GLenum type, const void* pixels) {
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -787,6 +890,7 @@ void APIENTRY TextureSubImage2D(GLuint texture, GLint level, GLint xoffset, GLin
 
 void APIENTRY TextureSubImage3D(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height,
                                 GLsizei depth, GLenum format, GLenum type, const void* pixels) {
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -795,6 +899,7 @@ void APIENTRY TextureSubImage3D(GLuint texture, GLint level, GLint xoffset, GLin
 
 void APIENTRY CompressedTextureSubImage2D(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height,
                                           GLenum format, GLsizei imageSize, const void* data) {
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -804,6 +909,7 @@ void APIENTRY CompressedTextureSubImage2D(GLuint texture, GLint level, GLint xof
 
 void APIENTRY CompressedTextureSubImage3D(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width,
                                           GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void* data) {
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -812,6 +918,11 @@ void APIENTRY CompressedTextureSubImage3D(GLuint texture, GLint level, GLint xof
 }
 
 void APIENTRY GenerateTextureMipmap(GLuint texture) {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { GenerateTextureMipmap(texture); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -848,6 +959,7 @@ void APIENTRY GenerateTextureMipmap(GLuint texture) {
 
 void APIENTRY TextureView(GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels,
                           GLuint minlayer, GLuint numlayers) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -870,6 +982,7 @@ void APIENTRY TextureView(GLuint texture, GLenum target, GLuint origtexture, GLe
 }
 
 void APIENTRY TextureBuffer(GLuint texture, GLenum internalformat, GLuint buffer) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -885,6 +998,7 @@ void APIENTRY TextureBuffer(GLuint texture, GLenum internalformat, GLuint buffer
 }
 
 void APIENTRY GetTextureLevelParameteriv(GLuint texture, GLint level, GLenum pname, GLint* params) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -909,6 +1023,7 @@ void APIENTRY GetTextureLevelParameteriv(GLuint texture, GLint level, GLenum pna
 
 void APIENTRY GetTextureSubImage(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height,
                                  GLsizei depth, GLenum format, GLenum type, GLsizei bufSize, void* pixels) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -925,6 +1040,7 @@ void APIENTRY GetTextureSubImage(GLuint texture, GLint level, GLint xoffset, GLi
 }
 
 void APIENTRY GetTextureImage(GLuint texture, GLint level, GLenum format, GLenum type, GLsizei bufSize, void* pixels) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -940,6 +1056,7 @@ void APIENTRY GetTextureImage(GLuint texture, GLint level, GLenum format, GLenum
 }
 
 void APIENTRY GetCompressedTextureImage(GLuint texture, GLint level, GLsizei bufSize, void* pixels) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -959,6 +1076,7 @@ void APIENTRY GetCompressedTextureImage(GLuint texture, GLint level, GLsizei buf
 // ---- buffers
 
 void APIENTRY CreateBuffers(GLsizei n, GLuint* out) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -970,6 +1088,7 @@ void APIENTRY CreateBuffers(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY GenBuffers(GLsizei n, GLuint* out) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -977,6 +1096,7 @@ void APIENTRY GenBuffers(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteBuffers(GLsizei n, const GLuint* names) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -986,6 +1106,7 @@ void APIENTRY DeleteBuffers(GLsizei n, const GLuint* names) {
 }
 
 GLboolean APIENTRY IsBuffer(GLuint buffer) {
+    VkFrame::Sync();
     if (shut_down) {
         return GL_FALSE;
     }
@@ -993,6 +1114,7 @@ GLboolean APIENTRY IsBuffer(GLuint buffer) {
 }
 
 void APIENTRY NamedBufferStorage(GLuint buffer, GLsizeiptr size, const void* data, GLbitfield flags) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1007,6 +1129,12 @@ void APIENTRY NamedBufferStorage(GLuint buffer, GLsizeiptr size, const void* dat
 }
 
 void APIENTRY NamedBufferData(GLuint buffer, GLsizeiptr size, const void* data, GLenum usage) {
+    if (VkFrame::Capturing()) {
+        const void* bytes = VkFrame::Copy(data, size > 0 ? (size_t)size : 0);
+        VkFrame::Record([=] { NamedBufferData(buffer, size, bytes, usage); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -1025,6 +1153,12 @@ void APIENTRY NamedBufferData(GLuint buffer, GLsizeiptr size, const void* data, 
 }
 
 void APIENTRY NamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size, const void* data) {
+    if (VkFrame::Capturing()) {
+        const void* bytes = VkFrame::Copy(data, size > 0 ? (size_t)size : 0);
+        VkFrame::Record([=] { NamedBufferSubData(buffer, offset, size, bytes); });
+        return;
+    }
+    VkFrame::Wait();
     if (shut_down) {
         return;
     }
@@ -1042,6 +1176,7 @@ void APIENTRY NamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size
 }
 
 void* APIENTRY MapNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+    VkFrame::Sync();
     if (shut_down) {
         return NULL;
     }
@@ -1075,6 +1210,7 @@ void* APIENTRY MapNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr le
 }
 
 GLboolean APIENTRY UnmapNamedBuffer(GLuint buffer) {
+    VkFrame::Sync();
     if (shut_down) {
         return GL_FALSE;
     }
@@ -1091,6 +1227,7 @@ GLboolean APIENTRY UnmapNamedBuffer(GLuint buffer) {
 }
 
 void APIENTRY GetNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size, void* data) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1103,6 +1240,7 @@ void APIENTRY GetNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr s
 // ---- samplers
 
 void APIENTRY CreateSamplers(GLsizei n, GLuint* out) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1114,6 +1252,7 @@ void APIENTRY CreateSamplers(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteSamplers(GLsizei count, const GLuint* names) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1127,6 +1266,7 @@ void APIENTRY DeleteSamplers(GLsizei count, const GLuint* names) {
 }
 
 void APIENTRY SamplerParameteri(GLuint sampler, GLenum pname, GLint param) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1150,6 +1290,7 @@ void APIENTRY SamplerParameteri(GLuint sampler, GLenum pname, GLint param) {
 }
 
 void APIENTRY SamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }
@@ -1181,6 +1322,7 @@ void APIENTRY SamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
 // ---- fences
 
 GLsync APIENTRY FenceSync(GLenum condition, GLbitfield flags) {
+    VkFrame::Sync();
     if (shut_down) {
         return NULL;
     }
@@ -1190,6 +1332,7 @@ GLsync APIENTRY FenceSync(GLenum condition, GLbitfield flags) {
 }
 
 GLenum APIENTRY ClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+    VkFrame::Wait();
     if (shut_down) {
         return GL_WAIT_FAILED;
     }
@@ -1265,6 +1408,7 @@ void APIENTRY GetFloatv(GLenum pname, GLfloat* data) {
 // ---- for the passes and the checks
 
 Stats GetStats() {
+    VkFrame::Wait();
     Stats st;
     std::set<const Storage*> counted;
     for (const auto& kv : textures) {
@@ -1377,6 +1521,11 @@ bool SamplerParams(GLuint sampler, GLint* compare_mode, GLint* compare_func, GLi
     return true;
 }
 
+int DebugCompare() {
+    static const int value = config["vk_debug_compare"].toNumber<int>();
+    return value;
+}
+
 VkSampler Sampler(GLuint sampler) {
     auto it = samplers.find(sampler);
     if (it == samplers.end()) {
@@ -1412,7 +1561,7 @@ VkSampler Sampler(GLuint sampler) {
     if (o.compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
         info.compareEnable = VK_TRUE;
         info.compareOp = CompareOp(o.compare_func);
-        static const int debug_compare = config["vk_debug_compare"].toNumber<int>();  // (diagnostics: 1 always, 2 never)
+        const int debug_compare = DebugCompare();  // (diagnostics: 1 always, 2 never)
         if (debug_compare == 1) {
             info.compareOp = VK_COMPARE_OP_ALWAYS;
         } else if (debug_compare == 2) {
@@ -1510,6 +1659,7 @@ void EndAttachment(GLuint texture, int level, int layer) {
 }
 
 bool BeginExternal(GLuint texture, VkImageLayout layout, ImageInfo* out, bool whole) {
+    VkFrame::Sync();
     auto it = textures.find(texture);
     if (it == textures.end() || !it->second.storage || it->second.storage->image == VK_NULL_HANDLE) {
         LogOnce("an external use of a texture with no storage");

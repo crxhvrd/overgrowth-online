@@ -67,10 +67,14 @@ enum WeatherKind {
     kWeatherRain,
     kWeatherStorm,
     kWeatherSnow,
-    kWeatherBlizzard
+    kWeatherBlizzard,
+    kWeatherClear,
+    kWeatherHeaps,
+    kWeatherTowers,
+    kWeatherOvercast
 }
 
-const array<string> kWeatherNames = {"The level's own", "Cloudy", "Rain", "Storm", "Snow", "Blizzard"};
+const array<string> kWeatherNames = {"The level's own", "Cloudy", "Rain", "Storm", "Snow", "Blizzard", "Clear sky", "Fair weather", "Towering clouds", "Overcast"};
 
 // "06:30"
 string WeatherClock(float hour) {

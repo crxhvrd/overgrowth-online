@@ -5,7 +5,7 @@ const float kPi = 3.14159265;
 const float kEarth = 6360e3, kAirTop = 6460e3;
 const vec3 kRayleigh = vec3(5.802e-6, 13.558e-6, 33.1e-6);
 const vec3 kOzone = vec3(0.650e-6, 1.881e-6, 0.085e-6);
-const float kMie = 3.2e-6;        // (a clear day after rain)
+const float kMie = 8.0e-6;        // (a warm land's air; a clear day after rain: 3.2e-6)
 
 float sky_hash(vec3 p) {
     uvec3 q = uvec3(ivec3(floor(p))) * uvec3(1597334673U, 3812015801U, 2798796415U);
@@ -60,7 +60,7 @@ vec3 sky_air(vec3 d, vec3 sun, float far, out vec3 through) {
     float ray_phase = 3.0 / (16.0 * kPi) * (1.0 + mu * mu);
     float mie_phase = 3.0 / (8.0 * kPi) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
     vec3 depth = vec3(0.0), sum = vec3(0.0);
-    float last = 0.0;
+    float last = 0.0, lit = smoothstep(-0.12, 0.08, sun.y);  // (none of it from a sun that is down)
     for (int i = 0; i < 24; ++i) {
         float t = pow((float(i) + 1.0) / 24.0, 2.0) * len, step_len = t - last;
         vec3 p = o + d * (last + step_len * 0.5);
@@ -70,12 +70,52 @@ vec3 sky_air(vec3 d, vec3 sun, float far, out vec3 through) {
         depth += here * 0.5;
         vec3 sunlit = sky_through(depth + sky_depth(p, sun));
         // (light scattered more than once, about as bright from every side)
-        vec3 again = sky_through(depth) * 0.055 * (0.4 + 0.6 * max(sun.y, 0.0));
+        vec3 again = sky_through(depth) * 0.055 * (0.4 + 0.6 * max(sun.y, 0.0)) * lit;
         sum += (kRayleigh * ray_phase * here.x + vec3(kMie * mie_phase) * here.y) * sunlit + (kRayleigh * here.x + vec3(kMie) * here.y) * again;
         depth += here * 0.5;
     }
     through = sky_through(depth);
     return sum;
+}
+
+const float kSunLight = 7.4;
+const vec3 kMoonLight = vec3(0.58, 0.76, 1.10);
+
+// (blue overhead, white at the horizon, where light comes scattered many times over: more than is computed here. `high`: of the
+// place looked at, `up`: the sun's; a dusk keeps its colours)
+vec3 sky_paler(vec3 light, float high, float up) {
+    float k = smoothstep(0.02, 0.30, up), low = exp(-5.5 * max(high, 0.0));
+    vec3 white = vec3(1.02, 1.0, 0.97) * dot(light, vec3(0.2126, 0.7152, 0.0722));
+    return max(mix(light, white, (0.92 * low - 0.17) * k), vec3(0.0)) * (1.0 + (0.35 + 0.15 * low) * k);
+}
+
+#include "sky_seen.glsl"
+
+// The day's sky as it lights the land: deeper blue overhead, where the least air is looked through (as it is seen: sky_seen)
+vec3 sky_deep(vec3 light, float high, float up) {
+    float k = smoothstep(0.02, 0.30, up) * smoothstep(0.15, 0.95, high);
+    return max(mix(light, vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), -0.14 * k), vec3(0.0)) * (1.0 - 0.25 * k);
+}
+
+const vec3 kSkyTint = vec3(1.02, 0.98, 1.00);
+
+// The air's light along `d` by the sun (`star`, wherever it is: under the horizon too) and by the moon, always opposite; how
+// bright each makes it: `by_sun` 1 the day, more at dusk (eyes open wide)
+vec3 sky_both(vec3 d, vec3 star, float by_sun, float by_moon, float far, out vec3 through) {
+    vec3 sum = vec3(0.0);
+    through = vec3(1.0);
+    if (by_sun > 0.0) sum += sky_paler(sky_air(d, star, far, through), d.y, star.y) * (kSunLight * by_sun);
+    if (by_moon > 0.0) sum += (sky_air(d, vec3(0.0) - star, far, through) + (vec3(1.0) - through) * 0.012) * kMoonLight * (kSunLight * by_moon);
+    return sum;
+}
+
+// The light of the one that lights the clouds (`sun`: toward it), up there
+vec3 sky_beam(vec3 sun, vec3 star, float by_sun, float by_moon) {
+    bool moon = dot(sun, star) < 0.0;
+    vec3 power = moon ? kMoonLight * by_moon : vec3(1.0 + 0.30 * smoothstep(0.02, 0.30, star.y)) * by_sun;
+    vec3 light = sky_through(sky_depth(vec3(0.0, kEarth + 2300.0, 0.0), sun)) * power * kSunLight;
+    // (the last red of all is less pure than computed)
+    return mix(light, vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), 0.22 * (1.0 - smoothstep(0.0, 0.12, abs(sun.y))));
 }
 
 const float kCloudLow = 1500.0, kCloudHigh = 2700.0;
@@ -110,9 +150,9 @@ vec3 natural_sky(vec3 d, vec3 sun, float seed) {
     const float kSun = 7.4;  // (with the film curve of the final step: the sky overhead as the reference has it)
     d = normalize(vec3(d.x, max(d.y, 0.0005), d.z));
     vec3 o = vec3(0.0, kEarth + 300.0, 0.0), through;
-    vec3 sky = sky_air(d, sun, 1e9, through) * kSun;
-    vec3 sun_here = sky_through(sky_depth(o + vec3(0.0, 2000.0, 0.0), sun)) * kSun;
-    vec3 overhead_through, overhead = sky_air(vec3(0.0, 1.0, 0.0), sun, 1e9, overhead_through) * kSun;
+    vec3 sky = sky_deep(sky_paler(sky_air(d, sun, 1e9, through), d.y, sun.y), d.y, sun.y) * kSun;
+    vec3 sun_here = sky_through(sky_depth(o + vec3(0.0, 2000.0, 0.0), sun)) * (kSun * 1.30);
+    vec3 overhead_through, overhead = sky_paler(sky_air(vec3(0.0, 1.0, 0.0), sun, 1e9, overhead_through), 1.0, sun.y) * kSun;
     float mu = dot(d, sun);
 
     // thin ice streaks, 8 km up
@@ -162,12 +202,12 @@ vec3 natural_sky(vec3 d, vec3 sun, float seed) {
                 clear *= passed;
             }
             if (weight > 0.001) {
-                vec3 air_through, air = sky_air(d, sun, seen / weight, air_through) * kSun;
+                vec3 air_through, air = sky_paler(sky_air(d, sun, seen / weight, air_through), d.y, sun.y) * kSun;
                 float far_fade = smoothstep(45000.0, 22000.0, start);
                 sky = mix(sky, sky * clear + (light * air_through + air * (1.0 - clear)), far_fade);
                 sky_clear *= mix(1.0, clear, far_fade);
             }
         }
     }
-    return sky * vec3(1.08, 0.93, 1.02);  // (the reference's blue: a touch less green)
+    return sky * kSkyTint;
 }

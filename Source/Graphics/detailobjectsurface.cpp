@@ -309,7 +309,10 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
         lo[i % 3] = i < 3 ? model.vertices[i] : min(lo[i % 3], model.vertices[i]);
         hi[i % 3] = i < 3 ? model.vertices[i] : max(hi[i % 3], model.vertices[i]);
     }
-    big_plant = is_plant && max(hi[0] - lo[0], hi[2] - lo[2]) > 1.5f;
+    // (the generated maps' filler: thousands of tufts and leaves a hand high. No shadow of theirs is missed, and in the RT
+    // scene they cost 5 to 12 ms a frame)
+    const bool filler = path.find("/fallen_leaves.") != std::string::npos || path.find("/sprig.") != std::string::npos;
+    big_plant = is_plant && (filler || max(hi[0] - lo[0], hi[2] - lo[2]) > 1.5f);
 }
 
 #ifdef USE_SSE
@@ -1086,6 +1089,10 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
             FormatString(shader_str[1], kShaderStrSize, "%s #FLOWER_%s", shader_str[0], *colour == 'y' ? "YELLOW" : *colour == 'w' ? "WHITE" : "PINK");
             std::swap(shader_str[0], shader_str[1]);
         }
+    }
+    if (ofr->path_.find("/fallen_leaves.") != std::string::npos) {
+        FormatString(shader_str[1], kShaderStrSize, "%s #FALLEN_LEAVES", shader_str[0]);
+        std::swap(shader_str[0], shader_str[1]);
     }
     if (ofr->shader_name == "plant_less_movement") {
         FormatString(shader_str[1], kShaderStrSize, "%s #PLANT #LESS_PLANT_MOVEMENT", shader_str[0]);

@@ -333,6 +333,8 @@ def benchmark(ctx, case):
             raise FileNotFoundError(f"set OGMP_EXE to the tested executable: {exe}")
         for name in cases.get(case, [case]):
             renderers = ("vulkan",) if case in ("profile", "rt") or name in ("online", "stucco", "coop_host") else ("gl", "vulkan")
+            if os.environ.get("OGMP_PERF_RENDERERS"):  # e.g. "vulkan": Vulkan-only work (render thread) needn't run GL
+                renderers = tuple(r for r in renderers if r in os.environ["OGMP_PERF_RENDERERS"].split(",")) or renderers
             for renderer in renderers:
                 key = f"{renderer}/{name}"
                 profile = name == "battle_96" and renderer == "vulkan" and case in ("profile", "scenes")

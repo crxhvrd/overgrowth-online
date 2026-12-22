@@ -298,7 +298,9 @@ void Init(string str) {
     QueueSegment("fight1-ver1");
     @imGUI = CreateIMGUI();
     ArenaCanvas();
-    audience_sound_handle = PlaySoundLoop(level.GetPath("crowd_sound"), 0.0f);
+    if(GetCurrLevelRelPath().findFirst("_gen/") < 0) {  // (nobody watches in a field in the woods)
+        audience_sound_handle = PlaySoundLoop(level.GetPath("crowd_sound"), 0.0f);
+    }
     FindMarkers();
 
     if(Online_IsClient()) {
@@ -446,7 +448,7 @@ void ReceiveMessage(string msg) {
     }
 
     if(token == "dispose_level") {
-        StopSound(audience_sound_handle);
+        if(audience_sound_handle != -1) StopSound(audience_sound_handle);
     } else if(token == "character_died") {
         audience_excitement += 4.0f;
     } else if(token == "character_knocked_out") {

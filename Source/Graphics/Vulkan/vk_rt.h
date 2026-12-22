@@ -35,6 +35,8 @@ struct Surface {
     bool emitter = false;       // it glows (lava, #GLOW, #EMISSIVE): the point lights in and around it are its glow, so it doesn't shadow them
     float emission = 0.0f;      // ... how bright, by its colour (as its draw: #MAGMA_FLOW's about 0.8, #GLOW's 5)
     bool waterfall = false;     // envobject #WATERFALL: reflections light it as its draw does (facing up)
+    bool no_gi = false;         // GI's rays pass it: its stand-in, added right after it, is what they meet (mask 0x40, not 0x02)
+    bool gi_only = false;       // ... that stand-in: solid, met by GI's rays alone (mask 0x20)
     bool grass = false;         // grass, a detail object: instance mask 0x10 (it shadows the sun and bounces light, but no AO or lamp rays meet it)
     // Its colour tint (the editor's, as its draw tints its colour: instance_color_tint),
     // through `tint_mask`'s alpha (its normal map's, as the draw has it; 0: the whole of it)
@@ -131,6 +133,9 @@ struct LightingPass {
     float gi_emission = 1.0f;   // the glowing surfaces' light, by their draws'
     float gi_sky_lod = 3.0f;    // (the sky's cube map, how blurred: rays that meet nothing)
     float gi_sky_scale = 1.0f;
+    // (the live clouds' shadows on what the rays meet: LiveSky::Shade, its map or any 2D texture)
+    GLuint cloud_map = 0;
+    float cloud_shade[4] = {}, cloud_shade_at[4] = {};
     // the light a pixel receives, scaled (the cache's bounces stay as traced): the levels'
     // probes were baked with the sun at 1.5-3x, so their ambient is brighter than the traced
     float gi_strength = 1.0f;

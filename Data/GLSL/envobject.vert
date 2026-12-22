@@ -291,7 +291,7 @@ out vec3 world_vert;
     out vec2 frag_tex_coords;
     out vec2 base_tex_coord;
     out mat3 tangent_to_world;
-    out float grass_tip;  // (a patch of many blades: 0 at the ground, 1 at its height; else -1)
+    out float grass_tip;  // (0 at the ground, 1 at its height: a patch of many blades so, other plants as -1 to -2)
     out vec4 grass_foot;  // (clip space: where this blade stands; w 0 when it isn't such a patch)
     out vec4 grass_clip;
     out float grass_dissolve;  // (Overgrowth Online: plants fade out in place, see below)
@@ -884,7 +884,8 @@ void main() {
             // a negative embedding). Past near_distance the blades left are drawn up to 2x wider
             {
                 vec3 blade_root = obj2world[3].xyz;
-                grass_tip = grass_patch > 0.5 ? clamp(vertex_attrib.y / max(height, 0.0001), 0.0, 1.0) : -1.0;
+                grass_tip = clamp(vertex_attrib.y / max(height, 0.0001), 0.0, 1.0);
+                grass_tip = grass_patch > 0.5 ? grass_tip : -1.0 - grass_tip;
                 grass_foot = grass_patch > 0.5 ? projection_view_mat * vec4(blade_foot, 1.0) : vec4(0.0);
                 float cam_dist = length(blade_root - cam_pos);
                 grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));

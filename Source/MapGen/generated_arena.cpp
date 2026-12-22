@@ -43,7 +43,7 @@ void DeleteGeneratedArenas() {
 }
 
 std::string EnsureForestTrees() {
-    static const char* kVersion = "6";  // (change it with tree_baker.cpp: players' trees are then made again)
+    static const char* kVersion = "8";  // (change it with tree_baker.cpp or plant_baker.cpp: players' trees are then made again)
     const std::string write = GetWritePath(CoreGameModID), list = write + "Data/Objects/Forest/trees.json", stamp = write + "Data/Objects/Forest/version.txt";
     std::string have;
     std::ifstream(std::filesystem::u8path(stamp)) >> have;
@@ -70,7 +70,7 @@ std::string EnsureForestTrees() {
             std::filesystem::copy_file(std::filesystem::u8path(flower), std::filesystem::u8path(write + "Data/Objects/Forest/flower_" + colour + ".xml"), std::filesystem::copy_options::overwrite_existing, e);
         }
     }
-    if (trees.empty() || !mapgen::write_tree_list(trees, list)) {
+    if (trees.empty() || !mapgen::bake_plants(game, write, &problem) || !mapgen::write_tree_list(trees, list)) {
         LOGE << "Forest trees: " << (problem.empty() ? "could not write them" : problem) << std::endl;
         return "";
     }

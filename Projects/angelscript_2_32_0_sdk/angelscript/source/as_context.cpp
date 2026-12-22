@@ -189,6 +189,7 @@ asCContext::asCContext(asCScriptEngine *engine, bool holdRef)
 	m_needToCleanupArgs         = false;
 	m_currentFunction           = 0;
 	m_callingSystemFunction     = 0;
+	m_callingSystemId           = 0;
 	m_regs.objectRegister       = 0;
 	m_initialFunction           = 0;
 	m_lineCallback              = false;
@@ -365,7 +366,7 @@ void *asCContext::GetUserData(asPWORD type) const
 // interface
 asIScriptFunction *asCContext::GetSystemFunction()
 {
-	return m_callingSystemFunction;
+	return CallingSystemFunction();
 }
 
 // interface
@@ -1397,7 +1398,7 @@ int asCContext::PushState()
 	// Need to push m_initialFunction as it must be restored later
 	asPWORD *tmp = m_callStack.AddressOf() + m_callStack.GetLength() - CALLSTACK_FRAME_SIZE;
 	tmp[0] = 0;
-	tmp[1] = (asPWORD)m_callingSystemFunction;
+	tmp[1] = (asPWORD)CallingSystemFunction();
 	tmp[2] = (asPWORD)m_initialFunction;
 	tmp[3] = (asPWORD)m_originalStackPointer;
 	tmp[4] = (asPWORD)m_argumentsSize;
@@ -1416,6 +1417,7 @@ int asCContext::PushState()
 
 	// After this the state should appear as if uninitialized
 	m_callingSystemFunction = 0;
+	m_callingSystemId = 0;
 
 	m_regs.objectRegister = 0;
 	m_regs.objectType = 0;
@@ -1425,6 +1427,12 @@ int asCContext::PushState()
 	m_status = asEXECUTION_UNINITIALIZED;
 
 	return asSUCCESS;
+}
+
+asCScriptFunction *asCContext::CallingSystemFunction() const
+{
+	if( m_callingSystemFunction ) return m_callingSystemFunction;
+	return m_callingSystemId > 0 ? m_engine->scriptFunctions[m_callingSystemId] : 0;
 }
 
 int asCContext::PopState()
@@ -4490,7 +4498,7 @@ void asCContext::ExecuteNext()
 int asCContext::SetException(const char *descr)
 {
 	// Only allow this if we're executing a CALL byte code
-	if( m_callingSystemFunction == 0 ) return asERROR;
+	if( CallingSystemFunction() == 0 ) return asERROR;
 
 	SetInternalException(descr);
 

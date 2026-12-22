@@ -101,6 +101,10 @@ void End();
 int BeginCpu(const char* key, const char* name);
 void EndCpu(int depth);
 bool OnRenderThread();
+// Every zone's times frame by frame (the bridge's "perf_trace"): the next `frames` of them; then as JSON into a file
+void StartTrace(int frames);
+int TraceLeft();
+bool WriteTrace(const char* path);
 Snapshot Last();     // the last full one-second window
 void DrawOverlay();  // ImGui, with "frame_timers_overlay"
 

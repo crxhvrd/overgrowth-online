@@ -4,6 +4,7 @@
 //    Description: See vk_programs.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include "vk_programs.h"
 
 #include <Graphics/Vulkan/vk_backend.h>
@@ -401,6 +402,7 @@ std::unique_ptr<Built> Build(const std::string& dir, const std::string& program_
 }
 
 bool Adopt(GLuint name, std::unique_ptr<Built> built, Program& program) {
+    VkFrame::Sync();
     Destroy(name);
     std::unique_ptr<Info>& info = built->info;
     info->id = next_id++;
@@ -470,6 +472,7 @@ void OnBeforeDestroy(std::function<void()> fn) {
 }
 
 void Destroy(GLuint name) {
+    VkFrame::Sync();
     if (shut_down) {
         return;
     }

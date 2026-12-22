@@ -4,6 +4,7 @@
 //    Description: See vk_rt.h
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Graphics/Vulkan/vk_frame.h>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
@@ -93,7 +94,7 @@ struct Material {
 static_assert(sizeof(Material) == 48, "rt_shadow.comp's and rt_reflect.glsl's Material");
 const uint32_t kNoTexture = 0xFFFFFFFFu;
 const uint32_t kRoundedMark = 0x4E524D4Cu;  // (before a model's indices: rt_shadow.comp follows nothing without it)
-const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u;
+const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u, kMaterialStandIn = 16u, kMaterialSolid = 32u;
 
 // A character's mesh: its bind pose and skinning data (static), its positions skinned
 // each scene, its BLAS refitted from them
@@ -282,6 +283,8 @@ struct GiPush {
     float params[4];     // the cache's smallest voxel, a glow's strength, the sky's lod, the sky's strength
     uint32_t debug[4];   // x LightingPass::gi_debug, y the checkerboard's phase (VkNrd::FrameIndex() & 1), z 1: checkerboard
     float look[4];       // x the strength of the light a pixel receives (rt_gi_strength; not the cache's), y the colour pass's GetAmbientContrib(1)
+    float shade[4];      // LightingPass::cloud_shade, cloud_shade_at
+    float shade_at[4];
 };
 
 // The radiance cache's voxels (a power of two: rt_gi.comp masks with it)
@@ -1573,12 +1576,14 @@ void Forget() {
 
 bool Available() {
     if (!s.tried && VkBackend::Ready()) {
+        VkFrame::Sync();
         Start();
     }
     return s.available;
 }
 
 bool BeginScene(uint64_t generation) {
+    VkFrame::Sync();
     const bool retained = generation != 0 && s.static_generation == generation;
     if (!retained) s.static_count = 0;
     s.static_generation = generation;
@@ -1652,7 +1657,7 @@ static Material MakeMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint3
     m.uvs = uvs;
     m.texture = slot;
     m.scroll = surface.scroll;
-    m.flags = (surface.alpha_tested ? kMaterialAlphaTested : 0u) | (surface.emitter ? kMaterialEmitter : 0u) | (surface.waterfall ? kMaterialWaterfall : 0u) | (surface.grass ? kMaterialGrass : 0u);
+    m.flags = (surface.alpha_tested ? kMaterialAlphaTested : 0u) | (surface.emitter ? kMaterialEmitter : 0u) | (surface.waterfall ? kMaterialWaterfall : 0u) | (surface.grass ? kMaterialGrass : 0u) | (surface.no_gi ? kMaterialStandIn : 0u) | (surface.gi_only ? kMaterialSolid : 0u);
     m.tint_mask = kNoTexture;
     if (surface.tint_mask != 0) {
         const uint32_t mask = TextureSlot(surface.tint_mask);
@@ -1705,12 +1710,12 @@ void AddMesh(const Model& model, const float t[16], const Surface& surface) {
     }
     inst.instanceCustomIndex = AddMaterial(b.geometry.address + b.index_offset, b.geometry.address + b.uv_offset, slot, surface);
     // (rt_shadow.comp's masks: opaque, alpha-tested, an opaque emitter the point lights' rays pass)
-    inst.mask = alpha_tested ? 0x02 : emitter ? 0x04 : 0x01;
+    inst.mask = surface.gi_only ? 0x20 : alpha_tested ? (surface.no_gi ? 0x40 : 0x02) : emitter ? 0x04 : 0x01;
     inst.instanceShaderBindingTableRecordOffset = 0;
     // (a single-sided opaque mesh's faces can be culled: the point lights' rays pass the
     // faces turned away from the light; the rest stop every ray from either side)
     inst.flags = (alpha_tested || double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
-                 (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
+                 (alpha_tested && !surface.gi_only ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
     inst.accelerationStructureReference = b.address;
     s.instances.push_back(inst);
     s.instance_built.push_back(&b.built);
@@ -1804,7 +1809,7 @@ void AddPlant(const void* owner, const Model& model, const PlantPose& pose, cons
     VkAccelerationStructureInstanceKHR inst = {};
     inst.transform.matrix[0][0] = inst.transform.matrix[1][1] = inst.transform.matrix[2][2] = 1.0f;  // (moved to world space)
     inst.instanceCustomIndex = AddMaterial(src->geometry.address + src->index_offset, src->geometry.address + src->uv_offset, slot, surface);
-    inst.mask = alpha_tested ? 0x02 : 0x01;
+    inst.mask = alpha_tested ? (surface.no_gi ? 0x40 : 0x02) : 0x01;
     inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
                  (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
     inst.accelerationStructureReference = b.address;
@@ -1949,6 +1954,7 @@ bool DrawsCanTrace() {
 }
 
 bool SceneForDraws(DrawScene* out) {
+    VkFrame::Wait();
     if (!s.available || !s.draw_scene || s.drawn.tlas == VK_NULL_HANDLE || s.drawn_set == NULL) {
         return false;
     }
@@ -1963,6 +1969,11 @@ VkDescriptorSetLayout TexturesLayout() {
 }
 
 void EndScene() {
+    if (VkFrame::Capturing()) {
+        VkFrame::Record([=] { EndScene(); });
+        return;
+    }
+    VkFrame::Wait();
     s.draw_scene = false;
 }
 
@@ -1997,14 +2008,15 @@ bool GiPasses() {
     // the cache's keys, sums and averages, the rays' directions (set 0, pushed); the
     // texture slots (set 1)
     // (and the light probes' grid)
-    const VkDescriptorType gi_types[11] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    // (and the clouds' shadows)
+    const VkDescriptorType gi_types[12] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    VkDescriptorSetLayoutBinding gb[11] = {};
-    for (uint32_t i = 0; i < 11; ++i) {
+                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+    VkDescriptorSetLayoutBinding gb[12] = {};
+    for (uint32_t i = 0; i < 12; ++i) {
         gb[i].binding = i;
         gb[i].descriptorType = gi_types[i];
         gb[i].descriptorCount = 1;
@@ -2012,7 +2024,7 @@ bool GiPasses() {
     }
     VkDescriptorSetLayoutCreateInfo gli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     gli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    gli.bindingCount = 11;
+    gli.bindingCount = 12;
     gli.pBindings = gb;
     VkPushConstantRange gi_range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiPush)};
     // rt_cache.comp: the cache's keys, sums, averages, ages
@@ -2108,8 +2120,9 @@ void DispatchCache(VkCommandBuffer cmd, bool clear) {
 // GI traced into its raw result (and the cache fed and averaged): false: not traced
 bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::ImageInfo& depth, const vkgl::ImageInfo& gi_raw,
              const vkgl::ImageInfo& gi_dir, uint32_t light_count) {
-    vkgl::ImageInfo sky;
-    if (!p.gi || p.sky == 0 || !GiPasses() || !vkgl::Image(p.sky, &sky) || sky.layers != 6) {
+    vkgl::ImageInfo sky, clouds;
+    if (!p.gi || p.sky == 0 || !GiPasses() || !vkgl::Image(p.sky, &sky) || sky.layers != 6 || !vkgl::Image(p.cloud_map, &clouds) || clouds.layers != 1 ||
+        clouds.samples != 1) {
         return false;
     }
     // The light probes' grid into VRAM when it's new (none: a header saying so; the cache
@@ -2157,8 +2170,9 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     VkDescriptorBufferInfo values_info = {s.cache_values.buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo dir_info = {VK_NULL_HANDLE, gi_dir.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo probes_info = {s.probes.buffer, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[11] = {};
-    for (int i = 0; i < 11; ++i) {
+    VkDescriptorImageInfo clouds_info = {s.sky_sampler, clouds.view, clouds.layout};
+    VkWriteDescriptorSet w[12] = {};
+    for (int i = 0; i < 12; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstBinding = (uint32_t)i;
         w[i].descriptorCount = 1;
@@ -2185,7 +2199,9 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     w[9].pImageInfo = &dir_info;
     w[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     w[10].pBufferInfo = &probes_info;
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 0, 11, w);
+    w[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[11].pImageInfo = &clouds_info;
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 0, 12, w);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 1, 1, &s.textures_set, 0, NULL);
     GiPush push = {};
     memcpy(push.inv_view_proj, p.inv_view_proj, sizeof(push.inv_view_proj));
@@ -2217,6 +2233,8 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     push.look[1] = std::max(0.0f, p.ambient_contrib);
     push.look[2] = std::max(0.0f, p.gi_bounce);
     push.look[3] = std::max(0.0f, std::min(1.0f, p.gi_raster_ambient));
+    memcpy(push.shade, p.cloud_shade, sizeof(push.shade));
+    memcpy(push.shade_at, p.cloud_shade_at, sizeof(push.shade_at));
     vkCmdPushConstants(cmd, s.gi_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, ((p.gi_rr ? p.width : (p.width + 1) / 2) + 7) / 8, (p.height + 7) / 8, 1);  // (NRD's: half the pixels, a checkerboard)
     // (the cache's sums into its averages, after the samples are in)
@@ -2310,6 +2328,7 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
 }  // namespace
 
 bool TraceLighting(const LightingPass& p) {
+    VkFrame::Sync();
     if (!Available() || p.depth == 0 || p.raw == 0 || p.raw_prev == 0 || p.history_prev == 0 || p.history == 0 || p.mask == 0 || p.extra == 0 ||
         p.width == 0 || p.height == 0) {
         return false;

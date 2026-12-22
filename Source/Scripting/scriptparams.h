@@ -127,6 +127,8 @@ class ScriptParams {
     const ScriptParamMap &GetParameterMap() const;
     void SetParameterMap(const ScriptParamMap &spm);
     const std::string &GetStringVal(const std::string &val) const;
+    // Overgrowth Online: another number after every change (a copy keeps its source's): the same number, the same values
+    uint64_t Version() const { return version_; }
     const std::string &GetJSONValAsString(const std::string &val) const;
     SimpleJSONWrapper GetJSONVal(const std::string &val);
     static void RegisterScriptType(ASContext *context);
@@ -160,7 +162,10 @@ class ScriptParams {
     bool RenameParameterKey(const std::string &curr_name, const std::string &new_name);
 
    private:
+    void Touch();
+
     uint32_t obj_id;
+    uint64_t version_ = 0;
     ScriptParamMap parameter_map_;
 };
 

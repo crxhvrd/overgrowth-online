@@ -38,10 +38,46 @@ enum class JobCategory {
 
 void ParallelFor(JobCategory category, int n, int grain, const std::function<void(int begin, int end)>& fn);
 
+using JobFunction = std::function<void(int, int)>;
+
+// Move-only, confined to the thread that called Init. Destruction joins.
+// The pool owns the callable until Wait/Drain. Keep its referents alive and
+// stable through that point (declare the group last). Callbacks must not throw,
+// block on another group, call scripts or use owner-only engine APIs.
+class Group {
+   public:
+    Group() = default;
+    Group(const Group&) = delete;
+    Group& operator=(const Group&) = delete;
+    Group(Group&& other) noexcept;
+    Group& operator=(Group&& other) noexcept;
+    ~Group();
+    bool Submitted() const { return slot_ >= 0; }  // false for synchronous fallback
+
+   private:
+    int slot_ = -1;
+    uint64_t ticket_ = 0;
+    friend Group Dispatch(JobCategory, int, int, JobFunction);
+    friend void Wait(Group&);
+    friend int Outstanding(const Group&);
+};
+
+// Nested and foreign submissions execute inline, as in ParallelFor. Small
+// loops, zero workers, disabled groups and a full pool finish synchronously.
+bool GroupsEnabled();
+Group Dispatch(JobCategory category, int n, int grain, JobFunction fn);
+Group Dispatch(int n, int grain, JobFunction fn);
+int Outstanding(const Group& group);  // unfinished chunks, including running ones
+bool Complete(const Group& group);    // acquire poll, Wait still releases storage
+void Wait(Group& group);
+void Drain();  // owner only, before tearing down a scene or the pool
+
 struct JobStats {
     uint64_t dispatches = 0, items = 0, chunks = 0;
     uint64_t worker_ns = 0, caller_ns = 0, wait_ns = 0;
     uint64_t participants = 0;  // sum of distinct workers per dispatch
+    uint64_t groups = 0, ready_at_wait = 0, outstanding_at_wait = 0;
+    uint64_t group_dispatch_ns = 0, overlap_ns = 0, group_join_ns = 0, group_wait_ns = 0;
 };
 using Stats = std::array<JobStats, static_cast<int>(JobCategory::Count)>;
 

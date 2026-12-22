@@ -37,6 +37,10 @@
 
 
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <mutex>
 #include "as_config.h"
 #include "as_callfunc.h"
 #include "as_scriptengine.h"
@@ -557,9 +561,285 @@ int CallSystemFunction(int id, asCContext *context)
 asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &retQW2, void *secondObj);
 
 
+#ifdef AS_X64_MSVC
+#define AS_CALL_PLANS
+
+// as_callfunc_x64_msvc_asm.asm. Through a pointer another file defines: under /EHsc a direct call of
+// an extern "C" function counts as one that never throws, and the try below would be dropped.
+typedef asQWORD (*asCallFast_t)(const asQWORD *args, asQWORD stackArgs, asPWORD func, asQWORD *xmm0);
+extern asCallFast_t asCallFast;
+// The original marshalling, without the call (the check mode compares the two)
+bool SameMarshalling(asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, const asQWORD *fast, asUINT fastCount, asPWORD fastFunc);
+
+// OGMP_AS_FAST_CALLS=0: the original path for every call. OGMP_AS_CALL_CHECK=1: compare
+static bool EnvIs(const char *name, char value)
+{
+	const char *v = getenv(name);
+	return v && v[0] == value && v[1] == 0;
+}
+static const bool g_fastCalls = !EnvIs("OGMP_AS_FAST_CALLS", '0');
+static const bool g_checkCalls = EnvIs("OGMP_AS_CALL_CHECK", '1');
+
+// Every plan there is, the same ones for all engines; number 0 is none. Filled under the lock,
+// read without: an engine gets a plan's number only once the plan is complete.
+static_assert(sizeof(asSCallPlan) == 64, "one cache line");
+alignas(64) static asSCallPlan g_plans[asSCallPlan::MAX_PLANS];
+static asWORD g_planHash[asSCallPlan::MAX_PLANS * 2];
+static asUINT g_planCount = 1;
+static std::mutex g_planLock;
+
+static asWORD SharedPlan(const asSCallPlan &p)
+{
+	asQWORD h = 14695981039346656037ull;
+	const asBYTE *b = (const asBYTE*)&p;
+	for( asUINT n = 0; n < sizeof(p); n++ ) h = (h ^ b[n]) * 1099511628211ull;
+	const asUINT mask = asSCallPlan::MAX_PLANS * 2 - 1;
+	std::lock_guard<std::mutex> lock(g_planLock);
+	for( asUINT at = asUINT(h ^ (h >> 32)) & mask;; at = (at + 1) & mask )
+	{
+		if( g_planHash[at] == 0 )
+		{
+			if( g_planCount == asSCallPlan::MAX_PLANS ) return asWORD(asSCallPlan::SLOW);
+			g_plans[g_planCount] = p;
+			g_planHash[at] = asWORD(g_planCount);
+			return asWORD(g_planCount++);
+		}
+		if( memcmp(&g_plans[g_planHash[at]], &p, sizeof(p)) == 0 ) return g_planHash[at];
+	}
+}
+
+static asWORD MakeCallPlan(asCScriptFunction *descr, asSSystemFunctionInterface *sysFunc)
+{
+	const asWORD slow = asWORD(asSCallPlan::SLOW);
+	asSCallPlan p;
+	memset(&p, 0, sizeof(p));
+	const int conv = sysFunc->callConv;
+	if( !g_fastCalls || conv < ICC_CDECL || conv > ICC_CDECL_OBJFIRST_RETURNINMEM )
+		return slow;
+
+	const asCDataType &ret = descr->returnType;
+	const bool onStack  = descr->DoesReturnOnStack();
+	const bool popped   = conv >= ICC_THISCALL && sysFunc->auxiliary == 0;
+	const bool thiscall = conv >= ICC_THISCALL && conv <= ICC_VIRTUAL_THISCALL_RETURNINMEM;
+	const bool objFirst = conv == ICC_CDECL_OBJFIRST || conv == ICC_CDECL_OBJFIRST_RETURNINMEM;
+	const bool objLast  = conv == ICC_CDECL_OBJLAST || conv == ICC_CDECL_OBJLAST_RETURNINMEM;
+	const bool virt     = conv == ICC_VIRTUAL_THISCALL || conv == ICC_VIRTUAL_THISCALL_RETURNINMEM;
+	int flags = 0;
+
+	if( (ret.IsObject() || ret.IsFuncdef()) && !ret.IsReference() )
+	{
+		if( ret.IsObjectHandle() )
+		{
+			if( sysFunc->returnAutoHandle || sysFunc->hostReturnInMemory || onStack ) return slow;
+			p.ret = asSCallPlan::R_HANDLE;
+		}
+		else
+		{
+			if( !sysFunc->hostReturnInMemory || !onStack ) return slow;
+			p.ret = asSCallPlan::R_MEMORY;
+		}
+	}
+	else
+	{
+		if( sysFunc->hostReturnInMemory || onStack ) return slow;
+		if( sysFunc->hostReturnFloat )
+			p.ret = sysFunc->hostReturnSize == 1 ? asSCallPlan::R_FLOAT : asSCallPlan::R_DOUBLE;
+		else
+			p.ret = sysFunc->hostReturnSize == 1 ? asSCallPlan::R_DWORD : asSCallPlan::R_QWORD;
+	}
+
+	asUINT slot = 0;
+	p.objSlot = p.retSlot = 0;
+	if( thiscall ) p.objSlot = asBYTE(slot++);
+	if( sysFunc->hostReturnInMemory ) p.retSlot = asBYTE(slot++);
+	if( objFirst ) p.objSlot = asBYTE(slot++);
+	p.firstArg = asBYTE(slot);
+
+	const asUINT count = descr->parameterTypes.GetLength();
+	if( count > asSCallPlan::MAX_ARGS ) return slow;
+	asUINT spos = 0;
+	for( asUINT n = 0; n < count; n++ )
+	{
+		asCDataType &dt = descr->parameterTypes[n];
+		asUINT dwords;
+		if( dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference() )
+		{
+			// (a small plain object is copied out of its allocation: the original path)
+			if( !(dt.GetSizeInMemoryDWords() >= AS_LARGE_OBJ_MIN_SIZE || (dt.GetTypeInfo()->flags & COMPLEX_MASK)) ) return slow;
+			dwords = AS_PTR_SIZE;
+		}
+		else if( dt.GetTokenType() == ttQuestion )
+			return slow;
+		else
+			dwords = dt.GetSizeOnStackDWords();
+		if( dwords < 1 || dwords > 2 || spos > 100 ) return slow;
+		p.src[n] = asBYTE(spos | (dwords == 1 ? 0x80 : 0));
+		spos += dwords;
+	}
+	slot += count;
+	if( objLast ) p.objSlot = asBYTE(slot++);
+
+	if( popped ) flags |= asSCallPlan::OBJ_POPPED;
+	else if( conv >= ICC_THISCALL ) flags |= asSCallPlan::OBJ_AUX;
+	if( virt ) flags |= asSCallPlan::VIRTUAL;
+	if( onStack ) flags |= asSCallPlan::RET_ON_STACK;
+	else if( ret.GetTypeInfo() ) flags |= asSCallPlan::TYPED;
+	if( sysFunc->cleanArgs.GetLength() ) flags |= asSCallPlan::CLEAN;
+	if( sysFunc->compositeOffset ) flags |= asSCallPlan::COMPOSITE;
+	if( sysFunc->isCompositeIndirect ) flags |= asSCallPlan::COMPOSITE_PTR;
+	p.flags           = asBYTE(flags);
+	p.argCount        = asBYTE(count);
+	p.total           = asBYTE(slot);
+	p.func            = (asPWORD)sysFunc->func;
+	p.baseOffset      = sysFunc->baseOffset;
+	p.compositeOffset = sysFunc->compositeOffset;
+	p.popSize         = short(sysFunc->paramSize + (popped ? AS_PTR_SIZE : 0) + (onStack ? AS_PTR_SIZE : 0));
+	return SharedPlan(p);
+}
+#endif
+
+// The arguments the engine owns, after the call (as it was in CallSystemFunction)
+static void CleanCallArgs(asCScriptEngine *engine, asSSystemFunctionInterface *sysFunc, asDWORD *args)
+{
+	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
+	asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
+	for( asUINT n = 0; n < cleanCount; n++, clean++ )
+	{
+		void **addr = (void**)&args[clean->off];
+		if( clean->op == 0 )
+		{
+			if( *addr != 0 )
+			{
+				engine->CallObjectMethod(*addr, clean->ot->beh.release);
+				*addr = 0;
+			}
+		}
+		else
+		{
+			asASSERT( clean->op == 1 || clean->op == 2 );
+			asASSERT( *addr );
+
+			if( clean->op == 2 )
+				engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
+
+			engine->CallFree(*addr);
+		}
+	}
+}
+
+#ifdef AS_CALL_PLANS
+static int CallWithPlan(asCScriptEngine *engine, int id, const asSCallPlan &p, asCContext *context)
+{
+	const asUINT flags = p.flags;
+	asDWORD *args = context->m_regs.stackPointer;
+	asQWORD buffer[asSCallPlan::MAX_ARGS + 3];
+	void *obj = 0;
+	asPWORD func = p.func;
+
+	if( flags & (asSCallPlan::OBJ_POPPED | asSCallPlan::OBJ_AUX) )
+	{
+		if( flags & asSCallPlan::OBJ_POPPED )
+		{
+			obj = (void*)*(asPWORD*)args;
+			if( obj == 0 )
+			{
+				context->SetInternalException(TXT_NULL_POINTER_ACCESS);
+				return 0;
+			}
+			obj = (void*)(asPWORD(obj) + p.baseOffset);
+			args += AS_PTR_SIZE;
+		}
+		else
+			obj = engine->scriptFunctions[id]->sysFuncIntf->auxiliary;
+		if( (flags & (asSCallPlan::COMPOSITE | asSCallPlan::COMPOSITE_PTR)) && obj )
+		{
+			obj = (void*)((char*)obj + p.compositeOffset);
+			if( flags & asSCallPlan::COMPOSITE_PTR ) obj = *((void**)obj);
+		}
+		buffer[p.objSlot] = (asQWORD)obj;
+		if( flags & asSCallPlan::VIRTUAL )
+			func = (asPWORD)(*(void***)obj)[func >> 2];
+	}
+
+	void *retPointer = 0;
+	if( flags & asSCallPlan::RET_ON_STACK )
+	{
+		retPointer = (void*)*(asPWORD*)args;
+		args += AS_PTR_SIZE;
+		buffer[p.retSlot] = (asQWORD)retPointer;
+	}
+	context->m_regs.objectType = (flags & asSCallPlan::TYPED) ? engine->scriptFunctions[id]->returnType.GetTypeInfo() : 0;
+
+	asQWORD *to = buffer + p.firstArg;
+	const asBYTE *src = p.src, *end = p.src + p.argCount;
+	for( ; src != end; ++src )
+		*to++ = (*src & 0x80) ? asQWORD(args[*src & 0x7F]) : *(asQWORD*)&args[*src];
+
+	if( g_checkCalls && !SameMarshalling(engine->scriptFunctions[id], obj, args, retPointer, buffer, p.total, func) )
+	{
+		fprintf(stderr, "AngelScript: the fast call of %s differs from the original\n", engine->scriptFunctions[id]->GetDeclaration(true, true, false));
+		abort();
+	}
+
+	context->m_callingSystemId = id;  // (its function only when someone asks: asCContext::CallingSystemFunction)
+	bool cppException = false;
+	asQWORD ret = 0, xmm0 = 0;
+	try
+	{
+		ret = asCallFast(buffer, p.total > 4 ? p.total - 4 : 0, func, &xmm0);
+	}
+	catch(...)
+	{
+		cppException = true;
+		context->SetException(TXT_EXCEPTION_CAUGHT);
+	}
+	context->m_callingSystemId = 0;
+	context->m_callingSystemFunction = 0;
+
+	switch( p.ret )
+	{
+	case asSCallPlan::R_QWORD:  context->m_regs.valueRegister = ret; break;
+	case asSCallPlan::R_DWORD:  *(asDWORD*)&context->m_regs.valueRegister = (asDWORD)ret; break;
+	case asSCallPlan::R_FLOAT:  *(asDWORD*)&context->m_regs.valueRegister = cppException ? 0 : (asDWORD)xmm0; break;
+	case asSCallPlan::R_DOUBLE: context->m_regs.valueRegister = cppException ? 0 : xmm0; break;
+	case asSCallPlan::R_HANDLE: context->m_regs.objectRegister = (void*)(asPWORD)ret; break;
+	case asSCallPlan::R_MEMORY:
+		// (a soft script exception: the value was returned all the same, and nobody will use it)
+		if( context->m_status == asEXECUTION_EXCEPTION && !cppException )
+		{
+			const int destruct = CastToObjectType(engine->scriptFunctions[id]->returnType.GetTypeInfo())->beh.destruct;
+			if( destruct ) engine->CallObjectMethod(retPointer, destruct);
+		}
+		break;
+	}
+
+	if( flags & asSCallPlan::CLEAN )
+		CleanCallArgs(engine, engine->scriptFunctions[id]->sysFuncIntf, args);
+	return p.popSize;
+}
+#endif
+
 int CallSystemFunction(int id, asCContext *context)
 {
 	asCScriptEngine            *engine  = context->m_engine;
+
+#ifdef AS_CALL_PLANS
+	asUINT plan = asUINT(id) < engine->callPlanIds.GetLength() ? engine->callPlanIds[id] : asUINT(asSCallPlan::UNKNOWN);
+	if( plan == asSCallPlan::UNKNOWN )
+	{
+		const asUINT known = engine->callPlanIds.GetLength();
+		if( known < engine->scriptFunctions.GetLength() )
+		{
+			engine->callPlanIds.SetLength(engine->scriptFunctions.GetLength());
+			memset(engine->callPlanIds.AddressOf() + known, 0, (engine->callPlanIds.GetLength() - known) * sizeof(asWORD));
+		}
+		plan = MakeCallPlan(engine->scriptFunctions[id], engine->scriptFunctions[id]->sysFuncIntf);
+		engine->callPlanIds[id] = asWORD(plan);
+	}
+	if( plan != asSCallPlan::SLOW )
+		return CallWithPlan(engine, id, g_plans[plan], context);
+#endif
+
 	asCScriptFunction          *descr   = engine->scriptFunctions[id];
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
@@ -862,29 +1142,7 @@ int CallSystemFunction(int id, asCContext *context)
 		if( callConv >= ICC_THISCALL && sysFunc->auxiliary == 0 )
 			args += AS_PTR_SIZE;
 
-		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
-		for( asUINT n = 0; n < cleanCount; n++, clean++ )
-		{
-			void **addr = (void**)&args[clean->off];
-			if( clean->op == 0 )
-			{
-				if( *addr != 0 )
-				{
-					engine->CallObjectMethod(*addr, clean->ot->beh.release);
-					*addr = 0;
-				}
-			}
-			else
-			{
-				asASSERT( clean->op == 1 || clean->op == 2 );
-				asASSERT( *addr );
-
-				if( clean->op == 2 )
-					engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
-
-				engine->CallFree(*addr);
-			}
-		}
+		CleanCallArgs(engine, sysFunc, args);
 	}
 
 	return popSize;

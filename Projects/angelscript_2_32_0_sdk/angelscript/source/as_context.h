@@ -171,6 +171,8 @@ public:
 
 	asCScriptFunction *m_currentFunction;
 	asCScriptFunction *m_callingSystemFunction;
+	int                m_callingSystemId;        // Overgrowth Online: or its id only, during a planned call (as_callfunc.cpp)
+	asCScriptFunction *CallingSystemFunction() const;
 
 	// The call stack holds program pointer, stack pointer, etc for caller functions
 	asCArray<size_t>    m_callStack;

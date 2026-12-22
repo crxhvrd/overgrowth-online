@@ -76,6 +76,7 @@ layout(set = 0, binding = 8, std430) readonly buffer CacheValues {
     vec4 cache_values[];
 };
 layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D gi_dir;  // the ray's direction (NRD's SH)
+layout(set = 0, binding = 11) uniform sampler2D cloud_map;
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 // The game's ambient light (raytrace.cpp's State::ambient). The level's light probes as a
 // grid: points a side (x, y, z, 1: there is one), the first point, 1 / the step; then 12
@@ -103,9 +104,15 @@ layout(push_constant) uniform Params {
                          // w 1: for DLSS Ray Reconstruction, not NRD: every pixel, written as the colour
                          // pass reads REBLUR's (SH0 YCoCg; SH1 the direction * Y), raw
     vec4 look;           // x the strength of the light a pixel receives (rt_gi_strength: the cache's stays as traced), y the colour pass's GetAmbientContrib(1), z the bounce's gain (rt_gi_bounce), w how much of the game's rasterized ambient lights the second bounce's hits (rt_gi_raster_ambient)
+    vec4 shade;          // the live clouds' shadows (envobject.frag's CloudShadow): how far the wind has moved them, 1 / the map's size, how strong
+    vec4 shade_at;       // the sun's slope, the map's middle
 } pc;
 
 const uint kAlphaTested = 1u, kEmitter = 2u, kWaterfall = 4u, kGrassMaterial = 8u;
+// (a crown of leaf cards has a stand-in for these rays: solid patches as big as what the cards' pictures cover, the
+// instance right after it, mask 0x20. Most of a card is a hole: a texture read for each one a ray crossed was most of
+// GI's cost in a wood. The crown itself, mask 0x40, is met only by the short rays that ask what a pixel shows)
+const uint kHasStandIn = 16u, kStandIn = 32u;
 const uint kNoTexture = 0xFFFFFFFFu;
 const float kCacheScale = 128.0;   // (fixed point: 1/128 of a unit of radiance)
 const float kCacheClamp = 16.0;    // (a sample's most: no overflow from a thousand pixels on one voxel)
@@ -176,7 +183,7 @@ vec2 HitUv(Material m, uint primitive, vec2 bary) {
 // A candidate on an alpha-tested mesh: solid where its alpha is 0.5 or more
 bool AlphaSolid(rayQueryEXT q) {
     Material m = materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)];
-    if (m.texture == kNoTexture) {
+    if (m.texture == kNoTexture || (m.flags & kAlphaTested) == 0u || (m.flags & kStandIn) != 0u) {
         return true;
     }
     vec2 uv = HitUv(m, uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), rayQueryGetIntersectionBarycentricsEXT(q, false));
@@ -212,18 +219,21 @@ bool IsCharacter(vec3 pos, float dist) {
 
 // The alpha-tested mesh or grass blade the pixel shows (rt_shadow.comp's Foliage): its own
 // rays pass it, or a blade's every ray met the blade itself; -1: another kind of surface
-int OwnFoliage(vec3 pos, float dist) {
+// (a crown's: its stand-in, which its rays would meet; `flags` its material's)
+int OwnFoliage(vec3 pos, float dist, out uint flags) {
+    flags = 0u;
     vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
     float span = max(0.05, dist * 0.01);
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x12u, pos - dir * span, 0.0, dir, span * 2.0);
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x52u, pos - dir * span, 0.0, dir, span * 2.0);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
         }
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
-        return rayQueryGetIntersectionInstanceIdEXT(q, true);
+        flags = materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)].flags;
+        return rayQueryGetIntersectionInstanceIdEXT(q, true) + ((flags & kHasStandIn) != 0u ? 1 : 0);
     }
     return -1;
 }
@@ -233,7 +243,7 @@ bool OnWorld(vec3 pos, float dist) {
     vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
     float span = 0.02 + dist * 0.004;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x07u, pos - dir * span, 0.0, dir, span * 2.0);
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x47u, pos - dir * span, 0.0, dir, span * 2.0);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
@@ -253,25 +263,12 @@ bool NearGrass(vec3 pos, float dist) {
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
 }
 
-// Whether the pixel shows a grass blade (instance mask 0x10), by the same short ray
-bool IsGrass(vec3 pos, float dist) {
-    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
-    float span = max(0.05, dist * 0.01);
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0x10u, pos - dir * span, 0.0, dir, span * 2.0);
-    while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
-            rayQueryConfirmIntersectionEXT(q);
-        }
-    }
-    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
-}
-
-Hit TraceClosest(vec3 origin, vec3 dir, float t_max, int own) {
+// (`own` passed; `own_solid`: it is a stand-in, solid, which no ray query would ask about)
+Hit TraceClosest(vec3 origin, vec3 dir, float t_max, int own, bool own_solid) {
     Hit h;
     h.hit = false;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xEFu, origin, 0.0, dir, t_max);  // (not grass: it casts the sun's shadow, nothing more; its alpha-tested cards were most of GI's cost in a field)
+    rayQueryInitializeEXT(q, scene, own_solid ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT, 0x2Fu, origin, 0.0, dir, t_max);  // (not grass: it casts the sun's shadow, nothing more; its alpha-tested cards were most of GI's cost in a field)
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
             rayQueryGetIntersectionInstanceIdEXT(q, false) != own && AlphaSolid(q)) {
@@ -338,7 +335,7 @@ bool Blocked(vec3 origin, vec3 dir, float t_max, uint mask) {
 // The sun's ray (rt_shadow.comp's): grass shadows only its first 1.5 m (a low sun's ray
 // crossed a whole field), and never grass (blades shading each other darkened every field)
 bool SunBlocked(vec3 origin, vec3 dir, bool grass) {
-    return Blocked(origin, dir, 10000.0, 0xFFu & ~0x10u) || (!grass && Blocked(origin, dir, 1.5, 0x10u));
+    return Blocked(origin, dir, 10000.0, 0x2Fu) || (!grass && Blocked(origin, dir, 1.5, 0x10u));
 }
 
 // A point light's ray (rt_shadow.comp's): stopped by the faces turned toward the light
@@ -346,7 +343,7 @@ bool SunBlocked(vec3 origin, vec3 dir, bool grass) {
 // of the light by its clearance
 bool LightBlocked(vec3 origin, vec3 dir, float t_max) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, 0x03u, origin, 0.0, dir, t_max);
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, 0x23u, origin, 0.0, dir, t_max);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
@@ -536,6 +533,17 @@ float LightShare(uint i, vec3 p, vec3 n, bool waterfall) {
     return dot(LightColor(i, p, n, waterfall), vec3(0.2126, 0.7152, 0.0722));
 }
 
+// What the live clouds leave of the sun there
+float CloudShadow(vec3 pos) {
+    if (pc.shade.w <= 0.0) {
+        return 1.0;
+    }
+    vec2 at = pos.xz - pc.shade_at.xy * pos.y;
+    vec2 off = abs(at - pc.shade.xy - pc.shade_at.zw) * pc.shade.z;
+    float left = mix(textureLod(cloud_map, fract((at - pc.shade.xy) * pc.shade.z), 0.0).r, 0.6, smoothstep(0.36, 0.47, max(off.x, off.y)));
+    return 1.0 - (1.0 - left) * pc.shade.w;
+}
+
 // The direct light at a hit: the sun, its shadow traced; the point lights, their shadows
 // too: one light picked by its share of their light and its ray traced (what it gives over
 // its chance of being picked, or nothing behind rock): one ray, the right light on average.
@@ -545,7 +553,7 @@ vec3 Direct(Hit h, vec3 lit_normal, inout uint seed) {
     float lambert = (h.flags & kWaterfall) != 0u ? max(0.0, 0.5 * l.y) : (h.flags & kAlphaTested) != 0u ? abs(dot(lit_normal, l)) : max(0.0, dot(lit_normal, l));
     vec3 light = vec3(0.0);
     if (pc.debug.x != 5u && lambert > 0.0 && dot(pc.sun_color.rgb, vec3(1.0)) > 0.0 && !SunBlocked(h.pos + h.normal * (0.01 + h.t * 0.001), l, (h.flags & kGrassMaterial) != 0u)) {
-        light = pc.sun_color.rgb * lambert;
+        light = pc.sun_color.rgb * lambert * CloudShadow(h.pos);
     }
     // (a level's point lights are often fill lights, placed to fake the light that bounces:
     // bounced again they light a cave as though it leaked; how much of theirs bounces is the
@@ -625,8 +633,9 @@ void main() {
     // cards is noise, half its rays went into the ground. The drawn blades sway and the RT
     // scene's stand still, so a blade's pixel may miss its card: then it's a point on no
     // surface of the scene with a grass card about it, as in rt_shadow)
-    int own = OwnFoliage(pos, dist);
-    if (own >= 0 ? IsGrass(pos, dist) : !OnWorld(pos, dist) && NearGrass(pos, dist)) {
+    uint own_flags;
+    int own = OwnFoliage(pos, dist, own_flags);
+    if (own >= 0 ? (own_flags & kGrassMaterial) != 0u : !OnWorld(pos, dist) && NearGrass(pos, dist)) {
         n = vec3(0.0, 1.0, 0.0);
     }
     uint seed = Hash(uint(p.x) + uint(p.y) * 65536u) ^ Hash(pc.info.z * 7919u + 3u);
@@ -638,7 +647,7 @@ void main() {
     if (IsCharacter(pos, dist)) {
         origin += n * 0.04 + dir * 0.04;
     }
-    Hit h = TraceClosest(origin, dir, 10000.0, own);
+    Hit h = TraceClosest(origin, dir, 10000.0, own, (own_flags & kHasStandIn) != 0u);
     if (pc.debug.x == 3u) {
         Store(q, vec3(h.hit ? 0.0 : 1.0), h.hit ? h.t : 10000.0, dir);  // (debug: white where the ray meets the sky)
         return;
@@ -654,7 +663,7 @@ void main() {
     // to it (a second ray: what that meets from the cache, or the sky). A quarter of the
     // pixels a frame always work it out and give it to the cache: enough to keep it fed, few
     // enough that the atomics don't crowd
-    bool update = checkerboard ? ((uint(q.x) + uint(q.y) + pc.info.z) & 1u) == 0u : ((uint(p.x) + uint(p.y) * 2u + pc.info.z) & 3u) == 0u;
+    bool update = checkerboard ? ((uint(q.x) + uint(q.y) * 2u + pc.info.z) & 3u) == 0u : ((uint(p.x) + uint(p.y) * 2u + pc.info.z) & 3u) == 0u;
     vec3 radiance;
     if ((h.flags & kEmitter) != 0u) {
         radiance = Albedo(h) * h.emission;
@@ -670,7 +679,7 @@ void main() {
         // rasterized ambient (its sky cube map or probes, its shadow decals) only as much as
         // rt_gi_raster_ambient asks (0 by default: none), a stand-in for the bounces after
         vec3 dir2 = Cosine(lit_normal, seed);
-        Hit h2 = TraceClosest(h.pos + h.normal * (0.01 + h.t * 0.001), dir2, 10000.0, h.instance);
+        Hit h2 = TraceClosest(h.pos + h.normal * (0.01 + h.t * 0.001), dir2, 10000.0, h.instance, (h.flags & kStandIn) != 0u);
         vec3 incoming;
         if (!h2.hit) {
             incoming = Sky(dir2);

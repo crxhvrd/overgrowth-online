@@ -265,6 +265,9 @@ struct PixelRect {
 struct PostEffects {
     TextureRef temp_screen_tex;
     TextureRef tone_mapped_tex;
+    TextureRef eye_tex[2];  // Overgrowth Online: one pixel: what the eye is used to (post #METER), this frame's and the last
+    int eye_now = 0;
+    std::string eye_level;  // (another level: from the start)
     TextureRef motion_blur_tex;  // Overgrowth Online (DLSS): the motion blur's result under an upscaler
 };
 

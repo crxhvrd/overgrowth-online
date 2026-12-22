@@ -39,6 +39,8 @@ rt_ao_range:            1.5
 rt_denoise:             1
 rt_plant_range:         25
 rt_grass:               1
+clouds:                 2
+colour_preset:          0
 rt_grass_range:         25
 rt_grass_max:           40000
 rt_light_shadows:       0

@@ -37,6 +37,7 @@
 // https://github.com/ocornut/imgui
 
 #include "imgui.h"
+#include <Testing/test_bridge.h>
 #include "imgui_impl_sdl_gl3.h"
 
 #include <imgui-1.85/implot.h>
@@ -353,6 +354,14 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
 
         io.MouseWheel = g_MouseWheel;
         g_MouseWheel = 0.0f;
+
+        // Overgrowth Online: the test bridge's mouse, in a window with neither the focus nor the real one
+        if (g_test_mouse.on) {
+            io.MousePos = ImVec2(g_test_mouse.x, g_test_mouse.y);
+            for (int i = 0; i < 3; ++i) {
+                io.MouseDown[i] = g_test_mouse.down[i];
+            }
+        }
     }
 
     // Hide OS mouse cursor if ImGui is drawing it

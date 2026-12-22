@@ -51,6 +51,7 @@ struct Allocation {
     void* ptr;
 };
 Allocation Allocate(size_t size, size_t alignment);
+void CompleteFrame(uint64_t serial);  // main thread, after Vulkan replay
 void EndFrame();  // after the swap: fences this frame's writes
 uint64_t Frame();  // the current frame (frames ended so far)
 // Overgrowth Online (GL 4.6 stage 4a): an RGBA32F buffer texture over the whole

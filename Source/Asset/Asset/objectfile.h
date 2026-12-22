@@ -72,6 +72,11 @@ class ObjectFile : public AssetInfo {
     // Overgrowth Online: <DrawRange near="60" far="180"/>, the distances it is drawn between, metres
     // (a forest tree's leaves, fewer leaves, far tree: MapGen/tree_baker). Far 0: no limit
     float draw_near, draw_far;
+    // <GiModel x="" y="" z="" r="" g="" b="">path</GiModel>: what the rays of global illumination meet in its place, solid
+    // (a crown's leaf cards are nearly all holes: a texture read for each a ray crosses); its middle from this
+    // model's, its colour's gain
+    std::string gi_model;
+    vec3 gi_offset, gi_tint;
     ModID modsource_;
 
     TextureAssetRef color_map_texture;

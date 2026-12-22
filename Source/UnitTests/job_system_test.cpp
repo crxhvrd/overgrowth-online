@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace tut {
@@ -130,14 +131,14 @@ void jobs::test<5>() {
         }
         std::atomic<int> done(0);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        Jobs::ParallelFor(128, 1, [&](int, int) {
+        Jobs::ParallelFor(128, 1, [&](int begin, int end) {
             if (Jobs::ThreadIndex() != 0) {
                 delayed = true;
                 std::this_thread::sleep_for(std::chrono::microseconds(20));
             } else if (cycle == 1) {
                 while (!delayed && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
             }
-            ++done;
+            done += end - begin;  // (with no workers the loop is one call for all of them)
         });
         ok = ok && done == 128;
         Jobs::Shutdown();
@@ -176,5 +177,85 @@ void jobs::test<6>() {
     ensure("every inline call ran whole", once && matches == 10);
     ensure("two owner loops", sample.dispatches == 2 && sample.chunks == 10 && sample.items == 38);
     ensure("counters drained", Jobs::TakeStats()[0].dispatches == 0);
+}
+
+template <>
+template <>
+void jobs::test<7>() {
+    set_test_name("bounded groups, coalesced wakes, synchronous interleave and slot reuse");
+    Jobs::Init(4);
+    Jobs::TakeStats();
+    Jobs::SetDetailedStats(true);
+    std::atomic<int> errors{0};
+    const int n = 97, rounds = 100;
+    std::vector<std::atomic<int>> hits(n * 10);
+    for (auto& hit : hits) hit = 0;
+    for (int r = 0; r < rounds; ++r) {
+        Jobs::Group pending[10];
+        for (int i = 0; i < 10; ++i) {
+            // i is a value capture in a temporary callable. The last two
+            // submissions must finish synchronously even with groups on.
+            pending[i] = Jobs::Dispatch(n, 3, [&, i](int b, int e) {
+                if (!Jobs::InJob()) ++errors;
+                for (int j = b; j < e; ++j) ++hits[i * n + j];
+            });
+            if (i >= 8 && !Jobs::Complete(pending[i])) ++errors;
+        }
+        if (!EachOnce(31, 2)) ++errors;
+        for (int i = 9; i >= 0; --i) {
+            Jobs::Group moved(std::move(pending[i]));
+            if (!Jobs::Complete(pending[i])) ++errors;
+            Jobs::Wait(moved);
+            Jobs::Wait(moved);
+            if (Jobs::Outstanding(moved)) ++errors;
+        }
+    }
+    const auto sample = Jobs::TakeStats()[0];
+    Jobs::SetDetailedStats(false);
+    Jobs::Shutdown();
+    for (auto& hit : hits) if (hit != rounds) ++errors;
+    ensure_equals("exact coverage", errors.load(), 0);
+    ensure("fallback accounted once", sample.dispatches == rounds * 11);
+    ensure("bounded", sample.groups == (Jobs::GroupsEnabled() ? rounds * 8 : 0));
+}
+
+template <>
+template <>
+void jobs::test<8>() {
+    set_test_name("group guard, nested and foreign inline execution, automatic joins and drain");
+    Jobs::Init(3);
+    std::atomic<int> chunks{0}, errors{0};
+    const int before = Jobs::Violations();
+    auto nested = [&](int, int) {
+        const auto caller = std::this_thread::get_id();
+        auto inner = Jobs::Dispatch(32, 1, [&](int b, int e) {
+            if (caller != std::this_thread::get_id() || b || e != 32 || !Jobs::InJob()) ++errors;
+            Jobs::CheckNotInJob("a group unit test");
+            ++chunks;
+        });
+        if (!Jobs::Complete(inner) || !Jobs::InJob()) ++errors;
+    };
+    {
+        auto scope = Jobs::Dispatch(20, 1, nested);
+    }
+    if (chunks != 20) ++errors;
+    std::thread other([&] {
+        auto foreign = Jobs::Dispatch(20, 1, nested);
+        if (!Jobs::Complete(foreign) || Jobs::InJob()) ++errors;
+    });
+    other.join();
+    auto old = Jobs::Dispatch(10, 1, nested);
+    Jobs::Drain();
+    if (!Jobs::Complete(old) || chunks != 31) ++errors;
+    auto pending = Jobs::Dispatch(9, 1, nested);
+    Jobs::Wait(old);  // the slot may now belong to pending
+    Jobs::Shutdown();
+    if (!Jobs::Complete(pending) || chunks != 40) ++errors;
+    Jobs::Init(0);
+    pending = Jobs::Dispatch(12, 1, nested);
+    if (!Jobs::Complete(pending) || chunks != 41) ++errors;
+    Jobs::Shutdown();
+    ensure_equals("guard counted nested work", Jobs::Violations() - before, 41);
+    ensure_equals("inline and drained", errors.load(), 0);
 }
 }  // namespace tut

@@ -118,7 +118,7 @@ void GetMipmapLevel(std::vector<GLubyte>& pixels, int target) {
     pixels = last_mipmap;
 }
 
-void ProcessCubeMap(TextureRef src_ref, TextureRef ref) {
+void ProcessCubeMap(TextureRef src_ref, TextureRef ref, bool chain = true) {
     Graphics* graphics = Graphics::Instance();
     PROFILER_GPU_ZONE(g_profiler_ctx, "Sky::ProcessCubeMap");
     // Read source cube map
@@ -159,6 +159,9 @@ void ProcessCubeMap(TextureRef src_ref, TextureRef ref) {
         graphics->BlitRenderTarget(src_face, 0, face_rect, dst_face, 0, face_rect);
     }
     graphics->PopRenderTarget();
+    if (!chain) {
+        return;
+    }
     CubemapMipChain(ref, Cubemap::SPHERE, NULL);
     if (Graphics::Instance()->vendor == _intel) {
         CubemapMipChain(ref, Cubemap::SPHERE, NULL);  // This has to be called twice on the brix for some reason
@@ -380,6 +383,98 @@ void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
     }
 }
 
+void Sky::RefreshLight(const TextureRef* land) {
+    PROFILER_GPU_ZONE(g_profiler_ctx, "Sky light");
+    Graphics* graphics = Graphics::Instance();
+    Shaders* shaders = Shaders::Instance();
+    Textures* textures = Textures::Instance();
+    const int kLiveRes = 256;
+    if (!live_cube_.valid()) {
+        live_cube_ = textures->makeCubemapTexture(kLiveRes, kLiveRes, GL_RGBA16F, GL_RGBA, Textures::MIPMAPS);
+        textures->SetTextureName(live_cube_, "Clouds::Cube");
+    }
+    const int kLevels = 7;  // (of the 128 cube map's blurred ones: 64 .. 1)
+    if (refresh_ >= 6) {
+        // (straight into the one in use, a level a frame: they differ by a breath of wind. Another texture in its place
+        // made every draw and the ray tracing's scene that names it anew: 10 ms, twice a second)
+        // (both leave the viewport at their last little target: the scene would have been drawn into that)
+        GLState plain;
+        plain.blend = false;
+        plain.cull_face = false;
+        plain.depth_test = false;
+        plain.depth_write = false;
+        graphics->setGLState(plain);
+        graphics->PushViewport();
+        if (refresh_ == 6) {
+            textures->GenerateMipmap(live_cube_);
+            ProcessCubeMap(live_cube_, original_spec_cube_map_texture_ref, false);
+        } else {
+            CubemapMipChain(original_spec_cube_map_texture_ref, Cubemap::SPHERE, NULL, refresh_ - 6);
+        }
+        graphics->PopViewport();
+        refresh_ = refresh_ == 6 + kLevels ? -1 : refresh_ + 1;
+        return;
+    }
+    GLState state;
+    state.blend = false;
+    state.cull_face = false;
+    state.depth_test = false;
+    state.depth_write = false;
+    graphics->setGLState(state);
+    graphics->PushViewport();
+    graphics->PushRenderTarget();
+    graphics->BindRenderTarget(RenderTarget().Color(live_cube_, 0, refresh_));
+    graphics->setViewport(0, 0, kLiveRes, kLiveRes);
+    const glm::mat4 proj_view = ReverseZ(glm::perspective(90.0f, 1.0f, 0.01f, 100.0f)) * CubeFaceTransform(refresh_);
+    live.DrawCubeFace((const float*)&proj_view, sky_box_model);
+    if (land != NULL && land->valid()) {  // (as RenderCubeMap has it, dimmer under a closed sky)
+        if (!sky_land_model.VBO_vertices.valid()) {
+            sky_land_model.createVBO();
+        }
+        static VertexLayout layout;
+        if (layout.Count() == 0) {
+            layout.Add("vert_coord", 0, 3);
+            layout.Add("tex_coord", 1, 2);
+        }
+        const int shader_id = shaders->returnProgram(simple_tex_3d_flipped);
+        shaders->setProgram(shader_id);
+        shaders->SetUniformVec4("color", vec4(vec3(live.GroundLight()), 1.0f));
+        const glm::mat4 mvp_mat = proj_view * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.2f, 0.0f));
+        shaders->SetUniformMat4("mvp_mat", (const GLfloat*)&mvp_mat);
+        textures->bindTexture(*land);
+        VBOContainer* vbos[2] = {&sky_land_model.VBO_vertices, &sky_land_model.VBO_tex_coords};
+        graphics->BeginVertexLayout(layout, shader_id, vbos, sky_land_model.VBO_faces.id());
+        graphics->DrawElements(GL_TRIANGLES, sky_land_model.faces.size(), GL_UNSIGNED_INT, 0);
+        graphics->EndVertexLayout();
+        graphics->ResetVertexAttribArrays();
+    }
+    graphics->PopRenderTarget();
+    graphics->PopViewport();
+    ++refresh_;
+}
+
+void Sky::UpdateLive(SceneGraph* scenegraph, const vec3& eye) {
+    if (!live.Running() || load_resources_queued || live_updated) {
+        return;
+    }
+    const int hold = config["clouds_hold"].toNumber<int>();  // (diagnostics: 1 the clouds, 2 only their light stand still)
+    if (hold == 1) {
+        return;
+    }
+    if (refresh_ >= 0 && hold == 0) {
+        RefreshLight(&land_ref_);
+    }
+    if (live.Update(eye, scenegraph->primary_light.pos, (double)game_timer.game_time + game_timer.GetInterpWeight() * game_timer.timestep) && refresh_ < 0) {
+        refresh_ = 0;
+    }
+}
+
+void Sky::DrawClouds(Camera* camera, bool after_sky) {
+    if (clouds_here != 0 && live.Running() && Natural() && !load_resources_queued && !g_debug_runtime_disable_sky_draw && live.Behind(camera->GetPos()) == after_sky) {
+        live.Draw(camera, sky_tint, clouds_here == 2);
+    }
+}
+
 static GLState GetSkyGLState() {
     GLState gl_state;
     gl_state.depth_test = true;
@@ -427,6 +522,9 @@ void Sky::Draw(SceneGraph* scenegraph) {
     shaders->SetUniformVec3("tint", sky_tint);
     shaders->SetUniformMat4("projection_view_mat", projection_view_mat);
     shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
+    if (Natural()) {
+        live.Bind(24, cam->GetPos());  // (the material maps' units elsewhere: none in the sky's shader)
+    }
     textures->bindTexture(cube_map_texture_ref);
     textures->bindTexture(original_spec_cube_map_texture_ref, 1);
     textures->bindTexture(spec_cube_map_texture_ref, 2);
@@ -457,6 +555,10 @@ void Sky::Dispose() {
     cube_map_texture_ref.clear();
     spec_cube_map_texture_ref.clear();
     original_spec_cube_map_texture_ref.clear();
+    live_cube_.clear();
+    land_ref_.clear();
+    refresh_ = -1;
+    live.Stop();
     Textures::Instance()->DeleteUnusedTextures();
     sky_dome_model.Dispose();
     sky_land_model.Dispose();
@@ -497,7 +599,8 @@ void Sky::LoadResources() {
     // Scale down skybox if using low-res textures
     int sky_box_res = kSkyBoxRes / Graphics::Instance()->config_.texture_reduction_factor();
     sky_box_res = max(kDiffuseBoxRes, sky_box_res);
-    if (Natural()) {
+    const bool moving = Natural() && LiveSky::Wanted();
+    if (Natural() && !moving) {  // (live: seen only in the land's light until the first map of clouds)
         sky_box_res *= 4;  // (2048, near the screen's sharpness; ProcessCubeMap needs it to halve down to kDiffuseBoxRes)
     }
 
@@ -565,7 +668,7 @@ void Sky::LoadResources() {
 
         cube_map_texture_ref = Textures::Instance()->makeCubemapTexture(sky_box_res, sky_box_res, GL_RGBA16F, GL_RGBA, Textures::MIPMAPS);
         Textures::Instance()->SetTextureName(cube_map_texture_ref, "Sky Cubemap");
-        spec_cube_map_texture_ref = Textures::Instance()->makeCubemapTexture(kDiffuseBoxRes, kDiffuseBoxRes, GL_RGBA, GL_RGBA, Textures::MIPMAPS);
+        spec_cube_map_texture_ref = Textures::Instance()->makeCubemapTexture(kDiffuseBoxRes, kDiffuseBoxRes, moving ? GL_RGBA16F : GL_RGBA, GL_RGBA, Textures::MIPMAPS);  // (a night's light is less than a step of 8 bits)
         Textures::Instance()->SetTextureName(spec_cube_map_texture_ref, "Sky Spec Cubemap");
         original_spec_cube_map_texture_ref = spec_cube_map_texture_ref;
     }
@@ -575,6 +678,9 @@ void Sky::BakeFirstPass() {
     if (load_resources_queued) {
         LoadResources();
         load_resources_queued = false;
+        if (Natural() && LiveSky::Wanted()) {
+            live.Start(level_name, Engine::Instance()->GetSceneGraph()->primary_light.pos);
+        }
     }
     EnvObject::hide_small = Natural();
     EnvObject::lod_band = Natural() && (!config.HasKey("lod_blend") || config["lod_blend"].toNumber<bool>()) ? 0.22f : 0.0f;
@@ -600,7 +706,10 @@ void Sky::BakeSecondPass(const TextureRef* _land_texture_ref) {
         RenderCubeMap(DRAW_LAND | DRAW_HORIZON, _land_texture_ref);
         ProcessCubeMap(cube_map_texture_ref, spec_cube_map_texture_ref);
 
-        if (!lighting_changed) {
+        if (_land_texture_ref != NULL) {
+            land_ref_ = *_land_texture_ref;
+        }
+        if (!lighting_changed && !live.Running()) {
             horizon_texture_ref.clear();
             sky_texture_ref.clear();
 
@@ -633,6 +742,12 @@ void Sky::GetShaderNames(std::map<std::string, int>& shader_names) {
     shader_names[simple_tex_3d_flipped] = 0;
     shader_names[fog] = 0;
     shader_names["natural_sky"] = 0;
+    shader_names["clouds #TILE"] = 0;
+    shader_names["clouds #CUBE"] = 0;
+    shader_names["clouds #TILE #OPEN"] = 0;
+    shader_names["clouds #MARCH"] = 0;
+    shader_names["clouds #GATHER"] = 0;
+    shader_names["clouds #LAY"] = 0;
     shader_names[shader] = SceneGraph::kFullDraw;
 }
 
