@@ -69,8 +69,6 @@ Close Overgrowth and run `uninstall.bat`. Steam's "Verify integrity of game file
 
 ## Play online
 
-<img src="Docs/Images/camp.jpg" alt="The camp, where players gather" width="100%">
-
 **Main menu > Multiplayer** has three choices: host a camp, join a game (public games, Steam friends or direct IP) and your character.
 
 A **camp** is a small level where everyone gathers as their own character. The host picks the next game on a card and starts it when the players are ready. Afterwards everyone returns to the camp, with the results on its board.
