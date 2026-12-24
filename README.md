@@ -39,7 +39,7 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 **Generated maps.** Arenas and landscapes of about a square kilometre, made in seconds: valleys, lakes, woods, mountains, canyons, fens and sea coasts. Everyone in the game gets the same one, and the next is always new.
 
-**Weather and seasons.** On those maps the days pass and the weather changes by itself, from fog and thunderstorms to snow. Every visit begins at another hour, in another season. Snow, sand and mud keep footprints, water moves around whoever walks in it, and all of it stays on the characters.
+**Weather and seasons.** On those maps the days pass and the weather changes by itself, from fog and thunderstorms to snow. Every visit begins at another hour, in another season. Snow, sand and mud keep footprints, water moves around whoever walks in it, and all of it stays on the characters. The changing weather and the seasons need Vulkan.
 
 <table>
 <tr>
@@ -54,11 +54,13 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 **Fighting.** A fourth difficulty, *Insane*, with an AI of its own. It judges timing and distance, looks after its health, uses weapons and works in groups. It doesn't read your inputs.
 
-**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Vulkan adds volumetric clouds, ray tracing, NVIDIA DLSS and AMD FSR. The game starts on OpenGL: choose Vulkan in **Settings > Screen > Renderer**, then restart it.
+**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game starts on OpenGL: choose Vulkan in **Settings > Screen > Renderer**, then restart it.
 
 **Controllers.** Xbox and PlayStation controllers work in the game and in every menu, with their own button icons and vibration. The DualSense's adaptive triggers and light bar are used too.
 
 **Everything around it.** New menus and HUD, camera views, cheats, and control over the weather, the season and the time of day from the pause menu.
+
+[Read more about each of these in the documentation.](Docs/README.md)
 
 ## Mods
 
@@ -117,6 +119,7 @@ No, only on 64-bit Windows.
 
 Only code and the project's own files are in this repository. The game's art, levels and sounds come from your copy of Overgrowth.
 
+- [Documentation](Docs/README.md): all pages, ours and Wolfire's.
 - [Compiling](COMPILING.md): Wolfire's guide to building the game. Overgrowth Online is built and tested on Windows only.
 - [Rendering](Docs/Rendering.md): the new renderer compared to the original.
 - [Networking](Docs/Networking.md): how online play works.
