@@ -6,7 +6,7 @@ The renderer is being rebuilt under the original look. Every step is checked aga
 
 | | Original Overgrowth | Overgrowth Online |
 |---|---|---|
-| Graphics API | OpenGL 3.2 | OpenGL 4.6, or Vulkan 1.3 (Settings > Screen > Renderer). If Vulkan fails to start, the game goes back to OpenGL |
+| Graphics API | OpenGL 3.2 | Vulkan 1.3 by default, or OpenGL 4.6 (Settings > Screen > Renderer). If Vulkan fails to start, the game goes back to OpenGL |
 | Platforms | Windows, macOS, Linux | Windows |
 | Graphics resources | One shared vertex array, filtering stored on each texture, hundreds of loose uniforms looked up by name | Direct state access, immutable textures, sampler objects, vertex layouts, uniform blocks with fixed bindings, per-frame data in one ring buffer |
 | Shaders | GLSL compiled by the driver; a variant missed at load time compiled during play | The same GLSL, also built to SPIR-V. On Vulkan the game's shaders ship precompiled, mods' shaders compile once and are cached, and pipelines are prepared during the menus and at level load. Compiled shaders are kept between launches |

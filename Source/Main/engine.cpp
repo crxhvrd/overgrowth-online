@@ -5610,6 +5610,12 @@ void Engine::LoadConfigFile() {
     } else {
         // If config file is found, then fill in missing values with the defaults
         Config old_config = config;
+        // Overgrowth Online 0.60.0: Vulkan is the default. Configs from before say OpenGL whether it was chosen or not: moved over
+        // once (renderer_default marks it), what is chosen from then on stays
+        if (!config.HasKey("renderer_default") && config.HasKey("renderer") && config["renderer"].str() == "gl") {
+            LOGI << "The renderer is Vulkan from now on (it was OpenGL, the old default)" << std::endl;
+            config.GetRef("renderer") = std::string("vulkan");
+        }
         config.Load(defaults_path, true);
         if (old_config != config) {
             config.Save(config_path);

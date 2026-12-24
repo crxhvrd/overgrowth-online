@@ -21,7 +21,7 @@ On generated maps and in the camp by the lake, time passes and the weather chang
 | Lying snow, puddles, wet and snowy characters | Yes | No |
 | Weather and time of day chosen by hand | Yes | A simpler version |
 
-The game starts on OpenGL. Choose Vulkan in **Settings > Screen > Renderer** and restart it. Clouds are on by default.
+Since 0.60.0 Vulkan is the default, and Clouds are on. If your game runs on OpenGL, choose Vulkan in **Settings > Screen > Renderer** and restart it. It needs a graphics card and driver with Vulkan 1.3.
 
 The original levels keep their own skies on either renderer. They have the simpler weather and no seasons.
 

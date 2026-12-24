@@ -54,7 +54,7 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 **Fighting.** A fourth difficulty, *Insane*, with an AI of its own. It judges timing and distance, looks after its health, uses weapons and works in groups. It doesn't read your inputs.
 
-**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game starts on OpenGL: choose Vulkan in **Settings > Screen > Renderer**, then restart it.
+**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game uses Vulkan where the graphics card supports it, and OpenGL otherwise. You can choose in **Settings > Screen > Renderer**.
 
 **Controllers.** Xbox and PlayStation controllers work in the game and in every menu, with their own button icons and vibration. The DualSense's adaptive triggers and light bar are used too.
 

@@ -49,6 +49,7 @@ STOCK_MODS = [("com-wolfire-arena", "0.0.1"), ("com-wolfire-drika", "1.0.0"), ("
               ("com-wolfire-timbles-therium", "rc"), ("com-wolfire-versus", "0.0.1")]
 
 DEFAULT_KEYS = {
+    "renderer_default": "1",  # (else a config with renderer: gl is moved to Vulkan once)
     "fullscreen": "0",
     "vsync": "0",
     "skip_loading_pause": "true",
