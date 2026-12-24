@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -43,7 +44,7 @@ void DeleteGeneratedArenas() {
 }
 
 std::string EnsureForestTrees() {
-    static const char* kVersion = "8";  // (change it with tree_baker.cpp or plant_baker.cpp: players' trees are then made again)
+    static const char* kVersion = "11";  // (change it with tree_baker.cpp or plant_baker.cpp: players' trees are then made again)
     const std::string write = GetWritePath(CoreGameModID), list = write + "Data/Objects/Forest/trees.json", stamp = write + "Data/Objects/Forest/version.txt";
     std::string have;
     std::ifstream(std::filesystem::u8path(stamp)) >> have;
@@ -63,6 +64,19 @@ std::string EnsureForestTrees() {
     std::filesystem::remove_all(std::filesystem::u8path(write + "Data/Models/Forest"), e);  // (with the engine's caches of the old ones)
     std::string problem;
     const std::vector<mapgen::Tree> trees = mapgen::bake_trees(game, write, &problem);
+    // (the levels stand each part by land_trees.cpp's middles: by an older bake's, a tree's far versions were 3 m off its near one)
+    for (int i = 0; i < land::TreeSpecies; ++i) {
+        for (const land::Part& p : land::trees[i].parts) {
+            for (const mapgen::Tree& tree : trees) {
+                for (const mapgen::TreePart& q : tree.parts) {
+                    const double off = std::max(std::fabs(p.centre.x - q.centre[0]), std::max(std::fabs(p.centre.y - q.centre[1]), std::fabs(p.centre.z - q.centre[2])));
+                    if (q.file == p.file && off > 0.01) {
+                        LOGE << "Forest trees: " << q.file << " is " << off << " m off land_trees.cpp's place for it" << std::endl;
+                    }
+                }
+            }
+        }
+    }
     // (flowers: the game's one wildflower under three more names, recoloured as it is drawn, DetailObjectSurface::Draw)
     char flower[kPathSize];
     if (FindFilePath("Data/Objects/Plants/Groundcover/wildflowers/blue_wildflower.xml", flower, kPathSize, kDataPaths, false) != -1) {

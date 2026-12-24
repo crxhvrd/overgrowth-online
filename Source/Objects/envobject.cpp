@@ -39,6 +39,10 @@
 #include <Graphics/particles.h>
 #include <Graphics/sky.h>
 #include <Graphics/pxdebugdraw.h>
+#include <Weather/air.h>
+#include <Weather/sway.h>
+#include <Weather/winter.h>
+#include <Water/water.h>
 #include <Graphics/detailobjectsurface.h>
 
 #include <Objects/movementobject.h>
@@ -212,7 +216,9 @@ const MaterialEvent& EnvObject::GetMaterialEvent(const std::string& the_event, c
 }
 
 bool EnvObject::hide_small = false;
+int EnvObject::water_part = 0;
 float EnvObject::lod_band = 0.0f;
+bool EnvObject::crown_thins = false;
 vec3 EnvObject::lod_shift(0.0f);
 bool EnvObject::own_centred_models = false;
 
@@ -319,6 +325,13 @@ static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, V
 
 void AfterDrawInstancesImpl();
 
+const vec4& EnvObject::WindFoot() {
+    if (ofr->wind_foot[3] == 0.0f) {
+        ofr->wind_foot = Weather::Foot(ofr->path_, Models::Instance()->GetModel(model_id_));
+    }
+    return ofr->wind_foot;
+}
+
 void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type, EnvInstanceData* shared, bool prepared) {
     if (g_debug_runtime_disable_env_object_draw_instances) {
         return;
@@ -352,6 +365,9 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     Model* model = &models->GetModel(model_id_);
     if (g_draw_collision) {
         model = &models->GetModel(GetCollisionModelID());
+    }
+    if (water_part == 1) {
+        model = Water::Grid();
     }
     Camera* cam = ActiveCameras::Get();
 
@@ -460,6 +476,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
         shaders->SetUniformMat4("prev_projection_view_mat", prev_proj_view_matrix);
         shaders->SetUniformFloat("time", timer->GetRenderTime());
+        Weather::SetWind(shaders);
         shaders->SetUniformVec3("cam_pos", cam_pos);
         if (type == Object::kFullDraw) {
             if (shadow_matrix) {
@@ -597,7 +614,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     }
 
     if (hide_small) {  // (Overgrowth Online: DrawLimits, for envobject.vert's LOD_FADE)
-        shaders->SetUniformVec4("lod_range", vec4(ofr->draw_near, ofr->draw_far, lod_band, ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f));
+        shaders->SetUniformVec4("lod_range", ofr->crown_clusters > 0 ? vec4(0.0f) : vec4(ofr->draw_near, ofr->draw_far, lod_band, ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f));  // (a crown: it thins out instead, CrownPoint)
         shaders->SetUniformVec3("lod_eye", ActiveCameras::Get()->GetPos() + lod_shift);
         static int lod_frame = 0;
         static float lod_time = -1.0f;
@@ -606,6 +623,24 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
             lod_frame = (lod_frame + 1) % 64;
         }
         shaders->SetUniformFloat("lod_frame", Temporal::Enabled() ? (float)lod_frame : 0.0f);
+    }
+
+    if (hide_small && transparent && type == Object::kFullDraw && ofr->shader_name.find("#WATER") != std::string::npos) {
+        Water::SetUniforms(shaders, water_part);
+    }
+
+    if (ofr->sways || plant_component_.get() || ofr->shader_name.find("#PLANT") != std::string::npos) {
+        shaders->SetUniformVec4("wind_foot", WindFoot());
+        shaders->SetUniformVec4("winter_leaf", Weather::WinterLeaf(ofr->color_map));
+        // (a generated tree's crown: envobject.vert, CrownPoint)
+        const bool crown = hide_small && ofr->crown_clusters > 0 && model->crown_box[3] > 0.0f && crown_thins;
+        shaders->SetUniformVec4("crown_lod", crown ? vec4(1.0f / ofr->crown_clusters, ofr->crown_share / 1.3f, ofr->crown_spread[0], ofr->crown_spread[1]) : vec4(0.0f));
+        if (crown) {
+            shaders->SetUniformVec4("crown_box", model->crown_box);
+            shaders->SetUniformVec4("crown_heart", vec4(ofr->crown_heart[0], ofr->crown_heart[1], ofr->crown_heart[2], ofr->crown_least));
+            shaders->SetUniformVec4("crown_by", vec4(1.0f / ofr->crown_by[0], 1.0f / ofr->crown_by[1], 1.0f / ofr->crown_by[2], 1.0f / ofr->crown_by[3]));
+            shaders->SetUniformVec3("crown_eye", ActiveCameras::Get()->GetPos() + lod_shift);
+        }
     }
 
     int vertex_version_major, vertex_version_minor, fragment_version_major, fragment_version_minor;
@@ -1250,6 +1285,13 @@ void EnvObject::UpdateBoundingSphere() {
     vec3 radius_vec = box_.dims * 0.5f;
     sphere_radius_ = length(transform_.GetRotatedvec3(radius_vec));
     sphere_center_ = GetTranslation();
+    if (ofr.valid() && ofr->crown_clusters > 0) {
+        // (a generated tree's crown: about its middle, the one point its near and far versions share. Each model lies about its own box's middle,
+        // up to 4 m from the next one's, and by that some elms were gone, or there twice, as one version took over from another)
+        const vec3 heart = transform_ * vec3(ofr->crown_heart[0], ofr->crown_heart[1], ofr->crown_heart[2]);
+        sphere_radius_ += distance(sphere_center_, heart);
+        sphere_center_ = heart;
+    }
     if (scenegraph_) scenegraph_->EnvChanged(this);
 }
 
@@ -1498,11 +1540,17 @@ bool EnvObject::Load(const std::string& type_file) {
 
             LoadModel();
 
+            if (ofr->crown_clusters > 0) {
+                Models::Instance()->GetModel(model_id_).ReadCrown();
+            }
             if (!ofr->wind_map.empty()) {
                 if (Models::Instance()->GetModel(model_id_).LoadAuxFromImage(ofr->wind_map) == false) {
                     LOGE << "Failed to acceptably load AuxFromImage " << ofr->wind_map << " for envobject " << type_file << std::endl;
                     ret = false;
                 }
+            }
+            if (ofr->crown_clusters > 0) {
+                Models::Instance()->GetModel(model_id_).PackCrown();
             }
 
             base_color_tint = ofr->color_tint;

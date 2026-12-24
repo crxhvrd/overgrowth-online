@@ -71,10 +71,14 @@ enum WeatherKind {
     kWeatherClear,
     kWeatherHeaps,
     kWeatherTowers,
-    kWeatherOvercast
+    kWeatherOvercast,
+    kWeatherMist
 }
 
-const array<string> kWeatherNames = {"The level's own", "Cloudy", "Rain", "Storm", "Snow", "Blizzard", "Clear sky", "Fair weather", "Towering clouds", "Overcast"};
+const array<string> kWeatherNames = {"The level's own", "Cloudy", "Rain", "Storm", "Snow", "Blizzard", "Clear sky", "Fair weather", "Towering clouds", "Overcast", "Morning mist"};
+
+// The weather that changes by itself (Source/Weather/fronts.h, Name)
+const array<string> kFrontNames = {"fair", "high ice clouds", "overcast", "rain", "broken clouds", "towering clouds", "a storm", "clearing up"};
 
 // "06:30"
 string WeatherClock(float hour) {

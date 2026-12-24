@@ -28,6 +28,7 @@
 #include <Asset/Asset/texture.h>
 
 #include <Math/vec3.h>
+#include <Math/vec4.h>
 #include <Graphics/palette.h>
 #include <Game/detailobjectlayer.h>
 
@@ -77,6 +78,15 @@ class ObjectFile : public AssetInfo {
     // model's, its colour's gain
     std::string gi_model;
     vec3 gi_offset, gi_tint;
+    // <Crown clusters="" share="" .../>: a crown whose clusters of leaves go one by one with the distance while the rest grow
+    // (tree_baker.cpp, crown_of): how many the whole crown has, what share of them this model has
+    int crown_clusters;
+    float crown_share, crown_least;  // (the least that is left of them, however far off)
+    float crown_by[4];      // how much larger they are across and up, how far in they were pulled across and up (tree_baker.cpp, grown)
+    float crown_heart[3];   // the crown's middle in this model
+    float crown_spread[2];  // how wide a cluster is to how wide the crown is, squared: across, up
+    vec4 wind_foot;  // Overgrowth Online: where the plant it is, or is of, stands and how tall it is (Weather::Foot; w 0: not known yet, or no plant)
+    bool sways;      // (the wood of a generated tree: #SWAYS)
     ModID modsource_;
 
     TextureAssetRef color_map_texture;

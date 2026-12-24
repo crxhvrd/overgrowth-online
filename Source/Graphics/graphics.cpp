@@ -255,6 +255,9 @@ void Graphics::setColorMask(const bool red, const bool green, const bool blue, c
 }
 
 void Graphics::setSimpleShadows(const bool val) {
+    if (initialized && g_simple_shadows == val && cascade_shadow_depth_ref.valid() == (!val && g_level_shadows)) {
+        return;  // (Overgrowth Online: every setting changed in a menu comes here; the maps are right already)
+    }
     g_simple_shadows = val;
     if (initialized) {
         InitScreen();
@@ -1979,6 +1982,9 @@ void Graphics::InitScreen() {
     }
 
     SetUpShadowTextures();
+    // (Overgrowth Online: what the screen's and the shadows' textures replaced. The same resolution
+    // skips the clean-up above, and each time left two shadow maps in graphics memory)
+    textures->DeleteUnusedTextures();
 
     if (first_load) {
         textures->setWrap(GL_REPEAT);
@@ -2282,6 +2288,15 @@ void Graphics::CheckForWindowResize() {
 }
 
 void Graphics::SetFullscreen(FullscreenMode::Mode val) {
+    // Overgrowth Online: every setting changed in a menu comes here; only another mode, or
+    // another monitor, makes the screen again
+    static int s_monitor = -1;
+    if (initialized && val == currentFullscreenType && (s_monitor == -1 || s_monitor == config_.target_monitor())) {
+        s_monitor = config_.target_monitor();
+        config_.SetFullscreen(val);
+        return;
+    }
+    s_monitor = config_.target_monitor();
     VkFrame::Sync();
     config_.SetFullscreen(val);
 
@@ -2417,8 +2432,10 @@ void Graphics::SetDetailObjectLowres(bool val) {
 }
 
 void Graphics::SetDetailObjectsReduced(bool val) {
+    // (Overgrowth Online: only where it changed. Any setting read again made all the grass anew in one frame, 43 ms: a freeze with
+    // each change of the season or weather in the menu, user 12-24)
+    g_detail_objects_reduced_dirty = g_detail_objects_reduced_dirty || val != g_detail_objects_reduced;
     g_detail_objects_reduced = val;
-    g_detail_objects_reduced_dirty = true;
 }
 
 void Graphics::SetDetailObjectShadows(bool val) {
@@ -2534,7 +2551,7 @@ static struct {
     std::chrono::steady_clock::time_point start;
 } g_menu_warm;
 
-void Graphics::VulkanMenuWarmUp() {
+void Graphics::VulkanMenuWarmUp(bool at_start) {
     if (!UseVulkan()) {
         return;
     }
@@ -2551,10 +2568,10 @@ void Graphics::VulkanMenuWarmUp() {
         // are only taken, about 2 ms of each frame at most. Stopped (mods or files changed):
         // started again for the rest
         if (!shaders->Preparing()) {
-            shaders->StartPreparing(Shaders::ProgramList(todo.begin() + next, todo.end()));
+            shaders->StartPreparing(Shaders::ProgramList(todo.begin() + next, todo.end()), at_start);
         }
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        while (next < todo.size() && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2)) {
+        while (next < todo.size() && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(at_start ? 12 : 2)) {
             const std::pair<std::string, uint32_t>& p = todo[next];
             const Shaders::PreparedState state = shaders->Prepared(p.first);
             if (state == Shaders::kPreparing) {
@@ -2569,11 +2586,11 @@ void Graphics::VulkanMenuWarmUp() {
             shaders->StopPreparing();
             LOGI << "Vulkan: " << todo.size() << " programs ready "
                  << (int)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_menu_warm.start).count()
-                 << " ms after the menu came up" << std::endl;
+                 << (at_start ? " ms after the start" : " ms after the menu came up") << std::endl;
         }
         return;
     }
-    VkDraw::StartWarmUp();  // (once; again after a level's load stopped it part way)
+    VkDraw::StartWarmUp(at_start);  // (once; again after a level's load stopped it part way)
     VkDraw::DrainWarmUp();
     if (VkDraw::WarmUpDone()) {
         VkCompile::CleanUp();  // (once)

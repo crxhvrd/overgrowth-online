@@ -24,6 +24,7 @@
 #pragma once
 
 #include <Math/vec2.h>
+#include <Weather/season.h>
 #include <Math/vec4.h>
 
 #include <Asset/Asset/objectfile.h>
@@ -126,6 +127,7 @@ const unsigned batch_size = 40;
 struct BatchModel {
     bool created;
     float height;                 // The height is important for controlling how embedded it is in the base surface
+    float floor = 0.0f;           // The model's lowest point, which the draw puts at 0
     VBOContainer vboc;            // The vbo containing the batch vertex, normal, and uv information
     VBOContainer vboc_el;         // The vbo containing the batch triangle indices
     unsigned instance_num_faces;  // The number of faces in each instance, so we can control how many instances we draw
@@ -181,10 +183,15 @@ class DetailObjectSurface {
     float picked_planes[6][4] = {};
     float picked_fov = -1.0f;
     float picked_time = -1.0f;
+    float evicted_time = -1.0f;
     int occluder_generation = 0;  // (Overgrowth Online: which props its grass was placed around)
     bool double_sided;
     bool merged_patch = false;  // (Overgrowth Online: its model is many blades in one mesh: IsBladePatch)
-    bool big_plant = false;     // (a plant over 1.5 m across: out of the RT scene, as a merged patch is)
+    bool baked_patch = false;  // (the generated maps': cards stand farther off, it needn't)
+    bool big_plant = false;     // (a plant over 1.5 m across: out of the RT prepass, as a merged patch is)
+    bool filler = false;        // (the generated maps' tufts and leaves a hand high: out of the RT scene too)
+    Weather::Grows grows = Weather::kAlways;
+    bool leafy = false;  // (Weather::Leafy)
     bool is_plant = false;  // (Overgrowth Online: grass and ground cover; thinned far out)
 
    public:
@@ -200,6 +207,10 @@ class DetailObjectSurface {
     void Cluster();
     // (depth_only: the depth prepass's, its cut-out alone: Overgrowth Online RT traces from it)
     void Draw(const mat4 &transform, DetailObjectShaderType shader_type, vec3 color_tint, const TextureRef &light_cube, LightProbeCollection *light_probe_collection, SceneGraph *scenegraph, bool depth_only = false);
+    // Overgrowth Online (TAA): around the scene's detail objects: its motion attachments on, so that grass writes how the wind moves it (or
+    // the temporal pass smears it), and off again
+    static void WriteMotion(bool on);
+    static bool writes_motion;
     static TriInt GetTriInt(const vec3 &pos);
     void GetTrisInPatches(mat4 transform);
     void CalcPatchInstances(const TriInt &coords, DOPatch &patch, mat4 transform);
@@ -224,11 +235,24 @@ class DetailObjectSurface {
     int DetailModelId() const { return detail_model_id; }
     TextureRef ColorTexture() const;
     float BatchHeight() const { return bm.height; }
+    float BatchFloor() const { return bm.floor; }  // (the rays' copy goes down by it too, along its own up)
     float ViewDist() const { return view_dist; }
     void DrawDistances(float& near_dist, float& far_dist) const;  // (this frame's, the field of view in)
+    float GoneDistance() const;  // the last of it is drawn there (envobject.vert's max_distance)
     float SinkDistanceLimit() const;  // zero for plants, otherwise the denominator of DistanceSink
+    // (stones and such sank all the way from the eye on, and came up out of the ground as one walked up to them, user 12-23: the last stretch only)
+    static float SinkAt(float x) { return x < 0.6f ? 0.0f : (x - 0.6f) * 2.5f; }
     float DistanceSink(float d) const;                            // (as envobject.vert sinks a blade at d)
     bool DoubleSided() const { return double_sided; }
     bool MergedPatch() const { return merged_patch; }
-    bool RtLeftOut() const { return merged_patch || big_plant; }  // (not in the RT prepass or scene: it takes its ground's light)
+    bool IsPlant() const { return is_plant; }
+    bool IsLeafy() const { return leafy; }
+    float Stands() const { return Weather::Stands(grows); }  // (flowers, seed heads and ferns: how many at this time of the year)
+    bool Stone() const { return !is_plant && !merged_patch; }     // (stands still and has no holes: a solid thing to the rays, not grass)
+    bool RtLeftOut() const { return merged_patch || big_plant; }  // (not in the RT prepass: it takes its ground's light)
+    bool RtFiller() const { return filler; }                      // (nor in the RT scene)
+    bool Solid() const { return baked_patch; }                    // (every blade its own mesh, no holes in its picture)
+    TextureRef BaseColorTexture() const { return base_color_ref.valid() ? base_color_ref->GetTextureRef() : TextureRef(); }
+    vec4 AverageColor() const;                                    // (as its draw has it; w how much of its ground's colour it takes)
+    float Overbright() const { return overbright; }
 };

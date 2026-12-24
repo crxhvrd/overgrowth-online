@@ -95,25 +95,25 @@ Assignment("Hold @crouch@ to crouch and move quietly.", ShiftSneak()),
 Assignment("Press @crouch@ while moving to roll. Rolling is useful for putting out fires or quickly picking up weapons.", ShiftRoll()),
 Assignment("Press @crouch@ in the air to flip. Try different directions, but be careful how you land!", ShiftFlip()),
 Assignment("Jump into a wall to wall-run, then press @jump@ or @crouch@ to jump or flip off of it.", WallJump()),
-Assignment("Hold the Right Mouse Button while close to a ledge to grab it, then move towards it to climb up.", LedgeGrab()),
+Assignment("Hold @grab@ while close to a ledge to grab it, then move towards it to climb up.", LedgeGrab()),
 
 Assignment("There is now an enemy in the middle of the training area.", SendInEnemy("rabbit")),
-Assignment("Hold Left Mouse Button near the enemy to attack. Your attack changes based on your distance, which direction you're moving, and whether you're crouching.", AnyAttack()),
+Assignment("Hold @attack@ near the enemy to attack. Your attack changes based on your distance, which direction you're moving, and whether you're crouching.", AnyAttack()),
 Assignment("Perform a rabbit kick by attacking while in the air close to the enemy. This is your most powerful attack, but also the most dangerous and difficult.", LegCannon()),
-Assignment("Hold Right Mouse Button and sneak behind the enemy unnoticed to choke them.", ChokeHold()),
+Assignment("Hold @grab@ and sneak behind the enemy unnoticed to choke them.", ChokeHold()),
 
 Assignment("The enemy can now block your attacks. Vary your attacks to break through his guard!", ActivateEnemy()),
-Assignment("When your attack is blocked or dodged, you are vulnerable to throws. Attack the enemy and press Right Mouse Button at the right moment to escape from his throw.", ThrowEscape()),
+Assignment("When your attack is blocked or dodged, you are vulnerable to throws. Attack the enemy and press @grab@ at the right moment to escape from his throw.", ThrowEscape()),
 
-Assignment("Click the Right Mouse Button to block incoming attacks. You can even block while lying on the ground!", BlockAttack()),
+Assignment("Press @grab@ to block incoming attacks. You can even block while lying on the ground!", BlockAttack()),
 Assignment("When knocked over, you can press @crouch@ to quickly roll to your feet. Don't let enemies hit you while you're down.", RollFromGround()),
-Assignment("If you keep holding Right Mouse Button after a block, you can attempt a throw.", ReverseAttack()),
+Assignment("If you keep holding @grab@ after a block, you can attempt a throw.", ReverseAttack()),
 Assignment("Defeat the enemy five times, however you like!", AttackCountDown()),
 //Assignment("WEAPONS:", Delay(3.0f)),
 Assignment("There's now a knife in the center of the training area. Hold @drop@ near the knife to pick it up. This also works while flipping or rolling!", PickUpKnife()),
 Assignment("Sheathe and unsheathe weapons with the @item@ key.", SheatheKnife()),
-Assignment("Cut the enemy by holding Left Mouse Click while in cutting range.", KillWolfSharp()),
-Assignment("Grab the enemy from behind by pressing Right Mouse Click and press Left Mouse Click or @drop@ to perform a quick and silent execution.", KnifeGrabExecution()),
+Assignment("Cut the enemy by holding @attack@ while in cutting range.", KillWolfSharp()),
+Assignment("Grab the enemy from behind by pressing @grab@ and press @attack@ or @drop@ to perform a quick and silent execution.", KnifeGrabExecution()),
 Assignment("When an enemy is nearby, throw the knife with @drop@.", KnifeThrow()),
 Assignment("The enemy now has your knife! Without a weapon, you can't block sharp attacks. Try dodging by standing still, and then suddenly moving backwards or to the side.", Dodge()),
 Assignment("After dodging, you can throw the enemy and take their weapon.", ReverseAttackArmed()),
@@ -130,6 +130,7 @@ string bottomText = "Press '@slow@' to skip to the next item. Press @quit@ to op
 
 string InsertKeysToString( string text )
 {
+    if(UsingController() && text.findFirst("Move the mouse") == 0) text = "Move " + ControllerIcon(17) + text.substr(14);
     for( uint i = 0; i < text.length(); i++ ) {
         if( text[i] == '@'[0] ) {
             for( uint j = i + 1; j < text.length(); j++ ) {
@@ -137,7 +138,10 @@ string InsertKeysToString( string text )
                     string first_half = text.substr(0,i);
                     string second_half = text.substr(j+1);
                     string input = text.substr(i+1,j-i-1);
-                    string middle = GetStringDescriptionForBinding("key", input);
+                    // (Overgrowth Online: the device in the hand)
+                    bool pad = UsingController();
+                    if(pad && input == "slow") input = "scoreboard";
+                    string middle = GetStringDescriptionForBinding(pad ? "gamepad_0" : "key", input);
 
                     text = first_half + middle + second_half;
                     i += middle.length();
@@ -150,7 +154,7 @@ string InsertKeysToString( string text )
 }
 
 void Init(string _levelName) {
-    bottomText = InsertKeysToString(bottomText);
+
 
     ActivateKeyboardEvents();
     levelName = _levelName;
@@ -195,7 +199,7 @@ class LugaruGUI : AHGUI::GUI {
         AHGUI::Divider@ footer = footerBackground.addDivider( DDBottomRight,  DOVertical, ivec2( AH_UNDEFINEDSIZE, 300 ) );
         footer.setName("footer");
         footer.setVeritcalAlignment(BACenter);
-        DisplayText(DDTop, footer, 8, bottomText, footerTextSize, vec4(0,0,0,1));
+        DisplayText(DDTop, footer, 8, InsertKeysToString(bottomText), footerTextSize, vec4(0,0,0,1));
         if(showBorders){
             footer.setBorderSize( 10 );
             footer.setBorderColor( 0.0, 0.0, 1.0, 0.6 );
@@ -213,7 +217,7 @@ class LugaruGUI : AHGUI::GUI {
         footer.clear();
         footer.clearUpdateBehaviors();
         footer.setDisplacement();
-        DisplayText(DDTop, footer, 8, bottomText, footerTextSize, vec4(1,1,1,1));
+        DisplayText(DDTop, footer, 8, InsertKeysToString(bottomText), footerTextSize, vec4(1,1,1,1));
     }
     void AddInstruction(){
 		AHGUI::Divider@ container = root.addDivider( DDTop,  DOVertical, ivec2( AH_UNDEFINEDSIZE, 400 ) );
@@ -229,7 +233,7 @@ class LugaruGUI : AHGUI::GUI {
         AHGUI::Divider@ header = container.addDivider( DDCenter,  DOVertical, ivec2( AH_UNDEFINEDSIZE, AH_UNDEFINEDSIZE ) );
         header.setName("header");
         header.setVeritcalAlignment(BACenter);
-        DisplayText(DDTop, header, 8, bottomText, assignmentTextSize, vec4(0,0,0,1));
+        DisplayText(DDTop, header, 8, InsertKeysToString(bottomText), assignmentTextSize, vec4(0,0,0,1));
 
         if(showBorders){
             header.setBorderSize( 10 );

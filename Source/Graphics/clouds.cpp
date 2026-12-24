@@ -18,6 +18,7 @@
 #include <Internal/config.h>
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
+#include <Weather/air.h>
 #include <Logging/logdata.h>
 #include <Math/vec2math.h>
 #include <Math/vec3math.h>
@@ -47,6 +48,7 @@ const char* kCubeShader = "clouds #CUBE";
 const char* kShadeShader = "clouds #SHADE";
 const int kShadeSize = 512, kShadeParts = 8;  // the shadows' map, drawn a slice a frame
 const float kShadeWide = 4096.0f;             // ... metres
+const float kShadeLow = 0.25f;                // as low as the sun gets for their shapes (its sine: about 14 degrees)
 const float kShadeDark = 0.86f;               // how much of the sun a thick cloud takes (a fight goes on under it)
 
 int Quality() {
@@ -72,8 +74,8 @@ void Smooth(const TextureRef& t) {
 }
 
 // Which of the two lights the clouds: the sun until it is gone for them too, 2 km up, a little after sunset
-vec3 Beam(const vec3& star) {
-    return star[1] > -0.05f ? star : star * -1.0f;
+vec3 Beam(const vec3& star, const vec3& moon) {
+    return star[1] > -0.05f ? star : normalize(vec3(moon[0], std::max(moon[1], 0.03f), moon[2]));  // (SetMoment: a moon that is down gives none)
 }
 
 const LiveSky* g_motion = NULL;  // drawn this frame, for BindMotion
@@ -116,6 +118,7 @@ void LiveSky::Start(const std::string& level_name, const vec3& level_sun) {
     }
     level_ = level_name;
     shade_part_ = -1;
+    shade_placed_ = false;
     noon_ = vec3(level_sun[0], 0.0f, level_sun[2]);
     noon_ = length(noon_) < 0.01f ? vec3(0.0f, 0.0f, 1.0f) : normalize(noon_);
 
@@ -125,6 +128,7 @@ void LiveSky::Start(const std::string& level_name, const vec3& level_sun) {
         seed = seed * 31 + (unsigned char)c;
     }
     auto pick = [&](int n, float from, float to) { return from + (to - from) * CloudNoise::Unit(CloudNoise::Hash(seed, (uint32_t)n, 5, 71)); };
+    seed_ = seed;
     own_ = Weather();
     own_.cover = pick(1, 0.34f, 0.62f);
     own_.kind = pick(2, 0.40f, 0.66f);
@@ -133,8 +137,14 @@ void LiveSky::Start(const std::string& level_name, const vec3& level_sun) {
     own_.wind = pick(5, 6.0f, 14.0f);
     const float turn = pick(6, 0.0f, 6.2831853f);
     wind_dir_ = vec2(std::cos(turn), std::sin(turn));
-    drift_ = vec2(pick(7, 0.0f, 40000.0f), pick(8, 0.0f, 40000.0f));
+    drift_ = drift_start_ = vec2(pick(7, 0.0f, 40000.0f), pick(8, 0.0f, 40000.0f));
     growth_ = 0.0f;
+    season_ = -1;
+    since_ = 0.0;
+    forecast_.Begin(seed, {own_.cover, own_.kind, own_.base, own_.dark, own_.streaks, own_.wind}, 1, 0.0);
+    minutes_ = config.HasKey("weather_skip") ? config["weather_skip"].toNumber<float>() : 0.0;  // (diagnostics: from later on)
+    changing_ = joined_ = sweeps_ = false;
+    line_ = age_ = 0.0f;
     want_ = shown_ = from_ = to_ = own_;
     change_ = 1.0f;
 }
@@ -144,6 +154,7 @@ void LiveSky::Stop() {
         Textures::Instance()->PinUnit(TEX_CLOUD_SHADE, false);
     }
     running_ = false;
+    ::Weather::Clear();
     shadows_ = Shade();
     shade_map_.clear();
     shade_part_ = -1;
@@ -161,6 +172,22 @@ void LiveSky::Stop() {
 }
 
 void LiveSky::SetWeather(const std::string& words) {
+    if (words.compare(0, 9, "changing ") == 0) {
+        float brightness = 1.0f, minutes = -1.0f, since = -1.0f;
+        int season = -1;
+        const int n = sscanf(words.c_str() + 9, "%f %f %d %f", &brightness, &minutes, &season, &since);
+        changing_ = true;
+        want_.brightness = brightness >= 0.0f && brightness <= 2.0f ? brightness : 1.0f;
+        if (n >= 2 && minutes >= 0.0f && minutes < 1e5f && std::fabs(minutes - minutes_) > 1.0 / 60.0) {
+            minutes_ = minutes;  // (a second apart is nothing at the clouds)
+        }
+        // (told by the host since when: every PC then thinks up the same weather; else from now on)
+        if (n >= 3 && season >= 0 && season <= 3 && (season != season_ || (since >= 0.0f && std::fabs(since - since_) > 0.02))) {
+            NewSeason(season, since >= 0.0f ? since : age_ < 5.0f && minutes_ < 1.0 ? 0.0 : minutes_);
+        }
+        return;
+    }
+    changing_ = joined_ = false;
     Weather w;
     if (sscanf(words.c_str(), "%f %f %f %f %f %f %f", &w.cover, &w.kind, &w.base, &w.dark, &w.streaks, &w.wind, &w.brightness) != 7) {
         w = own_;
@@ -179,9 +206,92 @@ void LiveSky::SetWeather(const std::string& words) {
     want_ = w;
 }
 
+void LiveSky::SetSun(const std::string& words) {
+    vec3 sun, moon;
+    if (sscanf(words.c_str(), "%f %f %f %f %f %f", &sun[0], &sun[1], &sun[2], &moon[0], &moon[1], &moon[2]) != 6) {
+        return;
+    }
+    const float a = length(sun), b = length(moon);
+    if (a > 0.5f && a < 2.0f && b > 0.5f && b < 2.0f) {
+        told_star_ = sun / a;
+        told_moon_ = moon / b;
+        told_ = 0.5f;
+    }
+}
+
+// (a half moon gives far less than half of it: moon.as has the same)
+static float PhasePower(const vec3& star, const vec3& moon) {
+    return std::pow(std::max(0.0f, std::min(1.0f, 0.5f - 0.5f * dot(star, moon))), 1.6f);
+}
+
+float LiveSky::MoonPower() const {
+    return PhasePower(star_, moon_);
+}
+
+// Another season, another forecast. From the sky as it is they go over to it as from any other weather
+void LiveSky::NewSeason(int season, double since) {
+    season_ = season;
+    since_ = std::floor(since * 100.0) / 100.0;
+    forecast_.Begin(seed_, {own_.cover, own_.kind, own_.base, own_.dark, own_.streaks, own_.wind}, season, since_);
+    joined_ = sweeps_ = false;
+}
+
+std::string LiveSky::FrontWords() {
+    if (!changing_) {
+        return std::string();
+    }
+    Fronts::Now n = forecast_.At(minutes_);
+    if (!joined_) {  // (its clouds have yet to gather: no rain before them, and the light stays as it is until they are half there: -1)
+        n.rain = 0.0f;
+        n.sun = SameClouds(to_, want_) && change_ > 0.5f ? n.sun : -1.0f;
+    }
+    char words[160];
+    snprintf(words, sizeof(words), "%.4f %.3f %d %.3f %.2f %.2f %d %d %.2f %.2f", minutes_, n.rain, n.storm ? 1 : 0, n.sun, wind_dir_[0] * n.wind, wind_dir_[1] * n.wind, (int)n.name, (int)n.next, n.next_in, since_);
+    return words;
+}
+
+// The sky as the forecast has it. From another weather it first changes the usual way to what the forecast has (false until then)
+bool LiveSky::Follow(bool at_once) {
+    const Fronts::Now n = forecast_.At(minutes_);
+    auto weather = [](const Fronts::Sky& s) {
+        Weather w;
+        w.cover = s.cover;
+        w.kind = s.kind;
+        w.base = s.base;
+        w.dark = s.dark;
+        w.streaks = s.streaks;
+        w.wind = s.wind;
+        return w;
+    };
+    const Weather from = weather(n.from), to = weather(n.to);
+    const vec2 blown = wind_dir_ * (float)n.blown;
+    if (!joined_) {
+        const Weather& nearer = n.here < 0.5f ? from : to;
+        if (!at_once && (change_ < 1.0f || !SameClouds(to_, nearer) || (n.change > 0.0f && n.change < 1.0f))) {
+            const float brightness = want_.brightness;
+            want_ = nearer;
+            want_.brightness = brightness;
+            return false;
+        }
+        joined_ = true;
+        // (there from the start: where they are on every PC)
+        drift_from_ = at_once ? drift_start_ : drift_ - blown;
+        growth_from_ = at_once ? 0.0f : growth_ - (float)n.grown;
+    }
+    from_ = from;
+    to_ = to;
+    change_ = n.change;
+    sweeps_ = n.sweeps && n.change < 1.0f;
+    line_ = n.line;
+    Between(n.here);
+    drift_ = drift_from_ + blown;
+    growth_ = growth_from_ + (float)n.grown;
+    return true;
+}
+
 void LiveSky::Ease(float seconds) {
     if (change_ < 1.0f) {
-        if (!SameClouds(want_, to_) && SameClouds(want_, from_)) {
+        if (!sweeps_ && !SameClouds(want_, to_) && SameClouds(want_, from_)) {
             std::swap(from_, to_);  // (back again: from where it is)
             change_ = 1.0f - change_;
         }
@@ -193,7 +303,13 @@ void LiveSky::Ease(float seconds) {
         to_ = want_;
         change_ = 0.0f;
     }
-    const float k = Smooth(0.0f, 1.0f, change_);
+    // (a front left on its way goes on over the horizon)
+    sweeps_ = sweeps_ && change_ > 0.0f && change_ < 1.0f;
+    line_ = Fronts::Line(change_);
+    Between(sweeps_ ? Fronts::Here(line_) : Smooth(0.0f, 1.0f, change_));
+}
+
+void LiveSky::Between(float k) {
     auto between = [k](float a, float b) { return a + (b - a) * k; };
     shown_.cover = between(from_.cover, to_.cover);
     shown_.kind = between(from_.kind, to_.kind);
@@ -249,16 +365,30 @@ bool LiveSky::Update(const vec3& eye, const vec3& sun, double time) {
             }
         }
     }
-    Ease(passed);
-    drift_ += wind_dir_ * (shown_.wind * passed);
-    growth_ += passed * (0.8f + 2.2f * shown_.kind);
+    minutes_ += passed / 60.0;
+    // (a player who comes later has the others' sky at once, behind the loading screen)
+    if (!changing_ || !Follow(!filled_ || age_ < 5.0f)) {
+        Ease(passed);
+        drift_ += wind_dir_ * (shown_.wind * passed);
+        growth_ += passed * (0.8f + 2.2f * shown_.kind);
+    }
+    age_ += passed;
+    passed_ = passed;
+    ::Weather::Update(passed, wind_dir_ * shown_.wind, changing_ ? minutes_ : -1.0, [this](double minutes) { return forecast_.At(minutes).rain; });
 
-    // (a flash of lightning swings the light about for a moment: the clouds aren't lit from there)
-    const vec3 star = normalize(want_.brightness < 0.5f ? sun * -1.0f : sun);
-    if (filled_ && dot(star, star_) < 0.998f && sun_held_ < 0.8f) {
+    // (a flash of lightning swings the light about for a moment: the clouds aren't lit from there. The hour itself never jumps,
+    // weather.as)
+    const bool told = told_ > 0.0f;
+    told_ -= passed;
+    const vec3 star = told ? told_star_ : normalize(want_.brightness < 0.5f ? sun * -1.0f : sun);
+    if (!told && filled_ && dot(star, star_) < 0.98f && sun_held_ < 0.8f) {
         sun_held_ += std::max(passed, 0.001f);
     } else {
+        // (degrees a frame, evened out)
+        const float turned = std::acos(std::max(-1.0f, std::min(1.0f, dot(star, star_)))) * 57.29578f;
+        star_turns_ += ((filled_ && turned < 12.0f ? turned : 0.0f) - star_turns_) * 0.1f;
         star_ = star;
+        moon_ = told ? told_moon_ : star * -1.0f;
         Turn();
         sun_held_ = 0.0f;
     }
@@ -274,44 +404,44 @@ bool LiveSky::Update(const vec3& eye, const vec3& sun, double time) {
         Map& m = maps_[next_];
         m.drift = drift_;
         m.eye = vec3(eye[0], 2.0f, eye[2]);  // (from the ground: the land has the light of this one)
+        m.ground = Ground(drawn_);
         ++turn_;
         tile_ = 0;
     }
-    // (maps twice as often while the weather changes: smaller steps from one to the next)
-    const int count = first ? kTiles : std::min(kTiles - tile_, change_ < 1.0f ? 2 : 1);
+    // (maps more often while the weather changes or the sun hurries, about one a degree: smaller steps from one to the next)
+    const int hurry = std::max(change_ < 1.0f ? 2 : 1, std::min(4, (int)std::ceil((float)kTiles * star_turns_)));
+    const int count = first ? kTiles : std::min(kTiles - tile_, hurry);
     DrawTiles(tile_, count);
     tile_ += count;
     if (tile_ < kTiles) {
         return false;
     }
     tile_ = 0;
-    const int spare = last_;
     last_ = first ? next_ : now_;
     now_ = next_;
-    next_ = spare;
-    if (first) {
-        // (one map to begin with, twice: last_ was a spare too)
-        filled_ = true;
-        next_ = 0;
-        while (next_ == now_) {
-            ++next_;
-        }
+    filled_ = true;
+    // (the one that isn't seen. It was "the last one's": with one map for both to begin with, one of the three was never used
+    // again, and the tiles went into a map on the screen: squares in a sky that changed fast, user 12-23)
+    next_ = 0;
+    while (next_ == now_ || next_ == last_) {
+        ++next_;
     }
     return true;
 }
 
-// The whole night sky goes round one pole with the hour, as from the Earth: the sun's arc (weather.as, WeatherArc: 65 degrees up at noon) is the
-// sky's equator from 25 degrees south, the sun at the September equinox, the full moon across from it. So the galaxy's centre is overhead at
-// dusk and sets in the west about midnight; Orion's side of the sky rises after it
+// The whole night sky goes round one pole with the hour, as from the Earth: the sun's arc at the equinox (weather.as,
+// WeatherArc: 45 degrees up at noon) is the sky's equator from 45 degrees south; the sun stands off it by the time of year, the moon
+// by its age (moon.as)
 void LiveSky::Turn() {
-    const float kNoon = 1.134f;
+    const float kNoon = 0.7854f;
     const vec3 up(0.0f, 1.0f, 0.0f), side = normalize(cross(up, noon_)), high = noon_ * std::cos(kNoon) + up * std::sin(kNoon);
-    const vec3 north = noon_ * std::sin(kNoon) - up * std::cos(kNoon);  // the sky's north pole (under the horizon; the south one: 25 degrees up)
+    const vec3 north = noon_ * std::sin(kNoon) - up * std::cos(kNoon);  // the sky's north pole (under the horizon; the south one: 45 degrees up)
     // (0 h of right ascension: across from the sun, on that arc)
     const float along = std::atan2(-dot(star_, high), dot(star_, side));
     const vec3 zero = side * -std::cos(along) + high * std::sin(along), six = cross(north, zero);
     static const float kGalaxy[3][3] = {{-0.0548755604f, -0.8734370902f, -0.4838350155f}, {0.4941094279f, -0.4448296300f, 0.7469822445f}, {-0.8676661490f, -0.1980763734f, 0.4559837762f}};
     for (int i = 0; i < 3; ++i) {
+        pole_ = north;
         stars_[i] = zero * kGalaxy[i][0] + six * kGalaxy[i][1] + north * kGalaxy[i][2];
     }
 }
@@ -389,6 +519,9 @@ LiveSky::Moment LiveSky::Now() const {
     m.growth = growth_;
     m.drift = drift_;
     m.star = star_;
+    m.moon = moon_;
+    m.sweeps = sweeps_;
+    m.line = line_;
     return m;
 }
 
@@ -408,10 +541,43 @@ void LiveSky::DrawShade(const vec3& eye) {
         textures->SetTextureName(shade_map_, "Clouds::Shade");
         shade_part_ = -1;
     }
-    // (whichever is over the land; as low as a tenth of the way up: below, the shadows would be from beyond the horizon)
-    vec3 sun = star_[1] >= 0.0f ? star_ : star_ * -1.0f;
-    sun[1] = std::max(sun[1], 0.1f);
-    const vec2 slope(sun[0] / sun[1], sun[2] / sun[1]), middle = vec2(eye[0], eye[2]) - slope * eye[1] - drift_;
+    // (whichever is over the land)
+    const bool by_moon = star_[1] < 0.0f, changes = by_moon != by_moon_;
+    by_moon_ = by_moon;
+    vec3 sun = by_moon ? moon_ : star_;
+    const float up = sun[1];
+    sun[1] = std::max(up, kShadeLow);
+    const vec2 slope(sun[0] / sun[1], sun[2] / sun[1]);
+    // The clouds are more than a kilometre up: from there the turning sun would sweep their shadows over the land, twenty metres a
+    // second at 30 degrees and two hundred at 10 (user 12-23). So a shadow keeps its cloud: it goes with the wind, and the sun only
+    // slants it, about its own middle. Where they belong is found anew when the sun has stood still for a while, or is on the horizon
+    const float body = shown_.base + 250.0f;
+    const bool dark = up < 0.01f || changes;
+    if (!shade_placed_) {
+        shade_ground_ = eye[1];
+    }
+    const vec2 belongs = slope * (body - shade_ground_);
+    const float moved = length(slope - shade_slope_);
+    shade_slope_ = slope;
+    shade_still_ = moved > 1e-6f ? 0.0f : shade_still_ + passed_;
+    if (!shade_placed_) {
+        shade_off_ = belongs;
+        shade_gone_ = 0.0f;
+        shade_placed_ = true;
+        shade_part_ = -1;
+    } else if (dark) {
+        shade_off_ = belongs;
+    }
+    // (they fade out where they are and in where they belong)
+    const bool away = shade_still_ > 1.5f && length(shade_off_ - belongs) > 40.0f;
+    const bool fades = away || shade_gone_ > 0.0f;
+    shade_gone_ = std::max(0.0f, std::min(1.0f, shade_gone_ + (away ? 1.0f : -1.0f) * passed_ / 2.0f));
+    if (away && shade_gone_ >= 1.0f) {
+        shade_off_ = belongs;
+    }
+    // (heights count from the ground here: the slant doesn't move the land's own part either)
+    const vec2 start = drift_ - slope * shade_ground_;
+    const vec2 middle = vec2(eye[0], eye[2]) - slope * eye[1] - start;
     const Moment now = Now();
     GLState state;
     state.blend = false;
@@ -422,13 +588,17 @@ void LiveSky::DrawShade(const vec3& eye) {
     graphics->PushViewport();
     graphics->PushRenderTarget();
     graphics->BindRenderTarget(shade_map_);
-    const bool all = shade_part_ < 0;
+    const bool all = shade_part_ < 0 || fades;
     const int high = all ? kShadeSize : kShadeSize / kShadeParts;
     graphics->setViewport(0, all ? 0 : shade_part_ * high, kShadeSize, (all ? 0 : shade_part_ * high) + high);
     const int shader = shaders->returnProgram(kShadeShader);
     shaders->setProgram(shader);
     shaders->SetUniformVec3("sun_dir", sun);
     shaders->SetUniformVec4("shade_map", vec4(middle[0], middle[1], kShadeWide / (float)kShadeSize, kShadeWide));
+    // (a low sun comes through many clouds: no single shadows then, the same mean light everywhere)
+    const float mean = 1.0f - 0.8f * shown_.cover, low = 1.0f - Smooth(0.04f, 0.22f, up);
+    const vec2 off = shade_off_ - slope * body;
+    shaders->SetUniformVec4("shade_from", vec4(off[0], off[1], mean, std::max(Smooth(0.0f, 1.0f, shade_gone_), low * 0.85f)));
     SetMoment(now, eye, 0.0f, 0.0f);
     DrawQuad(shader);
     graphics->PopRenderTarget();
@@ -437,15 +607,15 @@ void LiveSky::DrawShade(const vec3& eye) {
 
     // (a closed sky has no single shadows: the level's sunlight is less then, weather.as)
     const float closed = Smooth(0.72f, 1.0f, shown_.cover);
-    shadows_.shade[0] = drift_[0];
-    shadows_.shade[1] = drift_[1];
+    shadows_.shade[0] = start[0];
+    shadows_.shade[1] = start[1];
     shadows_.shade[2] = 1.0f / kShadeWide;
     shadows_.shade[3] = config["clouds_shadows"].toNumber<bool>() || !config.HasKey("clouds_shadows") ? kShadeDark * (1.0f - closed) : 0.0f;
     shadows_.at[0] = slope[0];
     shadows_.at[1] = slope[1];
     shadows_.at[2] = middle[0];
     shadows_.at[3] = middle[1];
-    shadows_.mean = 1.0f - 0.8f * shown_.cover;
+    shadows_.mean = mean;
     textures->bindTexture(shade_map_, TEX_CLOUD_SHADE);
     textures->PinUnit(TEX_CLOUD_SHADE, true);
 }
@@ -476,13 +646,19 @@ void LiveSky::SetMoment(const Moment& m, const vec3& eye, float size, float step
     const float moon = config.HasKey("clouds_moon") ? config["clouds_moon"].toNumber<float>() : 0.015f;  // (diagnostics)
     const float up = m.star[1];
     shaders->SetUniformVec3("star", m.star);
-    shaders->SetUniformVec2("star_power", vec2(up > -0.32f ? std::exp(2.7f * (1.0f - Smooth(-0.17f, 0.03f, up))) : 0.0f, moon * (1.0f - Smooth(-0.15f, 0.02f, up))));
+    const float night = 1.0f - Smooth(-0.15f, 0.02f, up), by_moon = moon * night * PhasePower(m.star, m.moon);
+    shaders->SetUniformVec3("moon", m.moon);
+    shaders->SetUniformVec4("star_power", vec4(up > -0.32f ? std::exp(2.7f * (1.0f - Smooth(-0.17f, 0.03f, up))) : 0.0f, m.moon[1] > -0.12f ? by_moon : 0.0f, night, by_moon * Smooth(0.0f, 0.10f, m.moon[1])));
     shaders->SetUniformVec3("eye", eye);
     // (the two overlap: the sky doesn't clear in between)
     const bool changing = m.change < 1.0f;
     const Weather &a = changing ? m.from : m.to, &b = m.to;
-    shaders->SetUniformVec4("cloud_one", vec4(a.cover, a.kind, a.base, changing ? Smooth(0.1f, 1.0f, m.change) : 0.0f));
-    shaders->SetUniformVec4("cloud_other", vec4(b.cover, b.kind, b.base, changing ? 1.0f - Smooth(0.0f, 0.9f, m.change) : 1.0f));
+    shaders->SetUniformVec4("cloud_one", vec4(a.cover, a.kind, a.base, changing && !m.sweeps ? Smooth(0.1f, 1.0f, m.change) : 0.0f));
+    shaders->SetUniformVec4("cloud_other", vec4(b.cover, b.kind, b.base, changing ? (m.sweeps ? 0.0f : 1.0f - Smooth(0.0f, 0.9f, m.change)) : 1.0f));
+    // (a front: how far each is gone depends on the place, weather_front.glsl)
+    const bool front = changing && m.sweeps;
+    shaders->SetUniformVec4("cloud_front", front ? vec4(wind_dir_[0], wind_dir_[1], m.line, 1.0f / Fronts::kWide) : vec4(0.0f));
+    shaders->SetUniformVec2("cloud_darks", vec2(a.dark, b.dark));
     shaders->SetUniformVec4("cloud_shape", vec4(w.cover, w.kind, w.base, w.dark));
     shaders->SetUniformVec4("cloud_wind", vec4(m.drift[0], m.drift[1], wind_dir_[0], wind_dir_[1]));
     shaders->SetUniformVec4("cloud_more", vec4(w.streaks, m.growth, size, steps));
@@ -511,7 +687,7 @@ void LiveSky::DrawTiles(int first, int count) {
         graphics->BindRenderTarget(with ? m.texture : m.open);
         const int shader = shaders->returnProgram(with ? kTileShader : kOpenShader);
         shaders->setProgram(shader);
-        shaders->SetUniformVec3("sun_dir", Beam(drawn_.star));
+        shaders->SetUniformVec3("sun_dir", Beam(drawn_.star, drawn_.moon));
         shaders->SetUniformFloat("turn", (float)(turn_ & 63));
         SetMoment(drawn_, m.eye, (float)size, 44.0f);
         for (int i = first; i < first + count; ++i) {
@@ -607,7 +783,7 @@ void LiveSky::Draw(Camera* camera, const vec3& tint, bool alone) {
         const int shader = shaders->returnProgram(kMarchShader);
         shaders->setProgram(shader);
         const Moment now = Now();
-        shaders->SetUniformVec3("sun_dir", Beam(star_));
+        shaders->SetUniformVec3("sun_dir", Beam(star_, moon_));
         shaders->SetUniformFloat("turn", (float)(frame_ & 63));
         shaders->SetUniformVec4("gather", gather);
         SetViews();
@@ -648,7 +824,10 @@ void LiveSky::Draw(Camera* camera, const vec3& tint, bool alone) {
         // (what the frame's jitter adds to a place in the picture)
         shaders->SetUniformVec4("lay", vec4((float)width, (float)height, (plain.entries[8] - proj.entries[8]) * 0.5f, (plain.entries[9] - proj.entries[9]) * 0.5f));
         SetViews();
+        shaders->SetUniformVec3("star", star_);
         shaders->SetUniformInt("among", among_ ? 1 : 0);
+        ::Weather::SetFlashes(shaders, view_.eye);
+        shaders->SetUniformFloat("flash_day", Smooth(-0.10f, 0.30f, star_[1]));
         textures->bindTexture(whole_[whole_now_], 0);
         textures->bindTexture(whole_far_[whole_now_], 1);
         textures->bindTexture(graphics->screen_depth_tex, 2);
@@ -712,6 +891,8 @@ void LiveSky::Bind(int unit, const vec3& eye) {
     }
     shaders->SetUniformFloat("live_blend", (float)tile_ / (float)kTiles);
     shaders->SetUniformVec4("live_star", vec4(star_, 1.0f - Smooth(-0.22f, -0.06f, star_[1])));
+    shaders->SetUniformVec4("live_moon", vec4(moon_, MoonPower()));
+    shaders->SetUniformVec3("live_pole", pole_);
     shaders->SetUniformVec3("stars_x", stars_[0]);
     shaders->SetUniformVec3("stars_y", stars_[1]);
     shaders->SetUniformVec3("stars_z", stars_[2]);
@@ -732,7 +913,10 @@ void LiveSky::DrawCubeFace(const float* mvp, Model& box) {
     const int shader = shaders->returnProgram(kCubeShader);
     shaders->setProgram(shader);
     shaders->SetUniformMat4("mvp_mat", mvp);
-    Textures::Instance()->bindTexture(maps_[now_].texture, 0);
+    // (between the two as the screen has them)
+    Textures::Instance()->bindTexture(maps_[last_].texture, 0);
+    Textures::Instance()->bindTexture(maps_[now_].texture, 1);
+    shaders->SetUniformFloat("live_blend", (float)tile_ / (float)kTiles);
     static VertexLayout layout;
     if (layout.Count() == 0) {
         layout.Add("vert_coord", 0, 3);
@@ -744,9 +928,44 @@ void LiveSky::DrawCubeFace(const float* mvp, Model& box) {
     graphics->ResetVertexAttribArrays();
 }
 
+::Weather::Skies LiveSky::Above() const {
+    ::Weather::Skies s;
+    s.seed = seed_;
+    s.star = star_;
+    s.foot = shown_.base;
+    s.clock = age_;
+    if (!changing_) {
+        const ::Weather::Air& air = ::Weather::Now();
+        const float storm = air.storm && air.rain > 0.25f ? 1.0f : 0.0f;
+        s.storm = [storm](const vec2&) { return storm; };
+        return s;
+    }
+    const Fronts::Now n = forecast_.At(minutes_);
+    s.clock = minutes_ * 60.0;
+    s.foot = n.storm_to ? n.to.base : n.storm_from ? n.from.base : shown_.base;
+    const float from = joined_ && n.storm_from ? 1.0f : 0.0f, to = joined_ && n.storm_to ? 1.0f : 0.0f;
+    if (n.sweeps && n.change < 1.0f) {  // (it flashes beyond the hills before the storm is here, and when it has gone)
+        const vec2 way = wind_dir_;
+        const float line = n.line;
+        s.storm = [from, to, way, line](const vec2& at) {
+            const float come = std::max(0.0f, std::min(1.0f, (line - (at[0] * way[0] + at[1] * way[1])) / Fronts::kWide + 0.5f));
+            return from + (to - from) * come;
+        };
+    } else {
+        const float now = from + (to - from) * n.here;
+        s.storm = [now](const vec2&) { return now; };
+    }
+    return s;
+}
+
 float LiveSky::GroundLight() const {
-    const float closed = std::max(0.0f, std::min(1.0f, (drawn_.between.cover - 0.45f) / 0.5f));
+    const float k = (float)tile_ / (float)kTiles;
+    return maps_[last_].ground * (1.0f - k) + maps_[now_].ground * k;
+}
+
+float LiveSky::Ground(const Moment& m) {
+    const float closed = std::max(0.0f, std::min(1.0f, (m.between.cover - 0.45f) / 0.5f));
     // (in step with SetMoment's: the sun on the land, then the dusk's sky, then the moon)
-    const float up = drawn_.star[1], light = std::max(0.008f, Smooth(-0.12f, 0.40f, up));
-    return light * (1.0f - closed * (0.45f + 0.30f * drawn_.between.dark));
+    const float up = m.star[1], light = std::max(0.008f, Smooth(-0.12f, 0.40f, up));
+    return light * (1.0f - closed * (0.45f + 0.30f * m.between.dark));
 }

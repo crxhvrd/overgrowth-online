@@ -73,6 +73,18 @@
 #define TEX_PBR_LAYERS 25    // ... the layers', an array
 #define TEX_NIGHT_SKY 27     // Overgrowth Online: 27-29, the live sky's night (LiveSky::Bind, envobject #SKY #NATURAL)
 #define TEX_CLOUD_SHADE 26   // Overgrowth Online: the live clouds' shadows (LiveSky, envobject #NATURAL)
+#define TEX_SNOW 31          // Overgrowth Online: the snow about the camera (Source/Weather/snow.h)
+#define TEX_SNOW_FAR 32      // ... and far from it
+#define TEX_MEADOW 33        // Overgrowth Online: how the grass about the camera is pushed over (Source/Weather/meadow.h)
+#define TEX_WATER_MAP 34     // Overgrowth Online: the water (Source/Water): where it is, how high the waves are and how thick the ice,
+#define TEX_WATER_NOW 35
+#define TEX_WATER_WAVES 36   // ... 36-38 the waves, middle, short, long
+#define TEX_WATER_NEAR 39    // ... and what moves in it about the camera
+#define TEX_SAND 40          // Overgrowth Online: what is pressed into the sand about the camera (Source/Weather/sand.h)
+#define TEX_ROUGH 41         // ... and the ground's finer relief there (Source/Weather/rough.h)
+#define TEX_LAST_PICTURE 42  // Overgrowth Online: the last frame and its depth (last_frame.h)
+#define TEX_LAST_DEPTH 43
+#define TEX_FOG 30           // Overgrowth Online: the fog's volume (Source/Weather/fogbank.cpp)
 #define TEX_RT_GI_SH1 23    // ... and its SH1 (the colour pass resolves the two with its own normals)
 
 //-----------------------------------------------------------------------------
@@ -81,7 +93,7 @@
 namespace PhoenixTextures {
 const unsigned int INVALID_ID = UINT_MAX;
 const unsigned int UNLOADED_ID = UINT_MAX - 1;
-const unsigned int _texture_units = 32;
+const unsigned int _texture_units = 44;
 
 const int _default_wrap = GL_REPEAT;
 const int _default_min = GL_LINEAR_MIPMAP_LINEAR;
@@ -379,6 +391,8 @@ class Textures {
     TextureRef makeCubemapTexture(int width, int height, GLint internal_format, GLint format, MipmapParam mipmap_param);
     TextureRef makeBufferTexture(size_t size, GLint internal_format, const void* data = NULL);
     void SetTextureName(const TextureRef& texture_ref, const char* name);
+    // Overgrowth Online: a part of a picture of floats anew, four a pixel
+    void UpdatePart(const TextureRef& texture_ref, int x, int y, int width, int height, const float* data);
 
     void DeleteUnusedTextures();
     GLuint returnTexture(const TextureRef& which);

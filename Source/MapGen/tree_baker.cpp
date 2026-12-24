@@ -179,6 +179,68 @@ std::vector<Tri> thinner(const std::vector<Tri>& all, int clusters, int want_tri
     return out;
 }
 
+// The order in which a crown's clusters go as one walks away from it, the last to go first: evenly over the crown, repeatedly the cluster
+// furthest from those already there, big ones before small
+std::vector<int> crown_order(const std::vector<Tri>& all, int clusters) {
+    std::vector<double> area_of(clusters, 0), away(clusters, 1e30); std::vector<int> count(clusters, 0), order(clusters, 0); std::vector<V3> middle(clusters); std::vector<char> kept(clusters, 0);
+    double total = 0;
+    for (const Tri& t : all) { const double a = area(t); area_of[t.cluster] += a; ++count[t.cluster]; total += a; for (const Corner& c : t.c) middle[t.cluster] = middle[t.cluster] + c.p * (1.0 / 3); }
+    for (int i = 0; i < clusters; ++i) middle[i] = count[i] ? middle[i] * (1.0 / count[i]) : middle[i];
+    const double usual = total / std::max(1, clusters);
+    for (int n = 0; n < clusters; ++n) {
+        int best = -1; double most = -1;
+        for (int i = 0; i < clusters; ++i) if (!kept[i]) {
+            const double worth = count[i] ? std::min(away[i], 1e6) * std::sqrt(std::min(2.0, area_of[i] / usual)) / std::sqrt(1 + count[i] / 12.0) : -0.5;
+            if (worth > most) { most = worth; best = i; }
+        }
+        kept[best] = 1; order[best] = n;
+        for (int i = 0; i < clusters; ++i) away[i] = std::min(away[i], len(middle[i] - middle[best]));
+    }
+    return order;
+}
+
+// The clusters of a crown that are still there where `share` of them are, each as much larger about its own middle as covers for the rest.
+// The game shrinks them away one by one and lets the others grow (envobject.vert, CrownPoint), so where this one takes over from a fuller one
+// both look the same. Its texture's u carries each cluster's place in the order (Model::CrownClusters takes it off again)
+// The larger they are, the nearer the crown's own middle they stand: else the tree swelled as one walked away from it. `spread`: how wide a
+// cluster is to how wide the crown is, squared (as their leaf is spread about the middles: that stays the same). Where the clusters are so large
+// that this isn't enough, all of it shrinks
+struct Crowned { V3 heart; double across = 0, up = 0; };  // (apart: a fir is far taller than it is wide)
+
+Crowned crown_spread(const std::vector<Tri>& all, int clusters) {
+    std::vector<double> area_of(clusters, 0); std::vector<V3> middle(clusters); std::vector<int> count(clusters, 0); double total = 0, in[2] = {}, out[2] = {};
+    for (const Tri& t : all) { area_of[t.cluster] += area(t); ++count[t.cluster]; for (const Corner& c : t.c) middle[t.cluster] = middle[t.cluster] + c.p * (1.0 / 3); }
+    Crowned k;
+    for (int i = 0; i < clusters; ++i) if (count[i]) { middle[i] = middle[i] * (1.0 / count[i]); k.heart = k.heart + middle[i] * area_of[i]; total += area_of[i]; }
+    k.heart = k.heart * (1.0 / std::max(total, 1e-9));
+    for (int i = 0; i < clusters; ++i) if (count[i]) { const V3 d = middle[i] - k.heart; out[0] += (d.x * d.x + d.z * d.z) * area_of[i]; out[1] += d.y * d.y * area_of[i]; }
+    for (const Tri& t : all) for (const Corner& c : t.c) { const V3 d = c.p - middle[t.cluster]; in[0] += (d.x * d.x + d.z * d.z) * area(t) / 3; in[1] += d.y * d.y * area(t) / 3; }
+    k.across = in[0] / std::max(out[0], 1e-9); k.up = in[1] / std::max(out[1], 1e-9);
+    return k;
+}
+
+// (envobject.vert's CrownPoint has the same: change both)
+struct Grown { double size, in; };
+Grown grown(double spread, double grow) {
+    const double in = std::sqrt(std::max(0.25, 1 - (grow * grow - 1) * spread)), all = std::sqrt((1 + spread) / (in * in + grow * grow * spread));
+    return {grow * all, in * all};
+}
+
+std::vector<Tri> crown_of(const std::vector<Tri>& all, int clusters, const std::vector<int>& order, const Crowned& crown, double share, double grow) {
+    const Grown a_by = grown(crown.across, grow), u_by = grown(crown.up, grow);
+    std::vector<int> count(clusters, 0); std::vector<V3> middle(clusters);
+    for (const Tri& t : all) { ++count[t.cluster]; for (const Corner& c : t.c) middle[t.cluster] = middle[t.cluster] + c.p * (1.0 / 3); }
+    std::vector<Tri> out;
+    for (const Tri& t : all) if (order[t.cluster] + 0.5 < share * clusters) {
+        const V3 m = middle[t.cluster] * (1.0 / count[t.cluster]);
+        Tri a = t;
+        const V3 h = crown.heart, d = m - h;
+        for (Corner& c : a.c) c.p = h + V3{d.x * a_by.in + (c.p.x - m.x) * a_by.size, d.y * u_by.in + (c.p.y - m.y) * u_by.size, d.z * a_by.in + (c.p.z - m.z) * a_by.size}, c.u += 2.0 * order[t.cluster];
+        out.push_back(a);
+    }
+    return out;
+}
+
 // A crown is lit as one round thing, not as a heap of cards: normals mostly outward
 void round_light(std::vector<Tri>* tris, double how_much) {
     const Box b = box_of(*tris); const V3 c = b.middle() - V3{0, (b.hi.y - b.lo.y) * 0.2, 0};
@@ -225,7 +287,7 @@ struct Wanted { const char* name; const char* prefab; };
 const Wanted kTrees[] = {
     {"elm_small", "elm_small"}, {"elm_large", "elm_large"}, {"elm_dead", "elm_dead"}, {"fir_tree", "fir_tree"}, {"fir_tree_sparse", "fir_tree_sparse"}, {"fir_tree_capped", "fir_tree_capped"},
     {"fir_dead", "fir_dead"}, {"pine", "temperate/med_dirty_pineneedles"}, {"lugaru_tree", "lugaru_tree"}};
-const int kMid = 60, kFar = 180;  // metres: where the fewer leaves, and the far tree, begin
+const int kMid = 120, kAway = 280, kFar = 280;  // metres: where the fewer leaves, and the fewest, begin; how far the smaller boughs go
 
 }  // namespace
 
@@ -308,8 +370,11 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
         const V3 gi_middle = box_of(gi).middle();
         for (Tri& t : gi) for (Corner& k : t.c) k.p = k.p - gi_middle;
         written = written && write_obj(out + "/Data/Models/Forest/" + tree.name + "_gi.obj", gi);
+        std::string crown_tag; const Crowned spread = crown_spread(crown->tris, crown->clusters);
         auto with_gi = [&](std::string xml, const V3& c) {
             const V3 d = gi_middle - c;
+            const V3 h = spread.heart - c;
+            xml.insert(xml.rfind("</Object>"), crown_tag + " spread=\"" + fmt("%.6f", spread.across) + "\" spread_up=\"" + fmt("%.6f", spread.up) + "\" x=\"" + fmt("%.4f", h.x) + "\" y=\"" + fmt("%.4f", h.y) + "\" z=\"" + fmt("%.4f", h.z) + "\"/>\n");
             xml.insert(xml.rfind("</Object>"), "\t<GiModel x=\"" + fmt("%.4f", d.x) + "\" y=\"" + fmt("%.4f", d.y) + "\" z=\"" + fmt("%.4f", d.z) + "\"" + gain + ">Data/Models/Forest/" + tree.name + "_gi.obj</GiModel>\n");
             return xml;
         };
@@ -326,12 +391,21 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
         part("trunk", *trunk, trunk->tris, 0, 1000);  // (as far as one sees: crowns on the horizon hung in the air)
         int extra = 0;
         for (const auto& g : groups) if (&g.second != trunk && &g.second != crown && g.second.area > (g.second.plant ? crown->area * 0.1 : wood * 0.1)) part(("more" + std::to_string(++extra)).c_str(), g.second, g.second.tris, 0, kFar);
-        std::vector<Tri> leaves = crown->tris; round_light(&leaves, 0.5);
-        std::vector<Tri> mid = thinner(crown->tris, crown->clusters, std::max(250, (int)crown->tris.size() / 5), 2.2); round_light(&mid, 0.65);
-        std::vector<Tri> away = thinner(crown->tris, crown->clusters, 100, 4.0); round_light(&away, 0.8);
+        // (envobject.vert's CrownPoint: past 50 m the share of its clusters that is there falls with the distance ^ 1.85, to 0.0435 at 272 m, and
+        // those of the next 0.3 of that share are on their way out. Each of these has all that may still be seen where it begins, 4 % nearer)
+        const std::vector<int> order = crown_order(crown->tris, crown->clusters);
+        const double all_of = 1.01, mid_of = 1.3 * std::pow(50.0 / (kMid * 0.95), 1.85), least = 0.0436 * std::min(3.5, 1 + spread.across / 0.035), away_of = 1.3 * least;  // (large boughs, a fir's: with as few left as of a pine's hundreds of small ones it was a thin pale pole)
+        std::vector<Tri> leaves = crown->tris; round_light(&leaves, 0.6);  // (all three lit alike)
+        std::vector<Tri> mid = crown_of(leaves, crown->clusters, order, spread, mid_of, std::sqrt(1 / mid_of)), away = crown_of(leaves, crown->clusters, order, spread, away_of, std::sqrt(1 / away_of));
+        leaves = crown_of(leaves, crown->clusters, order, spread, all_of, 1);
+        auto crowned = [&](double share, double grow) { return "\t<Crown clusters=\"" + std::to_string(crown->clusters) + "\" share=\"" + fmt("%.5f", share) + "\" least=\"" + fmt("%.5f", least) + "\" size=\"" + fmt("%.5f", grown(spread.across, grow).size) + "\" in=\"" + fmt("%.5f", grown(spread.across, grow).in) + "\" size_up=\"" + fmt("%.5f", grown(spread.up, grow).size) + "\" in_up=\"" + fmt("%.5f", grown(spread.up, grow).in) + "\""; };
+        crown_tag = crowned(1.3, 1);
         part("leaves", *crown, leaves, 0, kMid);
-        written = written && write_text(out + "/Data/Objects/Forest/" + tree.name + "_leaves_whole.xml", with_gi(object_xml(crown->xml, "Data/Models/Forest/" + tree.name + "_leaves.obj", 0, 0), box_of(leaves).middle()));  // (the same at any distance: an arena's)
-        part("leaves_mid", *crown, mid, kMid, kFar); part("far", *crown, away, kFar, 0); part("far_only", *crown, away, 0, 0);
+        written = written && write_text(out + "/Data/Objects/Forest/" + tree.name + "_leaves_whole.xml", with_gi(object_xml(crown->xml, "Data/Models/Forest/" + tree.name + "_leaves.obj", 0, 0), box_of(leaves).middle()));  // (one model at any distance: an arena's)
+        crown_tag = crowned(mid_of, std::sqrt(1 / mid_of));
+        part("leaves_mid", *crown, mid, kMid, kAway);
+        crown_tag = crowned(away_of, std::sqrt(1 / away_of));
+        part("far", *crown, away, kAway, 0); part("far_only", *crown, away, 0, 0);
         if (!written) return stop("can't write under " + out);
         trees.push_back(tree);
     }

@@ -11,17 +11,28 @@
 #include "gameplay/cheat_lists.as"
 #include "gameplay/online_role.as"
 #include "gameplay/hud_layer.as"
+#include "gameplay/hud_art.as"
 #include "gameplay/hud.as"
 #include "camera_presets.as"
 #include "gameplay/finisher.as"
 #include "gameplay/spawn.as"
 #include "gameplay/cheats.as"
 #include "gameplay/weather.as"
+#include "gameplay/fronts.as"
+#include "gameplay/season_names.as"
+#include "gameplay/seasons.as"
+#include "gameplay/sessions.as"
+#include "gameplay/moon.as"
 
 bool menu_open = false;  // the Cheats or the Weather screen is open
+bool pause_open = false;  // those, the pause menu or the settings
 
 void Init(string level_name) {
     StorageSetInt32("cheat_menu", 0);
+    StorageSetInt32("weather_menu", 0);
+    StorageSetInt32("pause_menu", 0);
+    FrontsInit();
+    YearInit();
 }
 
 // Tell every enemy to read its settings again now, not within half a second
@@ -33,9 +44,11 @@ void NotifyBrains() {
 
 void Update(int is_paused) {
     menu_open = StorageGetInt32("cheat_menu") != 0;
+    pause_open = StorageHasInt32("pause_menu") && StorageGetInt32("pause_menu") != 0;
     CheatUpdate();
     FinisherUpdate();
-    WeatherUpdate(is_paused);
+    // (its page open: paused, the sky and the rain go on behind it, cheats_menu.as)
+    WeatherUpdate(StorageHasInt32("weather_menu") && StorageGetInt32("weather_menu") != 0 ? 0 : is_paused);
 }
 
 void ReceiveMessage(string message) {

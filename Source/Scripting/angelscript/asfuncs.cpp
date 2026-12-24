@@ -40,6 +40,7 @@
 
 #include <UserInput/keyTranslator.h>
 #include <UserInput/input.h>
+#include <Water/water.h>
 
 #include <Graphics/textures.h>
 #include <Graphics/render_backend.h>
@@ -83,6 +84,7 @@
 #include <Main/scenegraph.h>
 #include <Main/engine.h>
 
+#include <GUI/dimgui/dimgui.h>
 #include <GUI/dimgui/settings_screen.h>
 #include <GUI/IMUI/im_image.h>
 #include <GUI/gui.h>
@@ -372,6 +374,8 @@ static std::string AS_GetStringForMouseButton(int button) {
 }
 
 static std::string AS_GetStringForControllerInput(int input) {
+    std::string icon = Gamepad::Icon((ControllerInput::Input)input, Gamepad::KindOf(-1));
+    if (!icon.empty()) return icon;
     return StringFromControllerInput((ControllerInput::Input)input);
 }
 
@@ -490,7 +494,51 @@ static bool AS_IsControllerConnected() {
     return Input::Instance()->IsControllerConnected();
 }
 
+// Overgrowth Online: what a controller gives back, and which kind it is (UserInput/gamepad.h)
+static bool AS_UsingController() {
+    return Input::Instance()->UsingController();
+}
+
+static int AS_ControllerKind(int player) {
+    return Gamepad::KindOf(player);
+}
+
+static std::string AS_ControllerIcon(int input) {
+    return Gamepad::Icon((ControllerInput::Input)input, Gamepad::KindOf(-1));
+}
+
+static bool AS_ControllerHas(const std::string& what) {
+    for (auto& it : Input::Instance()->GetOpenJoysticks()) {
+        const Gamepad::Pad& pad = it.second->pad;
+        if (what == "triggers" ? pad.dualsense : what == "light" ? pad.light : what == "trigger_motors" ? pad.trigger_motors : false) return true;
+    }
+    return false;
+}
+
+static void AS_ControllerTakesBack() {
+    Input::Instance()->back_taken = 3;
+}
+
+static bool AS_ControllerBackTaken() {
+    return Input::Instance()->back_taken > 0;
+}
+
+static void AS_ControllerSwallow() {
+    Input::Instance()->SwallowController();
+}
+
 void AttachUIQueries(ASContext* context) {
+    context->RegisterGlobalFunction("bool UsingController()", asFUNCTION(AS_UsingController), asCALL_CDECL);
+    context->RegisterGlobalFunction("int ControllerKind(int player)", asFUNCTION(AS_ControllerKind), asCALL_CDECL);
+    context->RegisterGlobalFunction("string ControllerIcon(int input)", asFUNCTION(AS_ControllerIcon), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ControllerHas(const string &in what)", asFUNCTION(AS_ControllerHas), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerTakesBack()", asFUNCTION(AS_ControllerTakesBack), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ControllerBackTaken()", asFUNCTION(AS_ControllerBackTaken), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerSwallow()", asFUNCTION(AS_ControllerSwallow), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerVibrate(int player, float low, float high, float seconds)", asFUNCTION(Gamepad::Vibrate), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerVibrateTriggers(int player, float left, float right, float seconds)", asFUNCTION(Gamepad::VibrateTriggers), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerTrigger(int player, int side, int mode, float start, float end, float force, float hertz)", asFUNCTION(Gamepad::SetTrigger), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ControllerLight(int player, float r, float g, float b)", asFUNCTION(Gamepad::SetLight), asCALL_CDECL);
     context->RegisterGlobalFunction("bool GetInputDown(int controller_id, const string &in input_label)",
                                     asFUNCTION(AS_GetInputDown),
                                     asCALL_CDECL);
@@ -3313,6 +3361,11 @@ float ASGetFriction(const vec3& pos) {
     return the_scenegraph->GetMaterialFriction(pos);
 }
 
+// Overgrowth Online: paused, the sky, the weather and the particles go on (cheats_menu.as)
+void ASSetSkyRunsPaused(bool runs) {
+    Engine::Instance()->sky_runs_paused = runs;
+}
+
 void ASSetPaused(bool paused) {
     Engine::Instance()->menu_paused = paused;
     Engine::Instance()->CommitPause();
@@ -3334,6 +3387,7 @@ int ASFindFirstCharacterInGroup(int id) {
 }
 
 void AttachScenegraph(ASContext* context, SceneGraph* scenegraph) {
+    Water::Register(context);
     the_scenegraph = scenegraph;
 
     context->RegisterGlobalFunction("int GetNumCharacters()",
@@ -3388,6 +3442,7 @@ void AttachScenegraph(ASContext* context, SceneGraph* scenegraph) {
     context->RegisterGlobalFunction("bool MovementObjectExists(int id)", asFUNCTION(ASMovementObjectExists), asCALL_CDECL);
     context->RegisterGlobalFunction("bool IsGroupDerived(int id)", asFUNCTION(ASIsGroupDerived), asCALL_CDECL);
     context->RegisterGlobalFunction("void SetPaused(bool paused)", asFUNCTION(ASSetPaused), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SetSkyRunsPaused(bool runs)", asFUNCTION(ASSetSkyRunsPaused), asCALL_CDECL);
     context->RegisterGlobalFunction("int FindFirstCharacterInGroup(int id)", asFUNCTION(ASFindFirstCharacterInGroup), asCALL_CDECL);
 }
 
@@ -6382,6 +6437,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void Online_SendChatMessage(string message)", asFUNCTION(AS_Online_SendChatMessage), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_SendChatSystemMessage(string system_message)", asFUNCTION(AS_Online_SendChatSystemMessage), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_IsActive()", asFUNCTION(AS_Online_IsActive), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_NamesByHud()", asFUNCTION(NametagsByHud), asCALL_CDECL,
+                                    "This frame the script shows the other players' names itself");
     context->RegisterGlobalFunction("bool Online_IsClient(void)", asFUNCTION(AS_Online_IsClient), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_IsHosting(void)", asFUNCTION(AS_Online_IsHosting), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_SetAvatarCameraAttachedMode(bool mode)", asFUNCTION(AS_Online_SetAvatarCameraAttachedMode), asCALL_CDECL);

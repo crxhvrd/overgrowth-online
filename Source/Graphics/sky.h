@@ -27,6 +27,10 @@
 #include <Graphics/model.h>
 #include <Asset/Asset/texture.h>
 #include <Internal/datemodified.h>
+#include <Weather/falling.h>
+#include <Weather/rough.h>
+#include <Weather/sand.h>
+#include <Weather/snow.h>
 
 #include <map>
 
@@ -44,7 +48,10 @@ class Sky {
 
     // Overgrowth Online: a computed daylight sky instead of the dome's picture (natural_sky.glsl), in levels whose
     // "Custom Shader" has #NATURAL (the generated landscapes). Its sun is the level's light, in the same measure
+   public:
     static bool Natural();
+
+   private:
     void RenderNaturalFace(const float* proj_view);
     // ... and with moving clouds (clouds.h), its light brought to the land's cube map a face a frame: into live_cube_,
     // then blurred into the one in use
@@ -54,6 +61,12 @@ class Sky {
 
    public:
     LiveSky live;
+    Falling falling;  // the rain and the leaves under it
+    SnowGround snow;  // what lies of it
+    SandGround sand;  // (what is pressed into it)
+    RoughGround rough;  // the ground's finer relief about the camera
+    void DrawLeaves(class SceneGraph* scenegraph, class Camera* camera);
+    void DrawRain(class SceneGraph* scenegraph, class Camera* camera);
     void UpdateLive(SceneGraph* scenegraph, const vec3& eye);  // once a frame, before the scene
     void DrawClouds(class Camera* camera, bool after_sky);  // asked after the sky and after the opaque scene; where `clouds_here` says so
     const TextureRef& ShadeMap() const { return live.ShadeMap(); }  // the clouds' shadows (LiveSky)

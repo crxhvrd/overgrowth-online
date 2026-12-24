@@ -51,3 +51,4 @@ test/*
 !test/mods/
 Data/Levels/oo_camp_export.xml
 Tools/clouds/bin/
+Tools/camp/bin/

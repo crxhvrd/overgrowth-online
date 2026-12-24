@@ -5,6 +5,7 @@
 MusicLoad ml("Data/Music/menu.xml");
 
 IMGUI@ imGUI;
+const bool menu_fits = MenuFits(1.07f);  // (its list, down to the last button)
 int inspected = 0;
 int num_mods = 0;
 int show_nr_mods = 8;
@@ -17,8 +18,8 @@ array<ModID> current_mods;
 int last_shift_direction = 0;
 WorkshopWatcher workshopwatcher;
 
-FontSetup description_font("Cella", 27 , HexColor("#CCCCCC"), true);
-FontSetup description_error_font("Cella", 27 , HexColor("#FF9999"), true);
+FontSetup description_font("Lato-Regular", 27 , HexColor("#CFC5B3"), true);
+FontSetup description_error_font("Lato-Regular", 27 , HexColor("#FF9999"), true);
 
 class WaitingAnimation{
 	IMContainer@ parent;
@@ -319,7 +320,7 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	vec2 preview_image_size(700, 400);
 	int fadein_time = 250;
 	vec4 title_background_color(0.2f,0.2f,0.2f,1.0f);
-	vec4 background_color = vec4(0.10f,0.10f,0.10f,0.90f);
+	vec4 background_color = InkAlpha(kInkDark, 0.8f);
 	vec2 inspector_size = vec2(1400, 700);
 	vec2 buttons_size(500, 90);
 	float button_vert_offset = 10.0f;
@@ -333,7 +334,7 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	parent.append(inspector_container);
 	
 	//The main background
-	IMImage main_background( white_background );
+	IMImage main_background(kInkPlate);
 	if(fadein){
 		main_background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 	}
@@ -347,7 +348,7 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	
 	//The preview image
 	IMContainer preview_image_container(preview_image_size.x, preview_image_size.y);
-	IMImage background_preview_image(white_background);
+	IMImage background_preview_image(kInkPlate);
 	if(fadein){
 		background_preview_image.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 	}
@@ -389,7 +390,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 		configure_button_container.setZOrdering(4);
 		configure_button_text.setZOrdering(6);
 		configure_button_container.setElement(configure_button_text);
-		IMImage configure_button_background( button_background_diamond_thin );
+		IMImage configure_button_background(kInkPlate);
+		configure_button_background.setColor(InkAlpha(kInkDark, 0.72f));
 		configure_button_background.setSize(buttons_size);
 		if(fadein){
 			configure_button_background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
@@ -432,7 +434,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 
 		details_button_divider.append(details_button_text);
 		details_button_text.setZOrdering(6);
-		IMImage details_button_background( button_background_diamond_thin );
+		IMImage details_button_background(kInkPlate);
+		details_button_background.setColor(InkAlpha(kInkDark, 0.72f));
 		if(fadein){
 			details_button_background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 		}
@@ -473,7 +476,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 		waiting_anims.insertLast(Pulse(text_holder, subscribe_button_container, mod_id));
 		//waiting_anims.insertLast(Spinner(text_holder, subscribe_button_container, mod_id));
 
-		IMImage subscribe_button_background( button_background_diamond_thin );
+		IMImage subscribe_button_background(kInkPlate);
+		subscribe_button_background.setColor(InkAlpha(kInkDark, 0.72f));
 		if(fadein){
 			subscribe_button_background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 		}
@@ -518,7 +522,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
                 vote_container.setElement(image);
         		image.setZOrdering(6);
         		
-        		IMImage background( button_back_square );
+        		IMImage background(kInkPlate);
+        		background.setColor(InkAlpha(kInkDark, 0.72f));
                 vote_container.setZOrdering(3);
         		if(fadein){
         			background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
@@ -557,7 +562,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
                 vote_container.setElement(image);
         		image.setZOrdering(6);
         		
-        		IMImage background( button_back_square );
+        		IMImage background(kInkPlate);
+        		background.setColor(InkAlpha(kInkDark, 0.72f));
                 vote_container.setZOrdering(3);
         		if(fadein){
         			background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
@@ -619,7 +625,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
     		text.addMouseOverBehavior( text_color_mouse_over, "" );
     		divider.append(text);
     		text.setZOrdering(6);
-    		IMImage background( button_background_diamond_thin );
+    		IMImage background(kInkPlate);
+    		background.setColor(InkAlpha(kInkDark, 0.72f));
     		if(fadein){
     			background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
     		}
@@ -665,8 +672,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	
 	//The description background
 	float border_size = 10.0f;
-	IMImage description_background1( white_background );
-	description_background1.setColor(vec4(0.3,0.3,0.3,1.0f));
+	IMImage description_background1(kInkPlate);
+	description_background1.setColor(InkAlpha(kInkBone, 0.15f));
 	if(fadein){
 		description_background1.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 	}
@@ -674,8 +681,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	description_background1.setSize(description_container.getSize());
 	description_container.addFloatingElement(description_background1, "description_background1", vec2(0.0f));
 	
-	IMImage description_background2( white_background );
-	description_background2.setColor(vec4(0.0,0.0,0.0,1.0f));
+	IMImage description_background2(kInkPlate);
+	description_background2.setColor(kInkDark);
 	if(fadein){
 		description_background2.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 	}
@@ -753,7 +760,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	title_divider.setZOrdering(6);
 	
 	//Title background
-	IMImage title_background(brushstroke_background);
+	IMImage title_background(kInkBrush);
+	title_background.setColor(InkAlpha(kInkRust, 0.85f));
 	title_background.setZOrdering(3);
 	title_background.setClip(false);
 	title_background.setSize(vec2(title_size.x, title_size.y));
@@ -783,7 +791,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	author_divider.setZOrdering(6);
 	
 	//Author background
-	IMImage author_background(brushstroke_background);
+	IMImage author_background(kInkBrush);
+	author_background.setColor(InkAlpha(kInkRust, 0.85f));
 	author_background.setZOrdering(3);
 	author_background.setClip(false);
 	author_background.setSize(vec2(author_size.x, author_size.y));
@@ -806,7 +815,7 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	int fadein_time = 250;
 	float left_trailing_space = 20.0f;
 	vec4 background_color = vec4(0.15f,0.15f,0.15f,1.0f);
-	vec4 background_color_inspected = vec4(5.0,5.0,5.0,1.0);
+	vec4 background_color_inspected = kInkRust;
 	string validity = ModGetValidityString(mod_id);
 	string mod_path = ModGetPath(mod_id);
 	uint max_title_length = 27;
@@ -818,7 +827,8 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	mod_item_container.setElement(mod_item_divider);
 	
 	//The main background
-	IMImage main_background( button_background_flag_extended );
+	IMImage main_background(kInkPlate);
+	main_background.setColor(InkAlpha(kInkDark, 0.72f));
 	if(fadein){
 		main_background.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
 	}
@@ -827,7 +837,7 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	}
 	main_background.setZOrdering(0);
 	main_background.setClip(false);
-	main_background.addMouseOverBehavior(IMMouseOverScale( move_time, 12.0f, inQuartTween ), "");
+	main_background.addMouseOverBehavior(ink_plate_solid, "");
 	mod_item_container.addFloatingElement(main_background, "main_background", vec2(0, vertical_offset / 2.0f));
 	main_background.setSize(vec2(mod_item_width, mod_item_height));
 	
@@ -972,7 +982,7 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 }
 
 void AddModsHeader(){
-	IMContainer header_container(2560, 200);
+	IMContainer header_container(screenMetrics.GUISpace.x, 200);
 	header_container.setAlignment(CALeft, CACenter);
 	IMDivider header_divider( "header_div", DOHorizontal );
 	header_container.setElement(header_divider);
@@ -1003,7 +1013,8 @@ void AddGetMoreMods(IMDivider@ parent){
 	get_more_divider.appendSpacer(25);
 	IMText get_more_text( "Get More Mods", button_font_small );
 	get_more_text.addMouseOverBehavior( text_color_mouse_over, "" );
-	IMImage get_more_background( button_background_diamond_thin );
+	IMImage get_more_background(kInkPlate);
+	get_more_background.setColor(InkAlpha(kInkDark, 0.72f));
 	get_more_background.setSize(vec2(get_more_width, get_more_height));
 	get_more_divider.append(get_more_text);
 	get_more_container.addFloatingElement(get_more_background, "background", vec2(0,0));
@@ -1019,7 +1030,7 @@ void AddAdvanced(IMDivider@ parent){
 		IMContainer advanced_container(advanced_width, advanced_height);
 		IMText advanced_text( "Advanced", button_font_small );
 		advanced_text.setZOrdering(3);
-		IMImage advanced_background( white_background );
+		IMImage advanced_background(kInkPlate);
 		advanced_background.setSize(vec2(advanced_width, advanced_height));
 		advanced_background.setColor(button_background_color);
 		advanced_container.setElement(advanced_text);
@@ -1045,10 +1056,11 @@ void AddDeactivateAllMods(IMDivider@ parent) {
 	deactivate_mods_divider.appendSpacer(25);
 	IMText deactivate_mods_text( "Deactivate All Mods", button_font_small );
 	deactivate_mods_text.addMouseOverBehavior( text_color_mouse_over, "" );
-	IMImage deactivate_mods_background( button_background_diamond_thin );
+	IMImage deactivate_mods_background(kInkPlate);
+	deactivate_mods_background.setColor(InkAlpha(kInkDark, 0.72f));
 	deactivate_mods_background.setSize(vec2(deactivate_mods_width, deactivate_mods_height));
 	deactivate_mods_background.setClip(false);
-	deactivate_mods_background.addMouseOverBehavior(IMMouseOverScale( move_time, 12.0f, inQuartTween ), "");
+	deactivate_mods_background.addMouseOverBehavior(ink_plate_solid, "");
 	deactivate_mods_divider.append(deactivate_mods_text);
 	deactivate_mods_container.addFloatingElement(deactivate_mods_background, "background", vec2(0, vertical_offset / 2.0));
 	parent.append(deactivate_mods_container);

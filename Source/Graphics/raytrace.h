@@ -35,6 +35,8 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
 bool MaskReady();
 // ... and traces its reflections (rt_reflections: #RT_REFLECTIONS, rt_reflect.glsl)
 bool ReflectionsReady();
+// ... and a draw can send rays into this scene (whatever the player has traced: the fog's, weather_fog.frag)
+bool RaysReady();
 // ... and takes its ambient light from the traced GI (rt_gi: #RT_GI, TEX_RT_GI)
 bool GiReady();
 // The scene drawn: the next one traces again

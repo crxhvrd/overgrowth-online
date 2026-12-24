@@ -20,8 +20,8 @@ const array<string> kDyes = {
     "0.72 0.48 0.25", "0.65 0.12 0.08", "0.93 0.60 0.12", "0.22 0.44 0.23",
     "0.12 0.46 0.49", "0.15 0.27 0.60", "0.45 0.23 0.55"
 };
-FontSetup look_heading("edosz", 46, HexColor("#F2C759"), true);
-FontSetup look_hint("Cella", 32, HexColor("#D6D6D6"), true);
+FontSetup look_heading("edosz", 46, HexColor("#E3B45A"), true);
+FontSetup look_hint("Lato-Regular", 32, HexColor("#CFC5B3"), true);
 
 string CharacterPath(int species, int index) {
     return "Data/Characters/" + kCharacters[species][index].split("|")[1] + ".xml";
@@ -92,11 +92,14 @@ class CharacterPicker {
             array<string>@ parts = colors[i].split(" ");
             if(parts.length() != 3) continue;
             vec2 pos = at + vec2(490 + i*76, 14);
-            Panel(pos, vec2(62), colors[i] == value ? HexColor("#F2C759") : HexColor("#585858"));
-            IMImage chip(white_background);
+            Panel(pos, vec2(62), colors[i] == value ? HexColor("#E3B45A") : HexColor("#585858"));
+            IMImage chip(kInkPlate);
             chip.setSize(vec2(50));
             chip.setColor(vec4(atof(parts[0]), atof(parts[1]), atof(parts[2]), 1.0f));
-            if(i < kDyes.length()) chip.addLeftMouseClickBehavior(IMFixedMessageOnClick("look " + key + " " + i), "");
+            if(i < kDyes.length()) {
+                chip.addLeftMouseClickBehavior(IMFixedMessageOnClick("look " + key + " " + i), "");
+                AddControllerItem(chip, IMMessage("look " + key + " " + i));
+            }
             chip.addLeftMouseClickBehavior(button_press_sound, "");
             chip.addMouseOverBehavior(IMMouseOverScale(move_time, 6.0f, inQuartTween), "");
             root.addFloatingElement(chip, key + i, pos + vec2(6), 4);

@@ -24,6 +24,34 @@ const float kFp16Max = 65504.0;                 // (NRD_FP16_MAX: lit)
 
 layout(set = 0, binding = 0, rgba32f) uniform readonly image2D raw;  // sun, depth, AO, lights
 
+// The sun's share without the plants that aren't in the prepass or are thin (grass, ferns), beside the lamps' in one channel:
+// 2 * its 255ths + the lamps' (0 to 1)
+float PackLights(float light, float world_sun) {
+    return clamp(light, 0.0, 1.0) + 2.0 * floor(clamp(world_sun, 0.0, 1.0) * 255.0 + 0.5);
+}
+
+float LightsOf(float a) {
+    return a - 2.0 * floor(a * 0.5);
+}
+
+float WorldSunOf(float a) {
+    return floor(a * 0.5) * (1.0 / 255.0);
+}
+
+// The AO, and what plants that cast no traced shadow leave of the sun and of the ambient light (screen space), 255ths of each in one channel
+float PackDim(float ao, vec2 plants) {
+    vec3 v = floor(clamp(vec3(ao, plants), 0.0, 1.0) * 255.0 + 0.5);
+    return v.x + 256.0 * v.y + 65536.0 * v.z;
+}
+
+float AoOf(float b) {
+    return mod(b, 256.0) * (1.0 / 255.0);
+}
+
+vec2 PlantsOf(float b) {
+    return vec2(mod(floor(b * (1.0 / 256.0)), 256.0), floor(b * (1.0 / 65536.0))) * (1.0 / 255.0);
+}
+
 #if defined(PREPARE)
 
 layout(set = 0, binding = 1, rg16f) uniform readonly image2D extra;  // the sun's blocker distance, the lights' penumbra width
@@ -38,6 +66,7 @@ layout(set = 0, binding = 9, rgba16f) uniform readonly image2D gi_raw;        //
 layout(set = 0, binding = 10, rgba16f) uniform readonly image2D gi_dir;        // ... the ray's direction
 layout(set = 0, binding = 11, rgba16f) uniform writeonly image2D out_gi_sh0;  // REBLUR's inputs (REBLUR_FrontEnd_PackSh)
 layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D out_gi_sh1;
+layout(set = 0, binding = 13, rgba8) uniform writeonly image2D out_sun_translucency;  // what is left of the sun (grass lets some through)
 
 layout(push_constant) uniform Params {
     mat4 inv_view_proj;  // clip space (depth 0..1) to world, as drawn (jittered)
@@ -132,6 +161,7 @@ void main() {
         imageStore(out_normal_roughness, p, PackNormalRoughness(vec3(0.0, 1.0, 0.0), 1.0));
         imageStore(out_motion, p, vec4(0.0));
         imageStore(out_sun_penumbra, p, vec4(kFp16Max));
+        imageStore(out_sun_translucency, p, vec4(1.0));
         imageStore(out_light_penumbra, p, vec4(kFp16Max));
         imageStore(out_light_translucency, p, vec4(1.0));
         imageStore(out_ao, p, vec4(1.0));
@@ -164,21 +194,25 @@ void main() {
         // 0, as NRD has it)
         float radius = cur.r >= 1.0 ? kFp16Max : penumbra.r <= 0.0 ? 0.0 : clamp(penumbra.r * pc.params.x * 0.5, 1e-4, 32768.0);
         imageStore(out_sun_penumbra, p, vec4(radius));
+        // (each channel is denoised for itself: y all of it, z without the plants)
+        float whole = clamp(cur.r, 0.0, 1.0);
+        imageStore(out_sun_translucency, p, vec4(cur.r >= 1.0 ? 1.0 : 0.0, whole, max(whole, WorldSunOf(cur.a)), whole));
     }
     if ((pc.info.z & kLights) != 0u) {
         // (all their rays got through: lit; else the penumbra's radius, its width halved)
-        bool lit = cur.a >= 0.999;
+        float lamps = LightsOf(cur.a);
+        bool lit = lamps >= 0.999;
         imageStore(out_light_penumbra, p, vec4(lit ? kFp16Max : clamp(penumbra.g * 0.5, 1e-4, 32768.0)));
-        imageStore(out_light_translucency, p, vec4(lit ? 1.0 : 0.0, vec3(clamp(cur.a, 0.0, 1.0))));
+        imageStore(out_light_translucency, p, vec4(lit ? 1.0 : 0.0, vec3(clamp(lamps, 0.0, 1.0))));
     }
     if ((pc.info.z & kAo) != 0u) {
-        imageStore(out_ao, p, vec4(clamp(cur.b, 0.0, 1.0)));
+        imageStore(out_ao, p, vec4(AoOf(cur.b)));
     }
 }
 
 #elif defined(COMPOSITE)
 
-layout(set = 0, binding = 1, r8) uniform readonly image2D sun_shadow;
+layout(set = 0, binding = 1, rgba8) uniform readonly image2D sun_shadow;
 layout(set = 0, binding = 2, rgba8) uniform readonly image2D light_shadow;
 layout(set = 0, binding = 3, r8) uniform readonly image2D ao_out;
 layout(set = 0, binding = 4, rgba32f) uniform writeonly image2D mask;
@@ -188,7 +222,7 @@ layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D gi_final0;    //
 layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D gi_final1;
 
 layout(push_constant) uniform Params {
-    uvec4 info;  // width, height, signals denoised (kSun, kAo, kLights)
+    uvec4 info;  // width, height, signals denoised (kSun, kAo, kLights), 1: plants' shade is there
 } pc;
 
 void main() {
@@ -198,7 +232,7 @@ void main() {
     }
     vec4 cur = imageLoad(raw, p);
     if (cur.g <= 0.0) {
-        imageStore(mask, p, vec4(cur.r, cur.g, 1.0, 1.0));  // (the sky: as traced)
+        imageStore(mask, p, vec4(cur.r, cur.g, PackDim(1.0, vec2(1.0)), PackLights(1.0, 1.0)));  // (the sky: as traced)
         if ((pc.info.z & kGi) != 0u) {
             imageStore(gi_final0, p, vec4(0.0));
             imageStore(gi_final1, p, vec4(0.0));
@@ -209,21 +243,36 @@ void main() {
         imageStore(gi_final0, p, imageLoad(gi_sh0, p));
         imageStore(gi_final1, p, imageLoad(gi_sh1, p));
     }
-    float sun = cur.r;
+    float sun = cur.r, world_sun = WorldSunOf(cur.a);
     if ((pc.info.z & kSun) != 0u) {
-        float s = imageLoad(sun_shadow, p).r;
-        sun = s * s;
+        vec2 s = imageLoad(sun_shadow, p).yz;
+        sun = s.x * s.x;
+        world_sun = s.y * s.y;
     }
-    float ao = cur.b;
+    float ao = AoOf(cur.b);
     if ((pc.info.z & kAo) != 0u) {
         ao = imageLoad(ao_out, p).r;
     }
-    float light = cur.a;
+    float light = LightsOf(cur.a);
     if ((pc.info.z & kLights) != 0u) {
         float s = imageLoad(light_shadow, p).y;
         light = s * s;
     }
-    imageStore(mask, p, vec4(sun, cur.g, ao, light));
+    // (the plants' shade: each square of 4x4 pixels has all its directions)
+    vec2 plants = PlantsOf(cur.b);
+    if (pc.info.w != 0u) {
+        plants = vec2(0.0);
+        float weights = 0.0;
+        for (int i = 0; i < 16; ++i) {
+            vec4 there = imageLoad(raw, clamp(p + ivec2(i & 3, i >> 2) - 2, ivec2(0), ivec2(pc.info.xy) - 1));
+            if (abs(there.g - cur.g) <= 0.02 * cur.g) {
+                plants += PlantsOf(there.b);
+                weights += 1.0;
+            }
+        }
+        plants /= max(weights, 1.0);
+    }
+    imageStore(mask, p, vec4(sun, cur.g, PackDim(ao, plants), PackLights(light, world_sun)));
 }
 
 #endif

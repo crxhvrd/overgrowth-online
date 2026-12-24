@@ -32,6 +32,7 @@
 #include <Timing/intel_gl_perf.h>
 
 #include <Internal/timer.h>
+#include <Weather/air.h>
 #include <Main/scenegraph.h>
 
 extern SceneLight *primary_light;
@@ -226,6 +227,7 @@ void DrawBatch::SetStartState() const {
 
     if (use_time) {
         shaders->SetUniformFloat("time", game_timer.GetRenderTime());
+        Weather::SetWind(shaders);
     }
 
     if (use_light) {

@@ -20,9 +20,29 @@
 #og_version_minor 5
 
 #include "lighting150.glsl"
+#if defined(PLANT) || defined(SWAYS)
+    #include "weather_wind.glsl"
+    uniform vec4 wind_now;   // Overgrowth Online: (Weather::SetWind)
+    uniform vec4 wind_foot;  // ... where this plant stands, in its model's space, and how tall it is (Weather::Foot; #SWAYS: a tree's wood)
+#endif
+
+#if defined(WATER) && defined(NATURAL) && !defined(PARTICLE) && !defined(SIMPLE_WATER) && !defined(DEPTH_ONLY)
+    #define LIVE_WATER  // Overgrowth Online: Source/Water
+    #include "water_surface.glsl"
+#endif
 
 in vec3 vertex_attrib;
 in vec2 tex_coord_attrib;
+
+#if defined(DETAIL_OBJECT) && defined(PLANT)
+    uniform sampler2D tex31;  // Overgrowth Online: the snow about the camera (Source/Weather/snow.h)
+    uniform sampler2D tex33;  // ... and how the grass is pushed over (Source/Weather/meadow.h)
+    uniform float grass_stands;  // how many of its kind there are at this time of the year (Weather::Stands)
+    uniform vec2 grass_winter;   // Weather::Air::look; how much snow lies in the open, 0 .. 1
+    uniform sampler2D tex32;     // the snow, coarse and wide (SnowGround::kFarPlace): z how much of it comes down there
+    uniform vec4 grass_meadow;  // 1 / that map's size, where it is (x, z), 1 if any grass is
+    uniform vec4 snow_grass;  // 1 / its map's size, how much of the land it covers, the eye (x, z)
+#endif
 
 #if defined(PARTICLE)
     #ifndef INSTANCED
@@ -37,8 +57,42 @@ in vec2 tex_coord_attrib;
         in vec2 blade_root_attrib;  // (where this blade stands in the mesh: 0 but for a patch of many as one mesh)
     #endif
 #elif defined(TERRAIN)
+    #if defined(SNOW_SHELL)
+        // Overgrowth Online: the snow about the camera as a layer of its own (Source/Weather/snow.h): vertex_attrib is a place of its mesh
+        #include "weather_snow_map.glsl"
+        #include "water_ice_snow.glsl"
+        uniform vec4 snow_shell;  // where the mesh begins (x, z), a square's size, half of its width
+        uniform vec4 snow_shape;  // the eye (x, z), how deep the snow lies, 1 / the map's size
+        uniform float snow_land;  // 1 / the land's width
+        uniform vec4 snow_lake;   // (Water::Shore: where the map of the water begins, 1 / its size, below 0: there is none)
+        uniform sampler2D tex34;
+        out float snow_ice;       // 1: it lies on a lake's ice
+        out float snow_over;      // how high it is over the land
+        out float snow_out;       // above 0: the other mesh's place (one fine and near, #SNOW_FAR one coarse around it)
+        #if defined(SNOW_FAR)
+            uniform sampler2D tex32;
+        #endif
+    #elif defined(ROUGH_SHELL)
+        // Overgrowth Online: the ground's finer relief about the camera (Source/Weather/rough.h): vertex_attrib is a place of its mesh
+        #include "weather_rough.glsl"
+        uniform vec4 rough_at;     // (the map)
+        uniform vec4 rough_shell;  // where the mesh begins (x, z), a square's size, 1: the coarser one round the other
+        uniform float rough_land;  // 1 / the land's width
+        out float rough_high;      // how high it is over the land
+        out float rough_out;       // above 0: the other mesh's place
+    #elif defined(SAND_SHELL)
+        #include "weather_rough.glsl"
+        uniform vec4 rough_at;
+        // Overgrowth Online: the sand where it is pressed in (Source/Weather/sand.h): vertex_attrib is a corner of one of its tiles, y which
+        uniform sampler2D tex40;       // x how far it is pressed in, metres; y the land's height
+        uniform vec4 sand_shell;       // the map's middle, 1 / its size, how far it goes
+        uniform vec2 sand_land;        // 1 / the land's width, a place's size
+        uniform vec4 sand_tiles[64];   // where each begins
+        out float sand_down;           // how far under the land it is
+    #else
     in vec3 tangent_attrib;
     in vec2 detail_tex_coord;
+    #endif
 #elif defined(ITEM)
     in vec3 normal_attrib;
 #elif defined(SKY)
@@ -132,9 +186,6 @@ in vec2 tex_coord_attrib;
     uniform float max_distance;
     uniform float near_distance;  // (Overgrowth Online: plants thin out past it, drawn wider)
     uniform float grass_patch;  // (1: many blades in one mesh, blade_root_attrib)
-    // Overgrowth Online: characters part the grass (xyz = where, w = how far; none = 0)
-    uniform vec4 grass_pushers[8];
-    uniform int grass_pusher_count;
     uniform mat4 shadow_matrix[4];
     uniform mat4 projection_view_mat;
 #elif defined(ITEM)
@@ -162,6 +213,9 @@ in vec2 tex_coord_attrib;
         // as a buffer texture; a uniform array indexed per vertex serializes)
         uniform samplerBuffer tex20;
         uniform int bone_base;
+        #if !defined(DEPTH_ONLY)
+            uniform int touch_base;  // the snow each bone touched (Source/Weather/onbody.h)
+        #endif
 
         mat4 BoneMat(float id) {
             int at = bone_base + int(id) * 4;
@@ -257,16 +311,24 @@ in vec2 tex_coord_attrib;
 
 #endif  // SHADOW_CASCADE
 
+#if !defined(SHADOW_CASCADE)
+    // Overgrowth Online: the depth prepass and the colour pass are programs of their own: without this each may round the wind's sums its
+    // own way, and where a blade was then a hair behind its own depth, neither it nor the ground was drawn: the sky's white (user 12-22)
+    invariant gl_Position;
+#endif
 
 out vec3 world_vert;
 
 // Overgrowth Online (TAA): the motion of what moves, this frame's clip position and
 // last frame's, both through the cameras without the jitter (Temporal::ViewProj)
-#if defined(TEMPORAL_MV) && !defined(DEPTH_ONLY) && (defined(CHARACTER) || defined(ITEM))
+#if defined(TEMPORAL_MV) && !defined(DEPTH_ONLY) && (defined(CHARACTER) || defined(ITEM) || defined(DETAIL_OBJECT))
     uniform mat4 taa_view_proj;
     uniform mat4 taa_prev_view_proj;
     #if defined(ITEM)
         uniform mat4 taa_prev_model_mat;
+    #elif defined(DETAIL_OBJECT)
+        uniform vec4 wind_was;   // (last frame's wind_now and time: Weather::SetWindBefore)
+        uniform float time_was;
     #endif
 
     out vec4 taa_clip;
@@ -292,8 +354,10 @@ out vec3 world_vert;
     out vec2 base_tex_coord;
     out mat3 tangent_to_world;
     out float grass_tip;  // (0 at the ground, 1 at its height: a patch of many blades so, other plants as -1 to -2)
-    out vec4 grass_foot;  // (clip space: where this blade stands; w 0 when it isn't such a patch)
+    out vec4 grass_foot;  // (clip space: the ground straight below; w 0: no plant)
+    out vec4 grass_sun;   // (clip space: where the sun's ray through here meets the ground; w 0: none, the sun is too low)
     out vec4 grass_clip;
+    out float grass_over;  // (metres over the ground)
     out float grass_dissolve;  // (Overgrowth Online: plants fade out in place, see below)
 
     #define TERRAIN_LIGHT_OFFSET vec2(0.0);//vec2(0.0005)+ws_light.xz*0.0005
@@ -339,6 +403,10 @@ out vec3 world_vert;
         out vec2 tex_coord;
         out vec2 morphed_tex_coord;
         out vec3 orig_vert;
+        out vec4 body_touch;
+        out float body_wash;
+        out vec4 body_sanded;  // (weather_body.glsl)
+        out vec4 body_muddied;
 
         #ifndef NO_VELOCITY_BUF
             out vec3 vel;
@@ -376,6 +444,33 @@ out vec3 world_vert;
     uniform vec4 lod_range;  // near, far, the stretch as a share of them, what a small thing's size gives as far
     uniform vec3 lod_eye;
     flat out vec2 lod_fade;
+#endif
+
+// Overgrowth Online: a generated tree's crown (MapGen/tree_baker.cpp, crown_of; Model::ReadCrown). Farther off its clusters of leaves go
+// one after the other, each in its own time, and those left grow to cover for them: as much leaf as ever, never a version that takes over from
+// another. (Cook et al. 2007, "Stochastic Simplification of Aggregate Detail")
+#if defined(NATURAL) && defined(PLANT) && !defined(DETAIL_OBJECT)
+    #define CROWN_LOD
+    out float crown_there;  // how much of this cluster's leaf is there: it goes leaf by leaf (envobject.frag). Shrinking, boughs were seen to grow as one came near, user 12-23
+    uniform vec4 crown_lod;   // 1 / how many clusters it has (0: no such crown), the most of them it can show; how wide a cluster is to how wide the crown is, squared: across, up
+    uniform vec4 crown_by;    // 1 / how much larger they are in this model across and up, 1 / how far in they were pulled for that
+    uniform vec4 crown_box;   // its low corner, the step its clusters' middles are counted in
+    uniform vec4 crown_heart;  // its middle; the least share of them that is left
+    uniform vec3 crown_eye;
+    vec3 CrownPoint(vec3 at, vec2 packed_cluster, float away) {
+        float share = min(crown_lod.y, away > 50.0 ? max(crown_heart.w, pow(50.0 / away, 1.85)) : 1.0);
+        float row = floor(packed_cluster.x / 4096.0), order = floor(packed_cluster.y / 4096.0);
+        vec3 middle = crown_box.xyz + crown_box.w * vec3(packed_cluster.x - 4096.0 * row, row, packed_cluster.y - 4096.0 * order);
+        float there = clamp((1.3 * share - (order + 0.5) * crown_lod.x) / (0.3 * share), 0.0, 1.0);
+        there = there * there * (3.0 - 2.0 * there);
+        crown_there = there * there;
+        float leaf = share < 0.769 ? 1.111 * share : mix(0.8545, 1.0, (share - 0.769) / 0.231);  // (how much of its leaf that is)
+        // (the larger they are the nearer the middle: the crown as wide as ever. tree_baker.cpp's grown)
+        vec2 spread = crown_lod.zw, in_by = max(vec2(0.25), 1.0 - (1.0 / leaf - 1.0) * spread);
+        vec2 all_by = sqrt((1.0 + spread) / (in_by + spread / leaf));
+        vec2 pulled = sqrt(in_by) * all_by * crown_by.zw, large = step(0.0001, there) * all_by * crown_by.xy / sqrt(leaf);
+        return crown_heart.xyz + (middle - crown_heart.xyz) * pulled.xyx + (at - middle) * large.xyx;
+    }
 #endif
 
 const float water_height = 26.0;
@@ -886,57 +981,74 @@ void main() {
                 vec3 blade_root = obj2world[3].xyz;
                 grass_tip = clamp(vertex_attrib.y / max(height, 0.0001), 0.0, 1.0);
                 grass_tip = grass_patch > 0.5 ? grass_tip : -1.0 - grass_tip;
-                grass_foot = grass_patch > 0.5 ? projection_view_mat * vec4(blade_foot, 1.0) : vec4(0.0);
                 float cam_dist = length(blade_root - cam_pos);
-                grass_dissolve = max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0));
+                float going = clamp(max(smoothstep(0.8, 1.0, cam_dist / max_distance), -min(embed, 0.0)), 0.0, 1.0);
+                // (a card loses its blades one by one, each card others: the fragment shader's; before it, which card's)
+                grass_dissolve = 0.25 + going + 2.0 * floor(31.99 * WindHash(ivec2(floor(blade_root.xz * 16.0))));
                 if(near_distance > 0.0) {
                     float widen = 1.0;  // (cards keep their size: one that grew as one walked off it was seen to, user 12-21)
                     if(grass_patch > 0.5) {
                         // (thin blades, not cards: as much wider as fewer are left, (near / d)^2)
                         widen = clamp(cam_dist * cam_dist / (near_distance * near_distance), 1.0, 4.0);
+                        // (real blades: each narrows away in its own time)
+                        // (gone at once below a quarter: a sliver under a pixel gets no sure colour)
+                        float mine = clamp((1.0 - going) * 4.0 - 3.0 * WindHash(ivec2(floor(blade_foot.xz * 53.0))), 0.0, 1.0);
+                        widen *= mine < 0.25 ? 0.0 : mine;
+                        grass_dissolve = 0.25;
                     }
                     transformed_vertex.xz = blade_foot.xz + (transformed_vertex.xz - blade_foot.xz) * widen;
                 }
                 transformed_vertex.y -= max(embed, 0.0)*height*height_scale;
             }
         #else
-            grass_dissolve = 0.0;
+            grass_dissolve = 0.25;
             grass_tip = -1.0;
-            grass_foot = vec4(0.0);
-            transformed_vertex.y -= max(embed,length(transformed_vertex.xyz - cam_pos)/max_distance)*height*height_scale;
+            grass_foot = grass_sun = vec4(0.0);
+            grass_over = 0.0;
+            transformed_vertex.y -= max(embed, max(0.0, length(transformed_vertex.xyz - cam_pos) / max_distance - 0.6) * 2.5) * height * height_scale;  // (DetailObjectSurface::SinkAt)
         #endif
 
         #ifdef PLANT
             transformed_vertex += (obj2world * vec4(vertex_offset,0.0)).xyz;
-        #endif
-
-        // Overgrowth Online: blades near a character lean away from it and lie down, the more
-        // the closer and the higher up the blade (its root stays). Plants only: scattered
-        // stones are detail objects too (user 12-16: small rocks bent with the grass)
-        #ifdef PLANT
-        if(grass_pusher_count > 0) {
-            vec3 root = blade_foot;
-            float up = max(0.0, vertex_attrib.y) * length(obj2world[1].xyz);
-            vec2 lean = vec2(0.0);
-            float flat_down = 0.0;
-            for(int i = 0; i < grass_pusher_count && i < 8; ++i) {
-                vec4 p = grass_pushers[i];
-                vec2 away = root.xz - p.xz;
-                float dist = length(away);
-                if(dist < p.w && abs(root.y - p.y) < 1.2) {
-                    float s = 1.0 - dist / p.w;
-                    s = s * s * (3.0 - 2.0 * s);
-                    lean += (dist > 0.001 ? away / dist : vec2(1.0, 0.0)) * s;
-                    flat_down = max(flat_down, s);
-                }
+            // Overgrowth Online: each blade bows over its own length, by the wind and by what goes through it (Source/Weather/meadow.h)
+            // (in winter a third of the tufts are gone, and the rest shorter; and the deeper the snow, the more of them is under it, user
+            // 12-23: Weather::BladeLeft)
+            float blade_left = 1.0;
+            if (grass_winter.x > 0.0) {
+                blade_left = (1.0 - 0.25 * grass_winter.x) * step(0.35 * grass_winter.x, WindHash(ivec2(floor(blade_foot.xz * 7.0))));
             }
-            float lean_len = length(lean);
-            if(lean_len > 1.0) {
-                lean /= lean_len;
+            if (grass_stands < 1.0) {  // (flowers, seed heads, ferns: they come and go one after the other)
+                blade_left *= clamp((grass_stands - WindHash(ivec2(floor(blade_foot.xz * 11.0)))) * 6.0, 0.0, 1.0);
             }
-            transformed_vertex.xz += lean * up * 0.9;
-            transformed_vertex.y -= flat_down * up * 0.65;
-        }
+            if (grass_winter.y > 0.0) {
+                blade_left *= 1.0 - smoothstep(0.20, 0.62, grass_winter.y * textureLod(tex32, blade_foot.xz / 256.0, 0.0).z);
+            }
+            transformed_vertex = blade_foot + (transformed_vertex - blade_foot) * blade_left;
+            float blade_up = blade_left * max(0.0, vertex_attrib.y) * length(obj2world[1].xyz), blade_tip = clamp(vertex_attrib.y / max(height, 0.0001), 0.0, 1.0);
+            vec4 blade_pushed = vec4(0.0);
+            if (grass_meadow.w > 0.0) {
+                vec2 off = abs(blade_foot.xz - grass_meadow.yz);
+                blade_pushed = textureLod(tex33, blade_foot.xz * grass_meadow.x, 0.0) * smoothstep(22.0, 19.0, max(off.x, off.y));
+            }
+            float blade_free = 1.0 - 0.55 * snow_grass.y;  // (snow makes it stiff)
+            vec2 blade_load = vec2(0.0);
+            if (snow_grass.y > 0.0) {
+                // (its load bows each tuft over, its own way and as far as it holds; where somebody went through that it lies flat)
+                float pressed = clamp(textureLod(tex31, blade_foot.xz * snow_grass.x, 0.0).x, 0.0, 1.0) * (1.0 - smoothstep(14.0, 18.0, distance(blade_foot.xz, snow_grass.zw)));
+                float tuft = WindHash(ivec2(floor(blade_foot.xz * 5.0))), turn = 6.2832 * WindNoise(blade_foot.xz * 0.6 + 3.0) + 2.0 * tuft;
+                blade_load = vec2(cos(turn), sin(turn)) * mix(snow_grass.y * (0.55 + 0.60 * tuft), 1.45, pressed);
+            }
+            vec2 blade_wind = WindBlade(blade_foot, blade_tip, wind_now, time) * blade_free;
+            vec3 blade_bend = BladeBend(BladeBoth(blade_pushed.xy, blade_wind + blade_load), blade_up, blade_tip);
+            transformed_vertex += blade_bend;
+            {
+                // (it stands on a plane, its patch's: what shades it there shades it here, so its light is looked up on the ground)
+                vec3 ground_up = normalize(obj2world[1].xyz);
+                float over = max(0.0, dot(transformed_vertex - blade_foot, ground_up)), sun_up = dot(ws_light, ground_up);
+                grass_over = over;
+                grass_foot = projection_view_mat * vec4(transformed_vertex - ground_up * over, 1.0);
+                grass_sun = sun_up > 0.12 ? projection_view_mat * vec4(transformed_vertex - ws_light * (over / sun_up), 1.0) : vec4(0.0);
+            }
         #endif
 
         vec3 temp = transformed_vertex.xyz;
@@ -969,7 +1081,52 @@ void main() {
 
     #elif defined(TERRAIN)
 
-        vec3 transformed_vertex = vertex_attrib;
+        #if defined(SNOW_SHELL)
+            vec2 snow_at = snow_shell.xy + vertex_attrib.xz * snow_shell.z;
+            float snow_away = distance(snow_at, snow_shape.xy);
+            #if defined(SNOW_FAR)
+                vec4 snow_here = textureLod(tex32, snow_at * snow_shape.w, 0.0);
+                snow_out = 12.1 - snow_away;
+                // (thinner toward its edge, a hundred metres off: past it the snow is only the land's colour)
+                float snow_near = 1.0 - smoothstep(0.62, 0.97, snow_away / snow_shell.w);
+            #else
+                vec4 snow_here = SnowMap(snow_at, snow_shape.w);
+                snow_out = snow_away - 12.3;
+                const float snow_near = 1.0;
+            #endif
+            snow_over = snow_here.y < -900.0 ? -1000.0 : snow_here.z * snow_shape.z * (1.0 - snow_here.x * 0.90) * snow_near;
+            // (on ice thin snow gives way to the ice itself, in patches. As on land it was drawn as what is under it: a frozen lake
+            // was brown earth with puddles till the last of the snow was gone)
+            vec4 lake_here = snow_lake.z >= 0.0 ? textureLod(tex34, (snow_at - snow_lake.x) * snow_lake.y, 0.0) : vec4(-1000.0);
+            snow_ice = smoothstep(-0.4, 0.4, lake_here.y) * smoothstep(-0.15, -0.05, snow_here.y - lake_here.x);
+            snow_over -= snow_ice * IceSnowThins(snow_at);
+            vec3 transformed_vertex = vec3(snow_at.x, snow_here.y + max(0.0, snow_over), snow_at.y);
+            vec3 tangent_attrib = vec3(1.0, 0.0, 0.0);
+            vec2 tex_coord_attrib = snow_at * snow_land + 0.5, detail_tex_coord = snow_at;
+        #elif defined(ROUGH_SHELL)
+            vec2 rough_xz = rough_shell.xy + vertex_attrib.xz * rough_shell.z;
+            vec4 rough_here = RoughMap(rough_xz, rough_at);
+            float rough_away = distance(rough_xz, cam_pos.xz);
+            rough_high = rough_here.x < -900.0 ? -1000.0 : rough_here.y * RoughSeen(rough_xz, cam_pos.xz, rough_at);
+            rough_out = rough_shell.w > 0.5 ? 11.5 - rough_away : rough_away - 11.7;
+            vec3 transformed_vertex = vec3(rough_xz.x, rough_here.x + max(0.0, rough_high), rough_xz.y);
+            vec3 tangent_attrib = vec3(1.0, 0.0, 0.0);
+            vec2 tex_coord_attrib = rough_xz * rough_land + 0.5, detail_tex_coord = rough_xz;
+        #elif defined(SAND_SHELL)
+            // (a corner: between four places of the map)
+            vec2 sand_at = sand_tiles[int(vertex_attrib.y)].xy + vertex_attrib.xz * sand_land.y, sand_off = abs(sand_at - sand_shell.xy);
+            vec4 sand_here = textureLod(tex40, sand_at * sand_shell.z, 0.0);
+            sand_down = sand_here.x * smoothstep(sand_shell.w, sand_shell.w - 2.5, max(sand_off.x, sand_off.y));
+            float sand_seen = RoughSeen(sand_at, cam_pos.xz, rough_at);
+            if (sand_seen > 0.0) {
+                sand_down -= sand_seen * RoughMap(sand_at, rough_at).y;
+            }
+            vec3 transformed_vertex = vec3(sand_at.x, sand_here.y - sand_down, sand_at.y);
+            vec3 tangent_attrib = vec3(1.0, 0.0, 0.0);
+            vec2 tex_coord_attrib = sand_at * sand_land.x + 0.5, detail_tex_coord = sand_at;
+        #else
+            vec3 transformed_vertex = vertex_attrib;
+        #endif
 
         #if defined(DETAILMAP4)
             frag_tangent = tangent_attrib;
@@ -1038,6 +1195,22 @@ void main() {
         // Set up varyings to pass bone matrix to fragment shader
         #ifndef DEPTH_ONLY
             orig_vert = vertex_attrib;
+            body_touch = vec4(0.0);
+            body_wash = 0.0;
+            body_sanded = body_muddied = vec4(0.0);
+            #if defined(GPU_SKINNING)
+                for (int i = 0; i < 4; i++) {
+                    int touch_at = touch_base + 4 * int(bone_ids[i]);
+                    body_touch += bone_weights[i] * texelFetch(tex20, touch_at);
+                    body_sanded += bone_weights[i] * texelFetch(tex20, touch_at + 2);
+                    body_muddied += bone_weights[i] * texelFetch(tex20, touch_at + 3);
+                    vec4 washed = texelFetch(tex20, touch_at + 1);
+                    float wet = length(washed.xyz);
+                    if (wet > 0.0) {
+                        body_wash += bone_weights[i] * wet * smoothstep(0.05, -0.05, dot(washed.xyz / wet, vertex_attrib) - washed.w);
+                    }
+                }
+            #endif
             concat_bone1 = concat_bone[0].xyz;
             concat_bone2 = concat_bone[1].xyz;
 
@@ -1077,7 +1250,15 @@ void main() {
             #endif
         #endif
 
-        vec3 transformed_vertex = transform_vec3(GetInstancedModelScale(instance_id), GetInstancedModelRotationQuat(instance_id), model_translation_attrib, vertex_attrib);
+        vec3 model_vertex = vertex_attrib;
+        #ifdef CROWN_LOD
+            crown_there = 1.0;
+            if (crown_lod.x > 0.0) {
+                model_vertex = CrownPoint(vertex_attrib, plant_stability_attrib.yz,
+                                          distance(transform_vec3(GetInstancedModelScale(instance_id), GetInstancedModelRotationQuat(instance_id), model_translation_attrib, crown_heart.xyz), crown_eye));
+            }
+        #endif
+        vec3 transformed_vertex = transform_vec3(GetInstancedModelScale(instance_id), GetInstancedModelRotationQuat(instance_id), model_translation_attrib, model_vertex);
 
         #ifdef LOD_FADE
         {
@@ -1120,12 +1301,42 @@ void main() {
             transformed_vertex.xyz += quat_mul_vec3(GetInstancedModelRotationQuat(instance_id), vertex_offset);
         #endif
 
+        #if defined(PLANT) || defined(SWAYS)
+        {
+            // (ray tracing has this too: rt_plant.comp, raytrace.cpp)
+            vec3 size = GetInstancedModelScale(instance_id).xyz;
+            vec3 foot = transform_vec3(size, GetInstancedModelRotationQuat(instance_id), model_translation_attrib, wind_foot.xyz);
+            float up = transformed_vertex.y - foot.y;
+            #if defined(PLANT)
+                vec3 crown = WindCrown(transformed_vertex, up, wind_now, time, length(transformed_vertex - cam_pos));
+            #else
+                const vec3 crown = vec3(0.0);
+            #endif
+            vec2 lean = WindLean(foot, wind_foot.w * abs(size.y), wind_now, time, distance(foot, cam_pos));
+            transformed_vertex.xyz += crown + vec3(lean.x, 0.0, lean.y) * up;
+        }
+        #endif
+
         #ifdef WATERFALL
             transformed_vertex.xyz += CalcVertexOffset(transformed_vertex, 0.1, time, 1.0);
         #endif
 
         #if defined(WATER) && defined(BEACH)
             transformed_vertex.y += sin(time*0.5)*0.1;
+        #endif
+
+        #if defined(LIVE_WATER)
+            if (water_grid.w > 0.5) {
+                vec2 at = WaterPlace(vertex_attrib.xz);
+                vec4 map = WaterMap(at), now = WaterNow(at);
+                vec3 much = now.xyz * WaterRoom(map.y) * (1.0 - smoothstep(0.004, 0.02, now.w));
+                float edge = max(abs(vertex_attrib.x), abs(vertex_attrib.z)), comes = 0.0;
+                if (water_comes.x > 0.0 && map.y < 64.0 * water_comes.y) {
+                    vec2 away;
+                    comes = ShoreWave(at, WaterBank(at, map.y, away), WaterComes(now)).x;
+                }
+                transformed_vertex = vec3(at.x, map.x + (WaterHigh(at, much) + WaterMoved(at).x + comes) * smoothstep(1.0, 0.82, edge), at.y);
+            }
         #endif
 
         vec3 temp = transformed_vertex.xyz;
@@ -1154,10 +1365,16 @@ void main() {
 
     world_vert = transformed_vertex;
 
-    #if defined(TEMPORAL_MV) && !defined(DEPTH_ONLY) && (defined(CHARACTER) || defined(ITEM))
+    #if defined(TEMPORAL_MV) && !defined(DEPTH_ONLY) && (defined(CHARACTER) || defined(ITEM) || defined(DETAIL_OBJECT))
         taa_clip = taa_view_proj * vec4(transformed_vertex, 1.0);
         #if defined(CHARACTER)
             taa_prev_clip = taa_prev_view_proj * vec4(taa_prev_vertex, 1.0);
+        #elif defined(DETAIL_OBJECT)
+            #if defined(PLANT)
+                taa_prev_clip = taa_prev_view_proj * vec4(transformed_vertex - blade_bend + BladeBend(BladeBoth(blade_pushed.zw, WindBlade(blade_foot, blade_tip, wind_was, time_was) * blade_free + blade_load), blade_up, blade_tip), 1.0);
+            #else
+                taa_prev_clip = taa_prev_view_proj * vec4(transformed_vertex, 1.0);
+            #endif
         #else
             taa_prev_clip = taa_prev_view_proj * (taa_prev_model_mat * vec4(vertex_attrib, 1.0));
         #endif
@@ -1167,6 +1384,9 @@ void main() {
 	   gl_Position = projection_view_mat * vec4(transformed_vertex, 1.0);
     #if defined(DETAIL_OBJECT)
         grass_clip = gl_Position;
+        #if !defined(DEPTH_ONLY)
+            gl_Position.z *= 1.00001;  // (nearer by a hundred thousandth than its prepass: reversed depth)
+        #endif
     #endif
     #endif  // SHADOW_CASCADE
 }

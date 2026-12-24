@@ -28,6 +28,7 @@
 #include <Graphics/graphics.h>
 #include <Graphics/shaders.h>
 #include <Graphics/textures.h>
+#include <Graphics/Vulkan/vk_rt.h>
 #include <Graphics/cubemap.h>
 
 #include <Internal/common.h>
@@ -44,6 +45,13 @@
 #include <Math/vec3math.h>
 #include <Wrappers/glm.h>
 #include <Main/engine.h>
+#include <Weather/air.h>
+#include <Weather/meadow.h>
+#include <Weather/storm.h>
+#include <Weather/winter.h>
+#include <Graphics/temporal.h>
+#include <Weather/onbody.h>
+#include <Water/water.h>
 #include <Game/level.h>
 #include <Objects/envobject.h>
 #include <Internal/config.h>
@@ -394,40 +402,40 @@ void Sky::RefreshLight(const TextureRef* land) {
         textures->SetTextureName(live_cube_, "Clouds::Cube");
     }
     const int kLevels = 7;  // (of the 128 cube map's blurred ones: 64 .. 1)
-    if (refresh_ >= 6) {
+    GLState plain;
+    plain.blend = false;
+    plain.cull_face = false;
+    plain.depth_test = false;
+    plain.depth_write = false;
+    graphics->setGLState(plain);
+    if (refresh_ > 0) {
         // (straight into the one in use, a level a frame: they differ by a breath of wind. Another texture in its place
         // made every draw and the ray tracing's scene that names it anew: 10 ms, twice a second)
         // (both leave the viewport at their last little target: the scene would have been drawn into that)
-        GLState plain;
-        plain.blend = false;
-        plain.cull_face = false;
-        plain.depth_test = false;
-        plain.depth_write = false;
-        graphics->setGLState(plain);
         graphics->PushViewport();
-        if (refresh_ == 6) {
+        if (refresh_ == 1) {
             textures->GenerateMipmap(live_cube_);
             ProcessCubeMap(live_cube_, original_spec_cube_map_texture_ref, false);
         } else {
-            CubemapMipChain(original_spec_cube_map_texture_ref, Cubemap::SPHERE, NULL, refresh_ - 6);
+            CubemapMipChain(original_spec_cube_map_texture_ref, Cubemap::SPHERE, NULL, refresh_ - 1);
         }
         graphics->PopViewport();
-        refresh_ = refresh_ == 6 + kLevels ? -1 : refresh_ + 1;
+        refresh_ = refresh_ == 1 + kLevels ? 0 : refresh_ + 1;
         return;
     }
-    GLState state;
-    state.blend = false;
-    state.cull_face = false;
-    state.depth_test = false;
-    state.depth_write = false;
-    graphics->setGLState(state);
+    // The sky between its two maps, as the screen has it now: all faces of one moment, every ninth frame. (It was the newest map, once
+    // that was finished: the land's light went in steps, twice a second, while the hour ran; user 12-23)
     graphics->PushViewport();
     graphics->PushRenderTarget();
-    graphics->BindRenderTarget(RenderTarget().Color(live_cube_, 0, refresh_));
-    graphics->setViewport(0, 0, kLiveRes, kLiveRes);
-    const glm::mat4 proj_view = ReverseZ(glm::perspective(90.0f, 1.0f, 0.01f, 100.0f)) * CubeFaceTransform(refresh_);
-    live.DrawCubeFace((const float*)&proj_view, sky_box_model);
-    if (land != NULL && land->valid()) {  // (as RenderCubeMap has it, dimmer under a closed sky)
+    for (int face = 0; face < 6; ++face) {
+        graphics->BindRenderTarget(RenderTarget().Color(live_cube_, 0, face));
+        graphics->setViewport(0, 0, kLiveRes, kLiveRes);
+        const glm::mat4 proj_view = ReverseZ(glm::perspective(90.0f, 1.0f, 0.01f, 100.0f)) * CubeFaceTransform(face);
+        live.DrawCubeFace((const float*)&proj_view, sky_box_model);
+        if (land == NULL || !land->valid()) {
+            continue;
+        }
+        // (as RenderCubeMap has it, dimmer under a closed sky)
         if (!sky_land_model.VBO_vertices.valid()) {
             sky_land_model.createVBO();
         }
@@ -450,10 +458,12 @@ void Sky::RefreshLight(const TextureRef* land) {
     }
     graphics->PopRenderTarget();
     graphics->PopViewport();
-    ++refresh_;
+    refresh_ = 1;
 }
 
 void Sky::UpdateLive(SceneGraph* scenegraph, const vec3& eye) {
+    Weather::UpdateMeadow(scenegraph, eye);  // (under any sky)
+    Water::Update(scenegraph, falling, eye);
     if (!live.Running() || load_resources_queued || live_updated) {
         return;
     }
@@ -464,14 +474,44 @@ void Sky::UpdateLive(SceneGraph* scenegraph, const vec3& eye) {
     if (refresh_ >= 0 && hold == 0) {
         RefreshLight(&land_ref_);
     }
-    if (live.Update(eye, scenegraph->primary_light.pos, (double)game_timer.game_time + game_timer.GetInterpWeight() * game_timer.timestep) && refresh_ < 0) {
-        refresh_ = 0;
+    live.Update(eye, scenegraph->primary_light.pos, (double)game_timer.game_time + game_timer.GetInterpWeight() * game_timer.timestep);
+    refresh_ = std::max(refresh_, 0);  // (its light: on and on, from the first map)
+    falling.Update(scenegraph, eye, live.Passed());
+    snow.Update(scenegraph, falling, eye, live.Passed());
+    sand.Update(scenegraph, snow, eye, live.Passed());
+    rough.Update(scenegraph, snow, eye, live.Passed());
+    Weather::DressTrees(scenegraph);
+    falling.Throw(snow.Thrown());
+    falling.Throw(sand.Thrown(), Falling::kSand);
+    Weather::UpdateBodies(scenegraph, falling, snow, eye, live.Passed());
+    Weather::UpdateStorm(scenegraph, eye, live.Passed(), live.Above());
+    // (rain thickens the air; the level's own is what somebody else last set)
+    static float haze_ours = -1.0f, haze_own = 0.0f;
+    if (scenegraph->haze_mult != haze_ours) {
+        haze_own = scenegraph->haze_mult;
+    }
+    scenegraph->haze_mult = haze_ours = haze_own * Weather::Haze();
+}
+
+void Sky::DrawLeaves(SceneGraph* scenegraph, Camera* camera) {
+    if (live.Running() && !load_resources_queued) {
+        falling.DrawLeaves(scenegraph, camera);
+    }
+}
+
+void Sky::DrawRain(SceneGraph* scenegraph, Camera* camera) {
+    if (live.Running() && !load_resources_queued) {
+        Weather::DrawBolts(camera);
+        falling.DrawRain(scenegraph, camera);
     }
 }
 
 void Sky::DrawClouds(Camera* camera, bool after_sky) {
     if (clouds_here != 0 && live.Running() && Natural() && !load_resources_queued && !g_debug_runtime_disable_sky_draw && live.Behind(camera->GetPos()) == after_sky) {
         live.Draw(camera, sky_tint, clouds_here == 2);
+        if (after_sky) {
+            Weather::DrawAir(Engine::Instance()->GetSceneGraph(), camera);
+        }
     }
 }
 
@@ -559,6 +599,14 @@ void Sky::Dispose() {
     land_ref_.clear();
     refresh_ = -1;
     live.Stop();
+    falling.Clear();
+    snow.Clear();
+    sand.Clear();
+    rough.Clear();
+    Weather::ClearMeadow();
+    Water::Clear();
+    Weather::ClearWinter();
+    Weather::ClearBodies();
     Textures::Instance()->DeleteUnusedTextures();
     sky_dome_model.Dispose();
     sky_land_model.Dispose();
@@ -683,6 +731,7 @@ void Sky::BakeFirstPass() {
         }
     }
     EnvObject::hide_small = Natural();
+    EnvObject::crown_thins = Natural() && (!config.HasKey("crown_lod") || config["crown_lod"].toNumber<bool>());
     EnvObject::lod_band = Natural() && (!config.HasKey("lod_blend") || config["lod_blend"].toNumber<bool>()) ? 0.22f : 0.0f;
     if (Natural()) {
         // (the sun in the measure the sky is computed in, on a surface facing it)
@@ -748,6 +797,30 @@ void Sky::GetShaderNames(std::map<std::string, int>& shader_names) {
     shader_names["clouds #MARCH"] = 0;
     shader_names["clouds #GATHER"] = 0;
     shader_names["clouds #LAY"] = 0;
+    shader_names["weather_sky"] = 0;
+    shader_names["weather_fog #LIGHT"] = 0;
+    if (VkRt::DrawsCanTrace()) {
+        shader_names["weather_fog #LIGHT #RT_REFLECTIONS"] = 0;
+    }
+    shader_names["weather_fog #SUM"] = 0;
+    shader_names["weather_sky #BOLT"] = 0;
+    // (what falls: made in the frame the first drop fell, a hitch as the season or the weather changed)
+    for (const char* falls : {"falling #DROP", "falling #SPLASH", "falling #FLAKE", "falling #LEAF"}) {
+        shader_names[falls] = 0;
+    }
+    if (VkRt::DrawsCanTrace()) {
+        shader_names["falling #FLAKE #RT_LIGHTING"] = 0;
+        shader_names["falling #FLAKE #RT_LIGHTING #RT_GI"] = 0;
+        shader_names["falling #LEAF #RT_LIGHTING"] = 0;
+        shader_names["falling #LEAF #RT_LIGHTING #RT_GI"] = 0;
+    }
+    if (Temporal::Enabled()) {
+        shader_names["falling #LEAF #MOTION"] = 0;
+        if (VkRt::DrawsCanTrace()) {
+            shader_names["falling #LEAF #MOTION #RT_LIGHTING"] = 0;
+            shader_names["falling #LEAF #MOTION #RT_LIGHTING #RT_GI"] = 0;
+        }
+    }
     shader_names[shader] = SceneGraph::kFullDraw;
 }
 

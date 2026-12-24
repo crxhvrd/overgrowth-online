@@ -3502,7 +3502,7 @@ vec3 GetTargetVelocity() {
         target_vel = vec3(0.0);
     }
 
-    return target_vel;
+    return KeepFromDeep(target_vel);  // Overgrowth Online: gameplay/water.as
 }
 
 bool WantsToThroatCut() {

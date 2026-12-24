@@ -57,6 +57,10 @@ class ImageSampler : public Asset {
     void ReportLoad() override;
 
     vec4 GetInterpolatedColorUV(float x, float y) const;
+    int GetWidth() const { return width_; }
+    // Read from a picture (stb: row by row from the top): x and y have changed places in what it answers. The game's own caches are column by
+    // column from the bottom, as it is meant. (Kept so: what the generated maps scatter is written for it)
+    bool Turned() const { return turned_; }
     bool GetCachePath(std::string* dst);
 
     AssetLoaderBase* NewLoader() override;
@@ -64,7 +68,7 @@ class ImageSampler : public Asset {
     ModID modsource_;
 
    private:
-    static const int kImageSamplerCacheVersion = 2;
+    static const int kImageSamplerCacheVersion = 2, kTurnedCacheVersion = 3;
 
     byte4 GetPixel(int x, int y) const;
     vec4 GetInterpolatedColor(float x, float y) const;
@@ -73,6 +77,7 @@ class ImageSampler : public Asset {
 
     std::vector<byte4> pixels_;
     int width_, height_;
+    bool turned_ = false;
     uint16_t checksum_;
 };
 

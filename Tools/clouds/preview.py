@@ -17,7 +17,8 @@ def main():
     out, width, steps = sys.argv[1], (sys.argv[2:3] or ["480"])[0], (sys.argv[3:4] or ["64"])[0]
     os.makedirs(os.path.join(HERE, "bin"), exist_ok=True)
     air = open(os.path.join(GLSL, "natural_sky.glsl"), encoding="utf-8").read().split("const float kCloudLow")[0]
-    clouds = open(os.path.join(GLSL, "clouds.glsl"), encoding="utf-8").read()
+    air = re.sub(r'#include "([^"]+)"', lambda m: open(os.path.join(GLSL, m.group(1)), encoding="utf-8").read(), air)
+    clouds = "".join(open(os.path.join(GLSL, f), encoding="utf-8").read() for f in ("weather_front.glsl", "clouds.glsl"))
     open(os.path.join(HERE, "bin", "sky.inl"), "w", encoding="utf-8").write(cpp(air) + cpp(clouds))
     bat = os.path.join(HERE, "bin", "make.bat")
     open(bat, "w").write(f'@call "{VCVARS}" >nul\n@cd /d "{HERE}"\n@cl /nologo /std:c++17 /O2 /fp:fast /arch:AVX2 /EHsc /W2 /wd4244 /wd4305 '

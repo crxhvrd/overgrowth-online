@@ -4,11 +4,10 @@
 //    Description: Reflections ray traced in the colour pass (envobject.frag #RT_REFLECTIONS:
 //                 Vulkan, the scene's TLAS from VkRt::SceneForDraws). A ray along the
 //                 reflection (a little spread by the roughness) meets the scene: its
-//                 triangle read back from the BLAS (position fetch) for its normal, its
-//                 colour texture by the hit's uvs, lit as the colour pass lights things (the
-//                 sun, its shadow traced too; the ambient light there, dimmed by the
-//                 level's shadow decals there; the point lights), a glowing surface (lava)
-//                 by its own colour. Ray traced only: nothing read from the screen.
+//                 triangle read back from the BLAS (position fetch), coloured and lit as the
+//                 colour pass draws that kind of thing (rt_hit.glsl), a glowing surface (lava)
+//                 by its own colour. No picture read from the screen, only the light traced
+//                 for a place that is on it.
 //                 Nothing met: the captured reflection (the caller's).
 //                 Alpha-tested meshes stop rays where their alpha is 0.5 or more.
 //                 The shader preprocessor makes a program that includes this GLSL 460 with
@@ -27,7 +26,15 @@ struct RtMaterial {
     uint flags;     // 1 alpha-tested, 2 emitter, 4 waterfall
     uint tint_mask; // a slot whose alpha masks the tint (0xFFFFFFFF: all of it)
     vec3 tint;      // its colour tint (the editor's: instance_color_tint)
-    float emission; // an emitter's light, by its colour (as its draw)
+    float emission; // an emitter's light, by its colour (as its draw); grass: 1 / how wide the land is
+    // (rt_hit.glsl's)
+    uint kind;      // what draws it (Surface::Kind), << 4 how its normal map is meant: 1 its model's space, 2 its surface's, 3 the world's
+    uint normal_map;
+    uint weights;   // how much of each layer; leaves: what light comes through; grass: the land's colour; else roughness and metal
+    uint pad;
+    vec4 surface;   // roughness, metalness, reflectance; leaves: the turn the wind's copy has in it; grass: height, how much brighter, 1 a plant
+    uint layer[4];
+    vec4 more;      // layers: their sizes; leaves: their season; grass: its average colour, how much of the ground's it takes
 };
 layout(std430) readonly buffer RtMaterials {
     RtMaterial rt_materials[];
@@ -85,7 +92,7 @@ bool RtAlphaSolid(rayQueryEXT q) {
 // Something between `origin` and t_max along `dir` (the sun's shadow at a hit)
 bool RtBlocked(vec3 origin, vec3 dir, float t_max) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xCFu, origin, 0.0, dir, t_max);  // (not grass: a whole field put out a reflection's sun)
+    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT, 0x4Fu, origin, 0.0, dir, t_max);  // (not grass: a whole field put out a reflection's sun)
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && RtAlphaSolid(q)) {
             rayQueryConfirmIntersectionEXT(q);
@@ -100,6 +107,11 @@ uint RtHash(uint v) {
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
 }
+
+#if !defined(RT_RAYS_ONLY)  // (weather_fog.frag wants no more than the rays)
+// 1: so little of a reflection is seen (water looked down into gives back a fiftieth) that what it meets is lit without rays for the grass'
+// shadow, the open sky about it and the lamps. A hit had up to four rays of its own
+float rt_lean = 0.0;
 
 // The light a reflection brings back from `pos` (the surface) along `dir`, spread by
 // `roughness` (0: a mirror); nothing met: `miss`
@@ -193,7 +205,7 @@ vec3 RtPointLights(vec3 p, vec3 n, vec3 face, float dim, bool waterfall) {
     vec3 origin = p + face * (dot(face, dir) >= 0.0 ? 0.02 : -0.02);
     float t_max = length(picked_pos - origin) - 0.25;  // (rt_light_clearance's default)
     bool blocked = false;
-    if (t_max > 0.0) {
+    if (t_max > 0.0 && rt_lean < 1.0) {
         rayQueryEXT q;
         rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullFrontFacingTrianglesEXT, 0x43u, origin, 0.0, dir,
                               t_max);
@@ -207,94 +219,7 @@ vec3 RtPointLights(vec3 p, vec3 n, vec3 face, float dim, bool waterfall) {
     return blocked ? vec3(0.0) : picked_color * (total / picked_share) * dim;
 }
 
-vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
-    if (roughness > 0.0) {
-        // (a direction in a cone round the reflection, as wide as the roughness: a sample
-        // a pixel, a frame; the temporal pass averages them)
-        uint seed = RtHash(uint(gl_FragCoord.x) + uint(gl_FragCoord.y) * 65536u) ^ RtHash(uint(time * 977.0));
-        float u1 = float(RtHash(seed)) * (1.0 / 4294967296.0);
-        float u2 = float(RtHash(seed + 1u)) * (1.0 / 4294967296.0);
-        vec3 t = normalize(abs(dir.y) < 0.99 ? cross(dir, vec3(0.0, 1.0, 0.0)) : cross(dir, vec3(1.0, 0.0, 0.0)));
-        vec3 b = cross(dir, t);
-        float r = roughness * roughness * sqrt(u1);
-        float a = 6.28318531 * u2;
-        vec3 spread = normalize(dir + (t * cos(a) + b * sin(a)) * r);
-        dir = dot(spread, normal) > 0.0 ? spread : dir;  // (not into the surface)
-    }
-    float dist = length(pos - cam_pos);
-    vec3 origin = pos + normal * (0.01 + dist * 0.002);
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, rt_scene, gl_RayFlagsNoneEXT, 0xDFu, origin, 0.0, dir, 10000.0);
-    while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && RtAlphaSolid(q)) {
-            rayQueryConfirmIntersectionEXT(q);
-        }
-    }
-    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        return miss;
-    }
-    float hit_t = rayQueryGetIntersectionTEXT(q, true);
-    vec3 hit = origin + dir * hit_t;
-    // The hit's face, in world space (its triangle as the BLAS holds it, placed by its instance)
-    vec3 v[3];
-    rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, v);
-    mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
-    vec3 w0 = to_world * vec4(v[0], 1.0), w1 = to_world * vec4(v[1], 1.0), w2 = to_world * vec4(v[2], 1.0);
-    vec3 n = cross(w1 - w0, w2 - w0);
-    float n_len = length(n);
-    n = n_len > 1e-12 ? n / n_len : -dir;
-    if (dot(n, dir) > 0.0) {
-        n = -n;  // (the side the ray came from)
-    }
-    RtMaterial m = rt_materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
-    vec3 albedo = vec3(0.35);
-    if (m.texture != kRtNoTexture) {
-        vec2 uv = RtHitUv(m, uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)), rayQueryGetIntersectionBarycentricsEXT(q, true));
-        // (coarser the farther the hit: a reflection of a far wall doesn't alias)
-        float lod = max(0.0, log2(max(hit_t, 1e-3) * 0.5));
-        albedo = textureLod(rt_textures[nonuniformEXT(m.texture)], uv, lod).xyz;
-        // (tinted as its draw tints it: by its normal map's alpha)
-        float tint_amount = m.tint_mask == kRtNoTexture ? 1.0 : textureLod(rt_textures[nonuniformEXT(m.tint_mask)], uv, lod).a;
-        albedo *= mix(vec3(1.0), m.tint, tint_amount);
-    }
-    if ((m.flags & kRtWaterfall) != 0u) {
-        albedo = vec3(1.0);  // (a waterfall's draw is its light alone: its texture is only its alpha)
-    }
-    vec3 radiance;
-    if ((m.flags & kRtEmitter) != 0u) {
-        radiance = albedo * m.emission;  // (lava and the like: their own light, as bright as their draw)
-    } else {
-        vec3 l = normalize(ws_light);
-        // (lit as the colour pass lights them: a waterfall as though it faced up, half lit;
-        // leaves and grass cards from either side)
-        vec3 lit_normal = n;
-        float lambert = max(0.0, dot(n, l));
-        if ((m.flags & kRtWaterfall) != 0u) {
-            lit_normal = vec3(0.0, 1.0, 0.0);
-            lambert = max(0.0, 0.5 * l.y);
-        } else if ((m.flags & kRtAlphaTested) != 0u) {
-            lambert = abs(dot(n, l));
-        }
-        float sun = 0.0;
-        if (lambert > 0.0 && primary_light_color.a > 0.0) {
-            sun = RtBlocked(hit + n * (0.01 + hit_t * 0.001), l, 10000.0) ? 0.0 : CloudShadow(hit);
-        }
-        // (the place's own ambient light, dimmed by its shadow decals: dark in a cave, not
-        // the sky's; and the point lights there)
-        float ambient_dim, env_dim;
-        RtDecalDimming(hit, ambient_dim, env_dim);
-        vec3 ambient = GetAmbientColor(hit, lit_normal) * GetAmbientContrib(1.0) * ambient_dim * env_dim;
-        vec3 lights = RtPointLights(hit, lit_normal, n, ambient_dim, (m.flags & kRtWaterfall) != 0u);
-        radiance = albedo * (GetDirectColor(sun * lambert) * primary_light_color.a + ambient + lights);
-    }
-    // The level's haze over the way from the camera to the hit, as the colour pass hazes what
-    // it draws (its amount by the distance; its colour the ambient light there, looking
-    // back: the place's own, a cave's dark): as the screen-space reflection it replaces
-    // had it, the camera's side and all
-    float haze = GetHazeAmount(pos - cam_pos + dir * hit_t, haze_mult);
-    vec3 fog_color = GetAmbientColor(hit, -dir) * GetFogColorMult();
-    return mix(radiance, fog_color, haze);
-}
+// (RtReflect itself, what its ray meets coloured and lit as it is drawn: rt_hit.glsl, further on in envobject.frag)
 
 // How much of a reflection is traced by its roughness (the game's 0..1, before its 0.9
 // remap): all of it up to kRtTracedRoughness * 0.6, none past kRtTracedRoughness (the
@@ -305,4 +230,5 @@ float RtReflectWeight(float roughness) {
     return 1.0 - smoothstep(kRtTracedRoughness * 0.6, kRtTracedRoughness, roughness);
 }
 
+#endif
 #endif  // RT_REFLECTIONS

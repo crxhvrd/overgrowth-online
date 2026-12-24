@@ -52,8 +52,8 @@ enum ScrollDir { SCROLL_NONE, SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROLL_RIGHT 
 int show_keybinds_offset = 0;
 IMContainer@ key_rebind_container;
 
-const float background_height = 1300;
-const float background_width = 1600;
+const float background_height = 1440;  // (Overgrowth Online: the whole screen)
+const float background_width = 2560;
 IMContainer@ main_container;
 
 bool controller_connected = false;
@@ -75,12 +75,12 @@ IMDivider@ OpenPopup(int width, int height) {
     IMImage background(white_background);
     background.setSizeX(width);
     background.setSizeY(height);
-    background.setColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    background.setColor(HexColor("#1D1916"));
 
     popup_container.addFloatingElement(background, "background", vec2(0.0f, 0.0f), 9);
 
     main_container.setPauseBehaviors(true);
-    main_container.addFloatingElement(popup_container, popup_name, vec2(background_width * 0.5f - width * 0.5f, background_height * 0.5f - height * 0.5f), 10);
+    main_container.addFloatingElement(popup_container, popup_name, vec2(screenMetrics.GUISpace.x * 0.5f - width * 0.5f, screenMetrics.GUISpace.y * 0.5f - height * 0.5f), 10);
 
     popup_open = true;
     return @popup;
@@ -99,117 +99,75 @@ void ClosePopup() {
 funcdef bool SettingsPage(const string &in page);
 funcdef bool SettingsMessage(IMMessage@ message);
 string other_title = "";  // "": the settings
+string other_under = "";  // a line under it
 array<string> other_pages;
 SettingsPage@ other_page;
 SettingsMessage@ other_message;
+array<string> other_keys;  // keys of its own, along the bottom (InkKeys)
+int settings_fixed_items = 0;  // what the keyboard can choose beside the page
 
 string landing_screen_override;
 void BuildUI(string landing_screen){
-    float header_width = 550;
-    float header_height = 128;
-
+    // (Overgrowth Online: in the ink style, ink_menu.as: the categories at the left, their page
+    // beside them. No categories: a page alone, under the title, as cheats_menu.as's Weather)
     ExitRebindMode(false);
 
-    const bool kAnimate = false;
-
     gui_elements.resize(0);
+    ink_row_lights.resize(0);
     category_elements.resize(0);
 
-    IMContainer main_container_local(background_width, background_height);
-    @main_container = @main_container_local;
+    bool alone = other_title != "" && other_pages.length() == 1;
+    InkShade(alone ? 1650.0f : 3200.0f);
+    @main_container = InkScreen();
+    InkTitle(main_container, other_title == "" ? "Settings" : other_title, other_under);
 
-    main_container.setBorderColor(vec4(0,1,0,1));
-    float middle_x = main_container.getSizeX() / 2.0f;
-    float middle_y = main_container.getSizeY() / 2.0f;
-    main_container.setAlignment(CACenter, CACenter);
-    IMImage menu_background(settings_sidebar);
-
-    IMImage settings_background(white_background);
-    settings_background.setSizeX(1200);
-    settings_background.setSizeY(1200);
-    settings_background.setZOrdering(0);
-    settings_background.setColor(vec4(0,0,0,0.85f));
-
-    if(kAnimate){
-        menu_background.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-    IMDivider mainDiv( "mainDiv", DOHorizontal );
-
-    menu_background.setSizeY(background_height);
-    menu_background.setSizeX(350);
-    menu_background.setZOrdering(0);
-
-    mainDiv.setAlignment(CACenter, CACenter);
-    mainDiv.setSize(vec2(main_container.getSizeX(), main_container.getSizeY()));
-
-    IMDivider buttons_holder(DOVertical);
-    buttons_holder.setSize(vec2(600, mainDiv.getSizeY()));
-    buttons_holder.setBorderColor(vec4(1,0,0,1));
-
-    IMImage header_background( brushstroke_background );
-    if(kAnimate){
-        header_background.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-    header_background.scaleToSizeX(header_width);
-    header_background.setColor(button_background_color);
-    IMDivider header_holder("header_holder", DOHorizontal);
-    IMText header_text(other_title == "" ? "Settings" : other_title, button_font);
-    if(kAnimate){
-        header_text.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-    IMContainer header_container(header_background.getSizeX(), header_background.getSizeY());
-    header_container.setElement(header_text);
-    header_container.setAlignment(CACenter, CACenter);
-    header_text.setZOrdering(3);
-    header_container.addFloatingElement(header_background, "background", vec2(0.0f, (0.0f)), 1);
-    header_holder.append(header_container);
-    buttons_holder.append(header_holder);
-    buttons_holder.setBorderColor(vec4(0,0,1,1));
-
-    buttons_holder.append(IMSpacer(DOVertical, 25.0f));
-
-    buttons_holder.setAlignment(CACenter, CACenter);
-
-    mainDiv.append(buttons_holder);
-    // Overgrowth Online: Screen (the display, the frame rate, the renderer, anti-aliasing and
-    // upscaling) and Graphics (the detail drawn; the old Advanced checkboxes too)
-    for(uint i = 0; i < other_pages.length(); ++i) AddCategoryButton(other_pages[i], buttons_holder);
-    if(other_title == "") {
-        AddCategoryButton("Screen", buttons_holder);
-        AddCategoryButton("Graphics", buttons_holder);
-        AddCategoryButton("Ray Tracing", buttons_holder);
-        AddCategoryButton("Audio", buttons_holder);
-        AddCategoryButton("Game", buttons_holder);
-        AddCategoryButton("Insane AI", buttons_holder);
-        AddCategoryButton("HUD", buttons_holder);
-        AddCategoryButton("Camera", buttons_holder);
-        AddCategoryButton("Controls", buttons_holder);
-    }
-    controller_connected = IsControllerConnected();
-    if(controller_connected && other_title == "") {
-        AddCategoryButton("Gamepad", buttons_holder);
-    }
-
-    buttons_holder.append(IMSpacer(DOVertical, 20.0f));
-
-    AddButton("Back", buttons_holder, arrow_icon, button_back, true, 350.0f, 10.0f);
-    if(other_title != "" && other_pages.length() < 10) {  // (a few pages: from the top)
-        buttons_holder.append(IMSpacer(DOVertical, 95.0f * (10 - other_pages.length())));
+    if(!alone) {
+        IMDivider buttons_holder("categories", DOVertical);
+        buttons_holder.setAlignment(CALeft, CATop);
+        // Screen (the display, the frame rate, the renderer, anti-aliasing and upscaling) and
+        // Graphics (the detail drawn; the old Advanced checkboxes too)
+        for(uint i = 0; i < other_pages.length(); ++i) AddCategoryButton(other_pages[i], buttons_holder);
+        if(other_title == "") {
+            AddCategoryButton("Screen", buttons_holder);
+            AddCategoryButton("Graphics", buttons_holder);
+            AddCategoryButton("Ray Tracing", buttons_holder);
+            AddCategoryButton("Audio", buttons_holder);
+            AddCategoryButton("Game", buttons_holder);
+            AddCategoryButton("Insane AI", buttons_holder);
+            AddCategoryButton("HUD", buttons_holder);
+            AddCategoryButton("Camera", buttons_holder);
+            AddCategoryButton("Controls", buttons_holder);
+        }
+        controller_connected = IsControllerConnected();
+        if(controller_connected && other_title == "") {
+            AddCategoryButton("Gamepad", buttons_holder);
+        }
+        buttons_holder.appendSpacer(16.0f);
+        AddButton("Back", buttons_holder, "null", "", true, 380.0f);
+        main_container.addFloatingElement(buttons_holder, "categories", vec2(kInkLeft - kInkIndent, 285.0f - 45.0f * (1.0f - MenuSqueeze()) * 4.0f), 1);
+        settings_fixed_items = category_elements.size() + 1;
+    } else {
+        controller_connected = IsControllerConnected();
+        settings_fixed_items = 0;
     }
 
     IMDivider temp_settings_content("settings_content", DOVertical);
-    temp_settings_content.setAlignment(CALeft, CACenter);
+    temp_settings_content.setAlignment(CALeft, CATop);
     @settings_content = @temp_settings_content;
+    main_container.addFloatingElement(settings_content, "content", alone ? vec2(kInkLeft, 285.0f) : vec2(640.0f, 150.0f), 1);
 
-    mainDiv.append(settings_content);
+    // (beside the lists: they close. Its name: the last to be asked about a click)
+    IMContainer outside(screenMetrics.GUISpace.x, screenMetrics.GUISpace.y);
+    outside.addLeftMouseClickBehavior(IMFixedMessageOnClick("close_all_open_menus"), "");
+    main_container.addFloatingElement(outside, "zz_outside", vec2(0.0f), 0);
 
-    main_container.addFloatingElement(mainDiv, "menu_content", vec2(0.0f, middle_y - mainDiv.getSizeY() / 2.0f), 0);
-    main_container.addFloatingElement(menu_background, "menu_background", vec2(buttons_holder.getSizeX() / 2.0f - menu_background.getSizeX() / 2.0f, middle_y - menu_background.getSizeY() / 2.0f), 0);
-    main_container.addFloatingElement(settings_background, "settings_background", vec2(buttons_holder.getSizeX() / 2.0f, middle_y - settings_background.getSizeY() / 2.0f), 0);
-
-    settings_background.addLeftMouseClickBehavior(IMFixedMessageOnClick("close_all_open_menus"), "");
-    if(other_title != "") imGUI.getMain().setAlignment(CALeft, CACenter);
-    imGUI.getMain().setElement(@main_container);
+    array<string> keys = {"Esc", "Back"};
+    if(category_elements.length() > 1) {
+        keys.insertLast("LB RB");
+        keys.insertLast("Next page");
+    }
+    for(uint i = 0; i < other_keys.length(); ++i) keys.insertLast(other_keys[i]);
+    InkKeys(main_container, keys);
     current_screen = "none";
     // (Overgrowth Online, diagnostics: config test_settings_screen opens the menu there)
     if(other_title == "" && landing_screen_override.isEmpty() && GetConfigValueString("test_settings_screen") != "") {
@@ -233,6 +191,23 @@ void RestoreCategoryButtons(){
     }
 }
 
+// Overgrowth Online: the controller's shoulder buttons
+void TurnCategory(int turn) {
+    int count = int(category_elements.length());
+    for(int i = 0; i < count; ++i) {
+        if(!category_elements[i].element_open) continue;
+        IMMessage message("switch_category");
+        message.addString(category_elements[(i + turn + count) % count].name);
+        PadForget();  // (the choice goes along with the page)
+        pad_first = "switch_category|" + category_elements[(i + turn + count) % count].name;
+        if(current_item !is null) DeactivateCurrentItem();
+        @current_item = null;
+        pad_wait = 2;
+        imGUI.receiveMessage(message);
+        return;
+    }
+}
+
 void SetActiveCategory(string name){
     for(uint i = 0; i < category_elements.size(); i++){
         if(category_elements[i].name == name){
@@ -247,6 +222,7 @@ void SwitchSettingsScreen(string screen_name){
     }
     settings_content.clear();
     gui_elements.resize(0);
+    ink_row_lights.resize(0);
     page_keys.resize(0);
     page_defaults.resize(0);
 
@@ -254,7 +230,7 @@ void SwitchSettingsScreen(string screen_name){
         show_keybinds_offset = 0;
     }
 
-    ClearControllerItems(category_elements.size() + 1);
+    ClearControllerItems(settings_fixed_items);
 
     RestoreCategoryButtons();
     SetActiveCategory(screen_name);
@@ -388,6 +364,12 @@ void AddScreenSettingsScreen(){
     }
 
     AddSlider("Brightness", settings_content, "brightness", 2.0f, 200.0f);
+
+    // (how big these menus are; the HUD's size is on its page)
+    if(!ConfigHasKey("menu_size")) SetConfigValueInt("menu_size", 100);
+    array<int> size_values = { 80, 90, 100, 110, 120 };
+    array<string> size_options = { "80%", "90%", "100%", "110%", "120%" };
+    AddDropDown("Menu size", settings_content, DropdownConfiguration(size_values, size_options, "menu_size"));
 
     AddLabel("*Requires Restart", settings_content);
     if(GetConfigValueInt("upscaler") != 0 && GetConfigValueString("renderer") != "vulkan") {
@@ -551,23 +533,20 @@ void AddRayTracingScreen(){
 
 // Overgrowth Online: a heading over a group of options, or a status line
 void AddSection(string text, IMDivider@ parent){
-    IMContainer section_container("section_container" + text, DOHorizontal);
-    IMText section(text, button_font_small);
-    section_container.setAlignment(CALeft, CACenter);
+    IMContainer section_container(kInkRow, 68.0f);
+    IMText section(text, InkFont(text, button_font_small));
+    section.setColor(kInkSoft);
+    section_container.setAlignment(CALeft, CABottom);
     section_container.setElement(section);
-    section_container.setSizeY(60.0f);
-    section_container.setSizeX(800.0f);
     parent.append(section_container);
 }
 
 // Overgrowth Online: a line of explanation under the options (no asterisk: not a footnote)
 void AddNote(string text, IMDivider@ parent){
-    IMContainer note_container("note_container" + text, DOHorizontal);
-    IMText note(text, button_font_extra_small);
-    note_container.setAlignment(CARight, CACenter);
+    IMContainer note_container(kInkRow, 48.0f);
+    IMText note(text, ink_note_font);
+    note_container.setAlignment(CALeft, CACenter);
     note_container.setElement(note);
-    note_container.setSizeY(40.0f);
-    note_container.setSizeX(725.0f);
     parent.append(note_container);
 }
 
@@ -639,30 +618,16 @@ void ResetPage() {
     }
 }
 
-// Small buttons side by side: a screen's pages (the open one gold), or presets
+// Small buttons side by side: a screen's pages (the open one red), or presets
 void AddButtonRow(const array<string> &in names, const string &in message, const string &in selected) {
-    float width = 800.0f / float(names.length());
-    IMDivider row("row" + message, DOHorizontal);
+    array<IMMessage@> messages;
     for(uint i = 0; i < names.length(); ++i) {
-        IMContainer box(width, 85.0f);
-        box.setAlignment(CACenter, CACenter);
-        IMImage back(button_background_diamond_thin);
-        back.setSize(vec2(width - 12.0f, 60.0f));
-        back.setClip(false);
-        box.addFloatingElement(back, "back", vec2(6.0f, 12.0f), 1);
-        IMText label(names[i], button_font_extra_small);
-        label.setZOrdering(4);  // (level with its button, it was drawn under it now and then)
-        if(names[i] == selected) label.setColor(HexColor("#F2C759"));
-        label.addMouseOverBehavior(text_color_mouse_over, "");
-        box.setElement(label);
         IMMessage on_click(message);
         on_click.addString(names[i]);
-        box.addLeftMouseClickBehavior(IMFixedMessageOnClick(on_click), "");
-        box.addLeftMouseClickBehavior(button_press_sound, "");
-        AddControllerItem(box, on_click);
-        row.append(box);
+        messages.insertLast(on_click);
     }
-    settings_content.append(row);
+    InkTiles(settings_content, names, messages, names.length(), names.find(selected), kInkRow, 54.0f);
+    settings_content.appendSpacer(10.0f);
 }
 
 void AddPages(const array<string> &in names) {
@@ -670,8 +635,23 @@ void AddPages(const array<string> &in names) {
     AddButtonRow(names, "settings_page", settings_page);
 }
 
+const array<string> kHUDPages = {"Parts", "Sizes"};
 void AddHUDScreen(){
     current_screen = "HUD";
+
+    AddPages(kHUDPages);
+    if(settings_page == "Sizes") {
+        AddUnitSlider("Whole HUD", settings_content, Option("ohud_scale", 1.0f), 0.6f, 2.0f, 60.0f, 200.0f, "%");
+        AddUnitSlider("Health panel", settings_content, Option("ohud_panel_size", 1.0f), 0.6f, 2.0f, 60.0f, 200.0f, "%");
+        AddUnitSlider("Name tags", settings_content, Option("ohud_tag_size", 1.0f), 0.6f, 2.0f, 60.0f, 200.0f, "%");
+        AddUnitSlider("Minimap", settings_content, Option("ohud_map_size", 170.0f), 102.0f, 340.0f, 60.0f, 200.0f, "%");
+        AddUnitSlider("Text", settings_content, Option("ohud_text_size", 1.0f), 0.7f, 1.6f, 70.0f, 160.0f, "%");
+        AddUnitSlider("Opacity", settings_content, Option("ohud_opacity", 0.9f), 0.2f, 1.0f, 20.0f, 100.0f, "%");
+        AddUnitSlider("Minimap range", settings_content, Option("ohud_map_range", 40.0f), 15.0f, 100.0f, 15.0f, 100.0f, " m");
+        AddUnitSlider("Name tag range", settings_content, Option("ohud_tag_range", 14.0f), 4.0f, 40.0f, 4.0f, 40.0f, " m");
+        AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
+        return;
+    }
 
     AddCheckBox("Show the HUD", settings_content, Option("ohud_enabled", true));
     DualColumns dual_columns("hud_columns", 800);
@@ -689,11 +669,6 @@ void AddHUDScreen(){
     AddCheckBox("Combat log", dual_columns.right, Option("ohud_feed", true), 0.0f);
     AddCheckBox("Only players' events", dual_columns.left, Option("ohud_feed_players", false), 0.0f);
     settings_content.append(dual_columns.main);
-    AddUnitSlider("Size", settings_content, Option("ohud_scale", 1.0f), 0.6f, 2.0f, 60.0f, 200.0f, "%");
-    AddUnitSlider("Opacity", settings_content, Option("ohud_opacity", 0.9f), 0.2f, 1.0f, 20.0f, 100.0f, "%");
-    AddUnitSlider("Minimap size", settings_content, Option("ohud_map_size", 170.0f), 100.0f, 320.0f, 59.0f, 188.0f, "%");
-    AddUnitSlider("Minimap range", settings_content, Option("ohud_map_range", 40.0f), 15.0f, 100.0f, 15.0f, 100.0f, " m");
-    AddUnitSlider("Name tag range", settings_content, Option("ohud_tag_range", 14.0f), 4.0f, 40.0f, 4.0f, 40.0f, " m");
     AddBasicButton("Reset to defaults", "reset_page", 400, settings_content);
 }
 
@@ -831,22 +806,50 @@ void AddInputScreen(){
     AddBasicButton("Reset to defaults", "reset_bindings", 400, settings_content);
 }
 
+const array<string> kGamepadPages = {"Feel", "Buttons"};
 void AddControllerScreen(){
     current_screen = "Gamepad";
+    AddPages(kGamepadPages);
 
     array<int> player_values = { 0, 1, 2, 3 };
     array<string> player_options = { "1", "2", "3", "4" };
     AddDropDown("Current player", settings_content, DropdownConfiguration(player_values, player_options, "menu_player_config"));
 
+    if(settings_page == "Buttons") {
+        AddButtonRow({"Classic buttons", "Modern buttons"}, "pad_layout", "");
+        AddNote("Modern: " + ControllerIcon(0) + " jump   " + ControllerIcon(1) + " crouch   " + ControllerIcon(2) + " sheathe   " + ControllerIcon(3) + " throw", settings_content);
+        @key_rebind_container = @IMContainer(0, 0);
+        AddControllerBinds(key_rebind_container);
+        settings_content.append(key_rebind_container);
+        AddBasicButton("Reset to defaults", "reset_bindings", 400, settings_content);
+        return;
+    }
+
     AddSlider("Sensitivity", settings_content, "gamepad_" + GetConfigValueInt("menu_player_config") + "_look_sensitivity", 5.0f, 200.0f, 0.01f, 1.0f, false);
     AddSlider("Deadzone", settings_content, "gamepad_" + GetConfigValueInt("menu_player_config") + "_deadzone", 0.5f);
-
-    @key_rebind_container = @IMContainer(0, 0);
-    AddControllerBinds(key_rebind_container);
-    settings_content.append(key_rebind_container);
-
-    AddBasicButton("Reset to defaults", "reset_bindings", 400, settings_content);
+    AddCheckBox("Invert look up and down", settings_content, "gamepad_invert_look");
+    AddSlider("Vibration", settings_content, "gamepad_vibration", 1.5f, 150.0f);
+    AddCheckBox("Adaptive triggers (DualSense)", settings_content, "gamepad_triggers");
+    AddCheckBox("Light bar shows your health (PlayStation)", settings_content, "gamepad_light");
+    array<string> icon_values = {"auto", "xbox", "playstation"};
+    array<string> icon_options = {"Automatic", "Xbox", "PlayStation"};
+    AddDropDown("Buttons shown", settings_content, DropdownConfiguration(icon_values, icon_options, "gamepad_icons"));
+    AddBasicButton("Try vibration and triggers", "pad_try", 560, settings_content);
 }
+
+// Who has the modern layout, has it for the player shown on the page
+void UseLayout(bool modern) {
+    string pad = "gamepad_" + GetConfigValueInt("menu_player_config");
+    for(uint i = 0; i < controller_keybinds.size(); ++i) ResetBinding(pad, controller_keybinds[i]);
+    if(modern) {
+        SetControllerBindingValue(pad, "jump", ControllerInput::A);
+        SetControllerBindingValue(pad, "crouch", ControllerInput::B);
+        SetControllerBindingValue(pad, "item", ControllerInput::X);
+        SetControllerBindingValue(pad, "drop", ControllerInput::Y);
+    }
+}
+
+int pad_try = 0;  // updates left of trying the triggers out
 
 const array<string> keyboard_bind_names = {
     "Forward",
@@ -908,7 +911,9 @@ const array<string> controller_bind_names = {
     "Throw/pick-up item",
     "Skip dialogue",
     "Attack",
-    "Grab"
+    "Grab",
+    "Scoreboard",
+    "Next camera view"
 };
 const array<string> controller_keybinds = {
     "up",
@@ -925,7 +930,9 @@ const array<string> controller_keybinds = {
     "drop",
     "skip_dialogue",
     "attack",
-    "grab"
+    "grab",
+    "scoreboard",
+    "view"
 };
 void AddControllerBinds(IMContainer@ parent) {
     // Left is keybinds, right is scrollbar
@@ -965,7 +972,15 @@ void DiscardUnsavedChanges() {
 
 void ProcessSettingsMessage(IMMessage@ message){
     if(active_rebind == -1){
-        CloseAllOptionMenus();
+        // (Overgrowth Online: the mouse over a bar behind an open list doesn't close the list, nor
+        // does that bar move; the open list's own row closes it)
+        if(message.name == "slider_activate" && OptionMenuOpen()) return;
+        string was_open;
+        for(uint i = 0; i < gui_elements.size(); i++) {
+            if(gui_elements[i].element_open) was_open = gui_elements[i].name;
+        }
+        if(message.name != "slider_deactivate") CloseAllOptionMenus();
+        if(message.name == "ui_element_clicked" && was_open != "" && message.getString(0) == was_open) return;
         if( other_message !is null && other_message(message) ){
         }
         else if( message.name == "ui_element_clicked" ){
@@ -1030,6 +1045,15 @@ void ProcessSettingsMessage(IMMessage@ message){
             settings_page = message.getString(0);
             SwitchSettingsScreen(current_screen);
         }
+        else if( message.name == "pad_layout" ){
+            UseLayout(message.getString(0) == "Modern buttons");
+            SwitchSettingsScreen(current_screen);
+        }
+        else if( message.name == "pad_try" ){
+            ControllerVibrate(controller_player, 0.8f, 0.5f, 0.6f);
+            ControllerVibrateTriggers(controller_player, 0.7f, 0.7f, 0.6f);
+            pad_try = 1200;
+        }
         else if( message.name == "camera_preset" ){
             UseCamera(message.getString(0));
             SwitchSettingsScreen(current_screen);
@@ -1071,7 +1095,7 @@ void ProcessSettingsMessage(IMMessage@ message){
             }
         }
         else if(message.name == "shift_menu"){
-            if(current_screen == "Controls" || current_screen == "Gamepad") {
+            if(current_screen == "Controls" || (current_screen == "Gamepad" && settings_page == "Buttons")) {
                 int offset = message.getInt(0);
                 show_keybinds_offset += offset;
                 show_keybinds_offset = max(0, show_keybinds_offset);
@@ -1138,6 +1162,11 @@ void ApplyBind() {
 }
 
 void UpdateSettings(bool auto_exit_rebind = false){
+    if(pad_try > 0) {
+        --pad_try;
+        ControllerTrigger(controller_player, 0, 1, 0.2f, 1.0f, 0.6f, 0.0f);
+        ControllerTrigger(controller_player, 1, 2, 0.25f, 0.5f, 0.8f, 0.0f);
+    }
     if(!allow_rebind) {
         allow_rebind = !GetInputDown(controller_player, "menu_return");
         if(controller_active) {
@@ -1147,6 +1176,7 @@ void UpdateSettings(bool auto_exit_rebind = false){
         }
     }
     if(active_rebind != -1) {
+        ControllerTakesBack();
         if(current_screen == "Controls") {
             UpdateKeyRebinding(auto_exit_rebind);
         } else {
@@ -1157,6 +1187,10 @@ void UpdateSettings(bool auto_exit_rebind = false){
             imGUI.receiveMessage(IMMessage( "shift_menu", -1));
         } else if(GetInputDown(0, "mousescrolldown")){
             imGUI.receiveMessage(IMMessage( "shift_menu", 1));
+        }
+        if(category_elements.length() > 1 && !controller_paused) {
+            int turn = (GetInputPressed(controller_player, "menu_next") ? 1 : 0) - (GetInputPressed(controller_player, "menu_prev") ? 1 : 0);
+            if(turn != 0) TurnCategory(turn);
         }
         UpdateMovingSlider();
         for(uint i = 0; i < gui_elements.size(); i++) {
@@ -1207,14 +1241,14 @@ void EnterRebindMode(int rebind_index, bool keyboard) {
 
     IMDivider@ popup = OpenPopup(POPUP_WIDTH, POPUP_HEIGHT);
 
-    popup.append(IMText("Rebinding " + rebind_key, button_font));
+    popup.append(IMText("Rebinding " + rebind_key, button_font_large));
 
     @rebind_text = @IMText("", button_font);
     popup.append(rebind_text);
     if(keyboard)
         @hint_text = @IMText("Press key to bind, or escape to cancel", button_font);
     else
-        @hint_text = @IMText("Press key to bind, or back to cancel", button_font);
+        @hint_text = @IMText("Press a button for it, " + ControllerIcon(ControllerInput::START) + " or Escape to cancel", button_font);
     popup.append(hint_text);
 
     if(keyboard) {
@@ -1339,64 +1373,23 @@ void UpdateKeyRebinding(bool auto_exit_rebind){
     }
 }
 
-// Used to make sure the user releases the thumbstick, and then moves it back
-// again to confirm the bind
-bool confirmed = false;
-
+// Overgrowth Online: the first press counts. The menu button cancels (and stays the menu's)
 void UpdateControllerRebinding(bool auto_exit_rebind){
-    array<ControllerPress> controller_inputs = GetRawControllerInputs(controller_player);
-    if(controller_inputs.size() > 0) {
-        uint start_index = 0;
-        for(start_index = controller_inputs.size() - 1; start_index >= 0; start_index--) {
-            if(controller_inputs[start_index].s_id <= uint32(controller_sequence_id)) {
-                break;
-            }
+    if(GetInputPressed(0, "esc")) {
+        ExitRebindMode(false);
+        return;
+    }
+    array<ControllerPress> presses = GetRawControllerInputs(controller_player);
+    for(uint i = 0; i < presses.size(); ++i) {
+        if(int(presses[i].s_id) <= controller_sequence_id) continue;
+        controller_sequence_id = int(presses[i].s_id);
+        if(presses[i].depth <= 0.5f) continue;
+        if(presses[i].input == ControllerInput::START) {
+            ExitRebindMode(false);
+        } else {
+            potential_rebind_controller_button = presses[i].input;
+            ApplyBind();
         }
-        for(; start_index < controller_inputs.size(); start_index++) {
-            ControllerPress last_pressed = controller_inputs[start_index];
-            if( last_pressed.s_id != uint32(controller_sequence_id)) {
-                controller_sequence_id = last_pressed.s_id;
-                if(last_pressed.depth > 0.5f) {
-                    if(last_pressed.input == BACK && auto_exit_rebind) {
-                        ExitRebindMode(false);
-                        break;
-                    } else if(last_pressed.input == potential_rebind_controller_button && confirmed) {
-                        ApplyBind();
-                        break;
-                    } else {
-                        confirmed = false;
-                    }
-
-                    if(potential_rebind_controller_button == kInvalidControllerButton) {
-                        hint_text.setText("Repeat input to apply");
-                    }
-                    rebind_text.setText("to " + GetStringForControllerInput(last_pressed.input));
-
-                    potential_rebind_controller_button = last_pressed.input;
-
-                    // Buttons are automatically confirmed, since they are eiter on
-                    // or off. The next time an input event is received from a
-                    // button it has been released and then pressed again.
-                    switch(last_pressed.input) {
-                        case ControllerInput::L_STICK_XN:
-                        case ControllerInput::L_STICK_XP:
-                        case ControllerInput::L_STICK_YN:
-                        case ControllerInput::L_STICK_YP:
-                        case ControllerInput::R_STICK_XN:
-                        case ControllerInput::R_STICK_XP:
-                        case ControllerInput::R_STICK_YN:
-                        case ControllerInput::R_STICK_YP:
-                        case ControllerInput::L_TRIGGER:
-                        case ControllerInput::R_TRIGGER:
-                            break;
-                        default:
-                            confirmed = true;
-                            break;
-                    }
-                } else if(last_pressed.input == potential_rebind_controller_button) {
-                    confirmed = true;
-                }
-            }
-        }
+        return;
     }
 }

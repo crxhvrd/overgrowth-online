@@ -436,7 +436,11 @@ void Config::SetDifficultyPreset(std::string name) {
     }
 }
 
+// (Overgrowth Online: the values alone, no window or level to use them: Testing/script_check.cpp)
+bool config_values_only = false;
+
 void Config::ReloadDynamicSettings() {
+    if (config_values_only) return;
     Engine::Instance()->SetGameSpeed(config["global_time_scale_mult"].toNumber<float>(), true);
     Engine::Instance()->GetSound()->SetMusicVolume(config.GetRef("music_volume").toNumber<float>());
     Engine::Instance()->GetSound()->SetMasterVolume(config.GetRef("master_volume").toNumber<float>());
@@ -447,6 +451,7 @@ void Config::ReloadDynamicSettings() {
 }
 
 void Config::ReloadStaticSettings() {
+    if (config_values_only) return;
     Input::Instance()->SetFromConfig(config);
     Graphics::Instance()->SetFromConfig(config, true);
     Graphics::Instance()->SetTargetMonitor(config["target_monitor"].toNumber<int>());

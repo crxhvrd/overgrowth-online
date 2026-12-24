@@ -18,7 +18,7 @@ void check(Land& l, bool talk) {
             auto& c = l.cell(x, z);
             if (max(std::abs(x), std::abs(z)) < 500) require(c.bank <= 1 || c.bank > 6 || c.y >= c.water - .01f, "unexpected flooding");
             if (c.bank <= 0)
-                for (auto& mask : l.masks) require(mask[at(x, z)] == 0, "detail in river");
+                for (int j = 0; j < Layers; ++j) require(j == Cattails ? l.masks[j][at(x, z)] == 0 || c.water - c.y < .8f : l.masks[j][at(x, z)] == 0, "detail in river");
             peak = max(peak, c.y - c.low);
             wood += c.forest;
             // One-metre samples on the final heightmap, independent of the
@@ -36,8 +36,9 @@ void check(Land& l, bool talk) {
         Point a = r.path[i - 1], b = r.path[i];
         float d = len(b.x - a.x, b.z - a.z);
         r.length += d;
-        r.maxSlope = max(r.maxSlope, std::abs(b.y - a.y) / d);
         auto& under = l.cell(grid(b.x), grid(b.z));
+        if (under.brook > 9) r.maxSlope = max(r.maxSlope, std::abs(b.y - a.y) / d);  // (down a brook's bank and up again: a step)
+        else require(std::abs(b.y - a.y) / d < 1, "steep brook across the path");
         require(under.bank > 1 || b.y >= under.water - .36f, "deep ford");
     }
     require(r.length >= 400 && r.length <= 1300 && r.maxSlope <= .27f, "route too steep or wrong length");
@@ -48,7 +49,7 @@ void check(Land& l, bool talk) {
         for (int z = -15; z <= 15; ++z)
             for (int x = -15; x <= 15; ++x)
                 if (len(float(x), float(z)) <= a.radius)
-                    require(std::abs(l.height(p.x + x, p.z + z) - p.y) < .025f, "unlevel clearing");
+                    require(std::abs(l.planned(p.x + x, p.z + z) - p.y) < .025f, "unlevel clearing");
     }
     float nearest = 1e6f;
     for (auto& o : l.objects) {

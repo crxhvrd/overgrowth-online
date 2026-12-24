@@ -20,6 +20,7 @@
 MusicLoad ml("Data/Music/menu.xml");
 
 IMGUI@ imGUI;
+const bool menu_fits = MenuFits(1.0f);  // (its list, side to side)
 
 // (multiplayer_mods.as's ImGui lines use these; this screen draws none of them)
 const vec4 kTitleColor = vec4(0.95f, 0.78f, 0.35f, 1.0f);
@@ -36,16 +37,16 @@ const vec2 kInspectorSize = vec2(1230.0f, 860.0f);
 const vec2 kPreviewSize = vec2(608.0f, 342.0f);
 const vec2 kButtonSize = vec2(460.0f, 90.0f);
 
-FontSetup row_host_font("edosz", 50, HexColor("#CCCCCC"), true);
-FontSetup row_game_font("Cella", 30, HexColor("#9A9A9A"), true);
-FontSetup row_stat_font("edosz", 40, HexColor("#CCCCCC"), true);
-FontSetup status_font("edosz", 40, HexColor("#9A9A9A"), true);
-FontSetup info_font("Cella", 30, HexColor("#CCCCCC"), true);
-FontSetup info_dim_font("Cella", 30, HexColor("#8A8A8A"), true);
-FontSetup info_warn_font("Cella", 30, HexColor("#FF9F8C"), true);
-FontSetup join_font_disabled("edosz", 60, HexColor("#595959"), true);
-FontSetup tab_on_font("edosz", 52, HexColor("#F2C759"), true);
-FontSetup tab_off_font("edosz", 48, HexColor("#A0A0A0"), true);
+FontSetup row_host_font("edosz", 50, HexColor("#CFC5B3"), true);
+FontSetup row_game_font("Lato-Regular", 30, HexColor("#B9AD98"), true);
+FontSetup row_stat_font("edosz", 40, HexColor("#CFC5B3"), true);
+FontSetup status_font("edosz", 40, HexColor("#B9AD98"), true);
+FontSetup info_font("Lato-Regular", 30, HexColor("#CFC5B3"), true);
+FontSetup info_dim_font("Lato-Regular", 30, HexColor("#A89C88"), true);
+FontSetup info_warn_font("Lato-Regular", 30, HexColor("#FF9F8C"), true);
+FontSetup join_font_disabled("edosz", 60, HexColor("#6E665A"), true);
+FontSetup tab_on_font("edosz", 48, HexColor("#FFFFFF"), true);
+FontSetup tab_off_font("edosz", 48, HexColor("#B9AD98"), true);
 
 class PublicGame {
     string lobby;    // (Friends: the friend's Steam id)
@@ -322,6 +323,7 @@ string Thumbnail(const string &in game_text) {
 // (rebuilt whole, as the Mods menu: header, main and footer get new elements)
 void BuildUI() {
     gui_elements.resize(0);
+    ink_row_lights.resize(0);
     ClearControllerItems();
 
     IMDivider header_divider("header_div", DOHorizontal);
@@ -452,14 +454,15 @@ void AddGameRow(IMDivider@ parent, int index) {
     row_divider.setAlignment(CALeft, CACenter);
     row.setElement(row_divider);
 
-    IMImage background(button_background_flag_extended);
+    IMImage background(kInkPlate);
+    background.setColor(InkAlpha(kInkDark, 0.72f));
     background.setSize(vec2(kListWidth, kRowHeight - 10.0f));
     background.setClip(false);
     background.setZOrdering(0);
     if(index == selected) {
-        background.setColor(vec4(5.0f, 5.0f, 5.0f, 1.0f));  // (the Mods menu's chosen row)
+        background.setColor(kInkRust);  // (the Mods menu's chosen row)
     }
-    background.addMouseOverBehavior(IMMouseOverScale(move_time, 12.0f, inQuartTween), "");
+    background.addMouseOverBehavior(ink_plate_solid, "");
     row.addFloatingElement(background, "background", vec2(0.0f, 5.0f));
 
     row_divider.appendSpacer(25.0f);
@@ -551,8 +554,8 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
     inspector.setElement(inspector_divider);
     parent.append(inspector);
 
-    IMImage panel(white_background);
-    panel.setColor(vec4(0.10f, 0.10f, 0.10f, 0.90f));
+    IMImage panel(kInkPlate);
+    panel.setColor(InkAlpha(kInkDark, 0.8f));
     panel.setSize(kInspectorSize);
     panel.setZOrdering(0);
     inspector.addFloatingElement(panel, "panel", vec2(0.0f));
@@ -568,7 +571,7 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
     // The picture, framed as the Mods menu frames a mod's
     IMContainer preview(kPreviewSize.x, kPreviewSize.y);
     preview.setAlignment(CACenter, CACenter);
-    IMImage frame(white_background);
+    IMImage frame(kInkPlate);
     frame.setColor(vec4(0.2f, 0.2f, 0.2f, 1.0f));
     frame.setSize(kPreviewSize);
     frame.setZOrdering(3);
@@ -617,13 +620,13 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
     vec2 box_size(kInspectorSize.x - 80.0f, kInspectorSize.y - kPreviewSize.y - 190.0f);
     IMContainer details(box_size.x, box_size.y);
     details.setAlignment(CALeft, CATop);
-    IMImage border(white_background);
-    border.setColor(vec4(0.3f, 0.3f, 0.3f, 1.0f));
+    IMImage border(kInkPlate);
+    border.setColor(InkAlpha(kInkBone, 0.15f));
     border.setSize(box_size);
     border.setZOrdering(3);
     details.addFloatingElement(border, "border", vec2(0.0f));
-    IMImage inside(white_background);
-    inside.setColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    IMImage inside(kInkPlate);
+    inside.setColor(kInkDark);
     inside.setSize(box_size - 10.0f);
     inside.setZOrdering(4);
     details.addFloatingElement(inside, "inside", vec2(5.0f));
@@ -672,7 +675,8 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
     vec2 title_size(max(320.0f, title.length() * 26.0f), 75.0f);
     IMContainer title_container(title_size.x, title_size.y);
     title_container.setAlignment(CACenter, CACenter);
-    IMImage title_background(brushstroke_background);
+    IMImage title_background(kInkBrush);
+    title_background.setColor(InkAlpha(kInkRust, 0.85f));
     title_background.setSize(title_size);
     title_background.setAlpha(0.85f);
     title_background.setClip(false);
@@ -702,7 +706,8 @@ void AddJoinButton(IMDivider@ parent, bool joinable, bool ask) {
     IMText text(ask ? "Ask to join" : "Join", joinable ? (ask ? row_stat_font : button_font_large) : join_font_disabled);
     text.setZOrdering(6);
     divider.append(text);
-    IMImage background(button_background_diamond_thin);
+    IMImage background(kInkPlate);
+    background.setColor(InkAlpha(kInkDark, 0.72f));
     background.setSize(kButtonSize);
     background.setClip(false);
     button.addFloatingElement(background, "background", vec2(0.0f, 5.0f));
@@ -710,7 +715,7 @@ void AddJoinButton(IMDivider@ parent, bool joinable, bool ask) {
         icon.setColor(button_font_large.color);
         icon.addMouseOverBehavior(text_color_mouse_over, "");
         text.addMouseOverBehavior(text_color_mouse_over, "");
-        background.addMouseOverBehavior(IMMouseOverScale(move_time, 12.0f, inQuartTween), "");
+        background.addMouseOverBehavior(ink_plate_solid, "");
         IMMessage join("join", selected);
         button.addLeftMouseClickBehavior(IMFixedMessageOnClick(join), "");
         button.addLeftMouseClickBehavior(button_press_sound, "");
@@ -718,7 +723,7 @@ void AddJoinButton(IMDivider@ parent, bool joinable, bool ask) {
         AddControllerItem(button, join);
     } else {
         icon.setColor(join_font_disabled.color);
-        background.setColor(vec4(0.5f, 0.5f, 0.5f, 1.0f));
+        background.setColor(InkAlpha(kInkDark, 0.45f));
     }
     parent.append(button);
 }
@@ -764,8 +769,8 @@ void AddEmptyPanel(IMDivider@ parent) {
     vec2 size(kListWidth + 100.0f + kInspectorSize.x, 560.0f);
     IMContainer panel(size.x, size.y);
     panel.setAlignment(CACenter, CACenter);
-    IMImage background(white_background);
-    background.setColor(vec4(0.10f, 0.10f, 0.10f, 0.90f));
+    IMImage background(kInkPlate);
+    background.setColor(InkAlpha(kInkDark, 0.8f));
     background.setSize(size);
     background.setZOrdering(0);
     panel.addFloatingElement(background, "background", vec2(0.0f));
@@ -824,11 +829,12 @@ void AddTabs(IMDivider@ parent) {
         IMContainer button(330.0f, 90.0f);
         button.setAlignment(CACenter, CACenter);
         button.sendMouseOverToChildren(true);
-        IMImage background(button_background_diamond_thin);
+        IMImage background(kInkPlate);
+        background.setColor(InkAlpha(kInkDark, 0.72f));
         background.setSize(vec2(330.0f, 80.0f));
         background.setClip(false);
-        background.setColor(on ? vec4(1.0f) : vec4(0.55f, 0.55f, 0.55f, 1.0f));
-        background.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+        background.setColor(on ? kInkRust : InkAlpha(kInkDark, 0.72f));
+        background.addMouseOverBehavior(ink_plate_solid, "");
         button.addFloatingElement(background, "background", vec2(0.0f, 5.0f), 1);
         IMText text(labels[i], on ? tab_on_font : tab_off_font);
         text.setZOrdering(4);
@@ -896,11 +902,12 @@ void AddDirect(IMDivider@ main, IMDivider@ column) {
         IMContainer row("recent_row" + i, kListWidth, kRowHeight);
         row.setAlignment(CALeft, CACenter);
         row.sendMouseOverToChildren(true);
-        IMImage background(button_background_flag_extended);
+        IMImage background(kInkPlate);
+        background.setColor(InkAlpha(kInkDark, 0.72f));
         background.setSize(vec2(kListWidth, kRowHeight - 10.0f));
         background.setClip(false);
         background.setZOrdering(0);
-        background.addMouseOverBehavior(IMMouseOverScale(move_time, 12.0f, inQuartTween), "");
+        background.addMouseOverBehavior(ink_plate_solid, "");
         row.addFloatingElement(background, "background", vec2(0.0f, 5.0f));
         IMDivider pad("recent_pad" + i, DOHorizontal);
         pad.setAlignment(CALeft, CACenter);
@@ -922,8 +929,8 @@ void AddDirect(IMDivider@ main, IMDivider@ column) {
     vec2 size(kInspectorSize.x, 560.0f);
     IMContainer help(size.x, size.y);
     help.setAlignment(CALeft, CATop);
-    IMImage panel(white_background);
-    panel.setColor(vec4(0.10f, 0.10f, 0.10f, 0.90f));
+    IMImage panel(kInkPlate);
+    panel.setColor(InkAlpha(kInkDark, 0.8f));
     panel.setSize(size);
     panel.setZOrdering(0);
     help.addFloatingElement(panel, "panel", vec2(0.0f));

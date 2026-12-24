@@ -33,7 +33,13 @@ layout(push_constant) uniform Params {
     uvec2 out_positions;
     uint vertices;
     uint waterfall;    // envobject #WATERFALL: the shake at a fixed 0.1 and 1, not turned
+    vec4 wind;         // envobject.vert's wind_now
+    vec4 eye;          // the camera's place
+    vec4 lean;         // how far it leans (Weather::Lean): x, z a metre of height; its foot's height
 } pc;
+
+// (vk_rt.cpp puts it in here)
+//@weather_wind.glsl
 
 // (envobject.vert's)
 vec3 quat_mul_vec3(vec4 q, vec3 v) {
@@ -79,6 +85,8 @@ void main() {
     } else {
         float stability = Floats(pc.aux).f[i * 3u];
         p += quat_mul_vec3(pc.rotation, CalcVertexOffset(p, stability, pc.scale.w, max(0.0, pc.translation.w)));
+        float up = p.y - pc.lean.z;
+        p += WindCrown(p, up, pc.wind, pc.scale.w, length(p - pc.eye.xyz)) + vec3(pc.lean.x, 0.0, pc.lean.y) * up;
     }
     OutFloats out_positions = OutFloats(pc.out_positions);
     out_positions.f[i * 3u] = p.x;

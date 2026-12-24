@@ -190,6 +190,7 @@ static void ecology(Land& l) {
             const float u = (x - wood.x) * along.x + (z - wood.z) * along.z, v = (z - wood.z) * along.x - (x - wood.x) * along.z;
             score = max(score, 1.2f - len(u / 68, v / 54) + .12f * small);
             c.forest = smooth(-.12f, .10f, score) * (1 - c.stone) * smooth(1, 6, c.bank) * smooth(-2, 6, c.opening) * smooth(2, 7, c.trail);
+            c.forest *= (1 - smooth(.15f, .7f, l.shoreSand(x, z))) * (1 - .97f * smooth(.25f, .75f, c.drift));  // (no wood stands on a beach, nor on open dunes)
         }
 }
 
@@ -563,6 +564,7 @@ struct Details {
             float u = x + d * steady::cos(a), v = z - d * steady::sin(a);
             auto& c = l.cell(grid(u), grid(v));
             if (c.slope > .91f || c.bank < .85f || c.brook < .35f || c.wear > .24f) continue;
+            if (l.sandy(grid(u), grid(v)) > .35f && &m != &straw) continue;  // (nothing green on bare sand but dry grass)
             float s = size * roll(rng, .59f, 1.24f);
             put(m, u, v, angle(), s, .13f, 1, .43f);
         }
@@ -1051,12 +1053,13 @@ struct Details {
                 }
             } else if (bar > .27f || rng.chance(int(40 * l.look.beach))) {
                 Point p = inland(1, 0);
-                put(rubble, p.x, p.z, tangent, .83f, .22f);
-                for (int j = 0; j < 7; ++j) {
+                const float sandy = l.sandy(grid(p.x), grid(p.z));  // (sand: a stone here and there, more driftwood)
+                if (sandy < .4f) put(rubble, p.x, p.z, tangent, .83f, .22f);
+                for (int j = 0; j < (sandy < .4f ? 7 : 1); ++j) {
                     p = inland(roll(rng, 0, 5), roll(rng, -3, 3));
                     put(flat, p.x, p.z, angle(), roll(rng, .17f, .57f), .23f);
                 }
-                if (rng.chance(22)) put(driftSmall, inland(3, 0).x, inland(3, 0).z, tangent + roll(rng, -.3f, .3f), roll(rng, .3f, .55f), .2f);
+                if (rng.chance(sandy < .4f ? 22 : 38)) put(driftSmall, inland(3, 0).x, inland(3, 0).z, tangent + roll(rng, -.3f, .3f), roll(rng, .3f, .55f), .2f);
             }
             for (int j = 0; j < 1 + int(3 * l.look.reeds); ++j) {
                 const Point p = inland(2, j ? roll(rng, -4, 4) : 0);
@@ -1169,7 +1172,7 @@ static void place(Land& l) {
     for (int i = 0, placed = 0; i < 118000 && placed < 13700 && parts < 39800; ++i) {
         float x = roll(r, -506, 506), z = roll(r, -506, 506);
         const auto& c = l.cell(grid(x), grid(z));
-        if (c.blocked || c.reserved || c.wear > .2f || c.slope > .83f || c.bank < 4 || c.brook < 2 || c.opening < 2 || c.trail < 4) continue;
+        if (c.blocked || c.reserved || c.wear > .2f || c.slope > .83f || c.bank < 4 || c.brook < 2 || c.opening < 2 || c.trail < 4 || l.shoreSand(grid(x), grid(z)) > .5f || c.drift > .7f) continue;
         bool lone = c.forest < .35f;
         // (in the open: copses, with single trees of any age between them, not one young tree every so often)
         const float copse = smooth(.34f, .62f, noise(x, z, 34, l.key + 75));
@@ -1233,11 +1236,12 @@ static void place(Land& l) {
         float pocket = c.ledge ? .45f : .17f * c.runoff;
         // (scrub round the copses and in patches of its own on open slopes)
         pocket += .10f * smooth(.2f, .6f, noise(x, z, 34, l.key + 75)) + .16f * smooth(.42f, .7f, noise(x, z, 19, l.key + 76)) * (1 - c.forest);
+        if (l.sea) pocket += .20f * smooth(.08f, .3f, c.drift) * smooth(.8f, .45f, c.drift);  // (between the dunes and the wood)
         if (roll(r) > .85f * edge + .006f * c.forest + .19f * (1 - smooth(6, 15, c.bank)) + pocket + .002f) continue;
         int id = r.chance(25) ? Sapling : r.chance(60) ? Bush : Short;
         float scale = id == Sapling ? roll(r, .8f, 2.3f) : roll(r, .29f, .75f);
         float radius = models[id].width * scale * .5f;
-        if (c.bank < radius + 1 || c.brook < radius || distanceToPath(l, x, z) < radius + 3.2f) continue;
+        if (c.bank < radius + 1 || c.brook < radius || distanceToPath(l, x, z) < radius + 3.2f || l.shoreSand(grid(x), grid(z)) > .3f || c.drift > .72f) continue;
         add(Shrub, id, x, z, scale, radius, models[id].height * scale, false, roll(r, .68f, .96f));
     }
 }
@@ -1294,7 +1298,7 @@ static void rootMounds(Land& l) {
 static void flowers(Land& l) {
     Random rng({l.seed}, mapgen::kStreamColour);
     vector<uint8_t> taken(N * N);
-    for (int i = 0; i < int(3800 * l.look.flowers); ++i) {
+    for (int i = 0; i < int(5600 * l.look.flowers); ++i) {
         int x = rng.range(-400, 400), z = rng.range(-400, 400);
         if (i < int(l.landmarks.size()) * 3) {
             auto& m = l.landmarks[i / 3];
@@ -1308,9 +1312,9 @@ static void flowers(Land& l) {
         }
         if (taken[at(x, z)] || l.masks[Grass][at(x, z)] < 125 || l.weight[3 * at(x, z)] < 150) continue;
         int pick = rng.range(0, 99);
-        Layer colour = !l.baked || pick > 95 ? Bloom : pick < 44 ? Yellow
-                                                   : pick < 82   ? White
-                                                   : pick < 92   ? Pink
+        Layer colour = !l.baked || pick > 85 ? Bloom : pick < 38 ? Yellow
+                                                   : pick < 70   ? White
+                                                   : pick < 82   ? Pink
                                                                  : Seed;
         float a = roll(rng, 0, 3.14f), cs = steady::cos(a), sn = steady::sin(a);
         float r = roll(rng, 9, 29), w = roll(rng, .23f, .58f) * r;
@@ -1330,6 +1334,21 @@ static void flowers(Land& l) {
                 l.masks[colour][j] = uint8_t(.8f * density * l.masks[Grass][j]);
             }
     }
+    // Between them single ones all over the open grass, one kind here and another there
+    if (!l.baked) return;
+    const Layer kinds[] = {Yellow, White, Pink, Bloom};
+    for (int z = -430; z <= 430; ++z)
+        for (int x = -430; x <= 430; ++x) {
+            const int i = at(x, z);
+            auto& c = l.cells[i];
+            if (l.masks[Grass][i] < 110 || l.weight[3 * i] < 140) continue;
+            const float room = (.35f + .65f * smooth(-.5f, .5f, noise(float(x), float(z), 5, l.key + 60))) * smooth(2, 5, c.trail) * (1 - c.wear) * min(1.f, .45f + .5f * l.look.flowers);
+            for (int k = 0; k < 4; ++k) {
+                const float here = smooth(-.15f, .55f, noise(float(x), float(z), 38, l.key + 61 + k));
+                auto& mask = l.masks[kinds[k]][i];
+                mask = max(mask, uint8_t((k < 2 ? .17f : .11f) * here * room * l.masks[Grass][i]));
+            }
+        }
 }
 
 // RGB is grass / exposed rock / leaf litter. The balance is bank rubble.
@@ -1355,6 +1374,14 @@ static void paint(Land& l) {
             float worn = c.bank > 0 ? c.wear * (.93f + .07f * f) : 0;
             float bed = 1 - smooth(.1f, 1.6f + .67f * f, c.brook);
             float shore = max(max(worn, bed), 1 - smooth(1, max(2.f, (6 + 3.3f * b + 1.4f * f + 6 * c.bar) * (.25f + 1.5f * l.look.beach)), c.bank));
+            // (sand: up to where the beach ends, its upper edge frayed; on the bed off it too)
+            const float sandy = l.sandy(x, z);
+            shore = max(shore, smooth(.18f, .62f, sandy + .22f * f + .12f * b) * (sandy > 0));
+            // (blown sand: grass holds it in tussocks, close together on the dunes, thicker inland; in a canyon a few dry ones)
+            const float holds = l.tussock(x, z) + .25f * f;
+            const float marram = l.sea ? smooth(.02f, .25f, c.drift) * mix(smooth(.12f, .5f, holds), smooth(-.35f, .25f, holds), smooth(28, 58, c.bank)) : .5f * smooth(.1f, .4f, c.drift) * smooth(.42f, .75f, holds);
+            const float beachy = l.shoreSand(x, z), dune = beachy * smooth(5, 12, c.bank) * smooth(.95f, .35f, beachy + .25f * b) * (1 - smooth(0, .3f, c.drift));
+            const float bare = shore > 0 ? max(sandy, .6f * l.sand * bed) * (1 - .55f * worn * smooth(2, 6, c.bank)) : 0;
             float rock = c.stone * (1 - shore);
             float cover = max(.87f * c.forest, shade[i]);
             float leaves = (1 - rock - shore) * cover;
@@ -1363,16 +1390,18 @@ static void paint(Land& l) {
             const float tuft = noise(float(x), float(z), 2.1f, l.key + 77), scrub = smooth(.3f, .65f, noise(float(x), float(z), 6.5f, l.key + 78) + .35f * tuft) * smooth(-.3f, .4f, noise(float(x), float(z), 47, l.key + 79));
             float light = 1 + .14f * a + .1f * b + .09f * f - .12f * shade[i] - .4f * bed + (1 - shore) * (.17f * tuft - .3f * scrub * grass);
             float wet = c.wet * (1 - worn);
-            auto channel = [&](int j, float meadow, float wood, float cliff, float beach) {
+            auto channel = [&](int j, float meadow, float wood, float cliff, float beach, float pale) {
+                beach = mix(beach, pale * (1 + .05f * a - .16f * smooth(3, -2, c.bank)), bare);
+                if (l.form == 4) beach *= j == 0 ? 1.03f : j == 2 ? .90f : 1.f;  // (worn off its own warm rock)
                 meadow *= j == 0 ? l.look.meadow.x : j == 1 ? l.look.meadow.y : l.look.meadow.z;
                 l.colour[3 * i + j] = uint8_t(light * (grass * meadow + leaves * wood + rock * cliff + shore * beach));
             };
             // How dry the meadow is there, -1 lush to 1 straw: broad, then ragged at its edges; on slopes and brows more
             const float parched = std::clamp(1.1f * a + .5f * b + .4f * f + .7f * smooth(.12f, .55f, c.slope) - .9f * wet - .35f + .8f * l.look.dry, -1.f, 1.f), straw = max(0.f, parched), lush = max(0.f, -parched);
             // (meadow: no brighter than the grass that stands on it, or it glows and turns the haze green)
-            channel(0, 62 - 12 * wet + 13 * straw - 9 * lush, 47 + 5 * b, 96, 90 - 26 * wet + 13 * worn);
-            channel(1, 73 - 5 * wet + 2 * straw - 5 * lush, 41 + 2 * b, 92, 82 - 23 * wet - 2 * worn);
-            channel(2, 28 + 2 * wet + 5 * straw - 4 * lush, 26, 85, 71 - 18 * wet - 19 * worn);
+            channel(0, 62 - 12 * wet + 13 * straw - 9 * lush, 47 + 5 * b, 96, 90 - 26 * wet + 13 * worn, 150);
+            channel(1, 73 - 5 * wet + 2 * straw - 5 * lush, 41 + 2 * b, 92, 82 - 23 * wet - 2 * worn, 133);
+            channel(2, 28 + 2 * wet + 5 * straw - 4 * lush, 26, 85, 71 - 18 * wet - 19 * worn, 104);
             l.weight[3 * i] = uint8_t(255 * grass);
             l.weight[3 * i + 1] = uint8_t(255 * rock);
             l.weight[3 * i + 2] = uint8_t(255 * leaves);
@@ -1384,20 +1413,24 @@ static void paint(Land& l) {
             // (the turf is closed: thinner only where it is trodden, under trees in patches of light)
             mask(Grass, dry * (1 - rock - shore) * (grass * (1.02f + .1f * f - .3f * straw) + .5f * leaves * smooth(.1f, .7f, b + .5f * f)) * (.75f + .25f * clear) * smooth(.8f, .15f, c.wear));
             mask(Sprigs, dry * (1 - rock) * (1 - .8f * shore) * (grass + .35f * leaves * smooth(-.2f, .6f, b + .5f * f)) * smooth(1.f, .2f, c.wear + .25f * f));
-            mask(Tall, field * clear * (smooth(-.25f, .55f, b + .45f * f + wet * .48f + .5f * lush - .8f * straw) + .5f * edge));
+            mask(Tall, (l.sea ? .95f * dry * clear * marram : 0) + field * clear * (smooth(-.25f, .55f, b + .45f * f + wet * .48f + .5f * lush - .8f * straw) + .5f * edge));
             float reed = smooth(7 + 9 * l.look.reeds, 2, min(c.bank, c.brook * 2)) * smooth(-.29f, .58f, b + .56f * f);
             float thin = smooth(.31f, .84f, c.slope) * smooth(.58f, .2f, wet) * grass;
             // (dry grass comes in by the ground's own dryness, so what stands and what it stands on turn together)
-            mask(Brush, dry * clear * (reed + .5f * thin + grass * (.25f + .75f * straw) * smooth(-.45f, .5f, f - b) + .3f * leaves * smooth(.1f, .7f, -f)));
-            mask(Tufts, dry * clear * (.67f * reed + .6f * thin + grass * smooth(.18f, .8f, straw + .25f * f)) * smooth(-.6f, .4f, f - b));
-            mask(Herbs, dry * clear * (.8f * leaves + .4f * edge) * smooth(-.15f, .55f, b + f) + .25f * field * clear * lush);
+            mask(Brush, dry * clear * ((l.sea ? 1.f : .75f) * marram + reed + .5f * thin + grass * (.25f + .75f * straw) * smooth(-.45f, .5f, f - b) + .3f * leaves * smooth(.1f, .7f, -f)));
+            mask(Tufts, dry * clear * (.67f * reed + .6f * thin + grass * smooth(.18f, .8f, straw + .25f * f)) * smooth(-.6f, .4f, f - b) + dry * clear * (.75f * dune * smooth(.05f, .5f, b + .6f * f) + (l.sea ? .30f : .95f) * marram));  // (and on the beach's upper edge, in tussocks)
+            mask(Herbs, dry * clear * (.8f * leaves + .4f * edge) * smooth(-.15f, .55f, b + f) + .25f * field * clear * lush + (l.sea ? .30f * dry * clear * smooth(.3f, .7f, c.drift) * smooth(.05f, .5f, -holds) * smooth(.1f, .5f, b) : 0));
             // (ferns in colonies, some of them a whole hollow)
             const float colony = noise(float(x), float(z), 21, l.key + 81);
             mask(Ferns, l.look.ferns * leaves * clear * dry * smooth(.02f, .4f, colony + .3f * f + .45f * wet));
             mask(Leaves, dry * leaves * (1 - rock - shore) * (.8f + .3f * f) * (.55f + .45f * clear));
             mask(Bushes, dry * clear * (.75f * edge * smooth(-.1f, .5f, b + .4f * colony) + .5f * leaves * smooth(.15f, .6f, -colony + .4f * f)));
             mask(Weeds, dry * clear * (.5f * edge + .3f * field * smooth(.1f, .7f, b - a) + .4f * leaves * smooth(.2f, .6f, f - colony)));
-            mask(Gravel, dry * (clear * (shore + .42f * rock) + worn * (.62f + .31f * b)) * (.8f + .2f * f));
+            mask(Blades, dry * (1 - rock - shore) * (grass * (1 - .65f * straw) * (.62f + .38f * smooth(-.5f, .2f, b + .5f * f)) + .3f * leaves * smooth(.1f, .7f, b + .5f * f)) * smooth(.65f, .1f, c.wear));
+            // (cattails stand in still water no deeper than the knee and just out of it, in colonies)
+            const float rushes = l.sea ? 0 : smooth(-3.6f, -1.6f, c.bank) * smooth(2.4f, .6f, c.bank) * smooth(.75f, .4f, c.water - c.y);
+            mask(Cattails, rushes * (1 - rock) * smooth(2, 5, c.trail) * smooth(.05f, .4f, noise(float(x), float(z), 14, l.key + 83) + .25f * f + .75f * l.look.reeds - .3f));
+            mask(Gravel, (1 - .86f * sandy) * dry * (clear * (max(shore - c.drift, 0.f) + .42f * rock) + worn * (.62f + .31f * b)) * (.8f + .2f * f));
             mask(Litter, clear * dry * leaves * smooth(-.5f, .5f, a + .6f * f));
         }
     flowers(l);

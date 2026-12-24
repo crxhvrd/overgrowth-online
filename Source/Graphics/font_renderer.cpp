@@ -23,6 +23,8 @@
 //-----------------------------------------------------------------------------
 #include "font_renderer.h"
 
+#include <UserInput/gamepad.h>
+
 #include <Graphics/textures.h>
 #include <Graphics/graphics.h>
 
@@ -82,6 +84,9 @@ FontFiles::MemoryBlock *FontFiles::GetFontFileMemory(const std::string &abs_path
 
 struct FontFace {
     FT_Face face;
+    int pixel_height;
+    FT_Matrix matrix = {0x10000, 0, 0, 0x10000};  // (as it was last set)
+    FT_Vector vector = {0, 0};
 };
 
 struct FontRendererImpl {
@@ -140,6 +145,7 @@ int FontRendererImpl::GetFontFaceID(const std::string &file_path, int pixel_heig
         // Create face from loaded font file
         FontFace &font_face = faces_[unused_id];
         FT_Face &face = font_face.face;
+        font_face.pixel_height = pixel_height;
         int error = FT_New_Memory_Face(freetype_library_,
                                        (FT_Byte *)&memory_block->at(0),
                                        memory_block->size(),
@@ -171,9 +177,18 @@ FontRendererImpl::FontRendererImpl() {
 
 void FontRendererImpl::SetTransform(int face_id, FT_Matrix *matrix, FT_Vector *vector) {
     FT_Set_Transform(faces_[face_id].face, matrix, vector);
+    if (matrix) faces_[face_id].matrix = *matrix;
+    if (vector) faces_[face_id].vector = *vector;
 }
 
 FT_GlyphSlot FontRendererImpl::RenderCharacterBitmap(int face_id, uint32_t character, FontRenderer::RCB_Flags flags) {
+    // Overgrowth Online: a controller's buttons have a font of their own, whatever the text's
+    static const char *kIcons = "Data/Fonts/gamepad.ttf";
+    if (Gamepad::IsIcon(character) && FileExists(kIcons, kDataPaths | kModPaths)) {
+        FontFace text = faces_[face_id];
+        face_id = GetFontFaceID(kIcons, text.pixel_height);
+        SetTransform(face_id, &text.matrix, &text.vector);
+    }
     FT_Face face = faces_[face_id].face;
     // Get index of a glyph
     int glyph_index = FT_Get_Char_Index(face, character);

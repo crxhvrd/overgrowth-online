@@ -95,13 +95,13 @@ float notice_until = 0.0f;
 IMText@ countdown_text;
 bool launched = false;
 
-FontSetup board_title_font("edosz", 70, HexColor("#E6E6E6"), true);
-FontSetup board_head_font("edosz", 48, HexColor("#F2C759"), true);
-FontSetup board_name_font("edosz", 44, HexColor("#E6E6E6"), true);
-FontSetup board_text_font("Cella", 32, HexColor("#D6D6D6"), true);
-FontSetup board_dim_font("Cella", 28, HexColor("#9A9A9A"), true);
-FontSetup board_button_font("edosz", 50, HexColor("#E6E6E6"), true);
-FontSetup board_count_font("edosz", 110, HexColor("#F2C759"), true);
+FontSetup board_title_font("edosz", 70, HexColor("#E9E1D2"), true);
+FontSetup board_head_font("edosz", 48, HexColor("#E3B45A"), true);
+FontSetup board_name_font("edosz", 44, HexColor("#E9E1D2"), true);
+FontSetup board_text_font("Lato-Regular", 32, HexColor("#CFC5B3"), true);
+FontSetup board_dim_font("Lato-Regular", 28, HexColor("#B9AD98"), true);
+FontSetup board_button_font("edosz", 50, HexColor("#E9E1D2"), true);
+FontSetup board_count_font("edosz", 110, HexColor("#E3B45A"), true);
 
 const vec4 kPanel = vec4(0.06f, 0.06f, 0.07f, 0.82f);
 const vec4 kGood = vec4(0.45f, 0.9f, 0.45f, 1.0f);
@@ -112,7 +112,9 @@ const vec4 kGold = vec4(0.95f, 0.78f, 0.35f, 1.0f);
 
 void Init(string level_name) {
     @imGUI = CreateIMGUI();
+    BoardSpace(true);
     SetUpGui();
+    BoardSpace(false);
     export_mode = ConfigHasKey("oo_camp_export") && GetConfigValueBool("oo_camp_export");
     ReadMarkers();
     vec3 unused_fire;
@@ -202,7 +204,9 @@ void ReceiveMessage(string msg) {
 }
 
 void SetWindowDimensions(int w, int h) {
+    BoardSpace(true);
     imGUI.doScreenResize();
+    BoardSpace(false);
     ui_dirty = true;
 }
 
@@ -232,7 +236,20 @@ void ReadyShortcut() {
     keys_initialized = true;
 }
 
+float board_space = 0.0f;
+int board_kind = 0;  // the device its row of keys is for
+
 void Update() {
+    BoardSpace(true);
+    if(board_space != screenMetrics.GUISpace.x) {
+        board_space = screenMetrics.GUISpace.x;
+        ui_dirty = true;
+    }
+    CampUpdate();
+    BoardSpace(false);
+}
+
+void CampUpdate() {
     ReadyShortcut();
     UpdateFire();
     if(picker == "presets") preset_name.Update();
@@ -257,7 +274,7 @@ void Update() {
     UpdateCamera();
 
     string json = Online_LobbyJson();
-    if(json != shown || ui_dirty) {
+    if(json != shown || ui_dirty || board_kind != PadShownKind()) {
         shown = json;
         ui_dirty = false;
         Online_CampAction("panel", picker != "" || Online_LobbyState() == "results" ? 1 : 0, "");
@@ -270,11 +287,15 @@ void Update() {
         HandleMessage(imGUI.getNextMessage());
     }
     imGUI.update();
+    if(picker != "" && GetInputPressed(0, "menu_back")) HandleMessage(IMMessage("pick_close"));
+    if(Online_CampAction("typing", 0, "") == "") UpdateController();
 }
 
 void DrawGUI() {
     if(GetMenuPaused()) return;
+    BoardSpace(true);
     imGUI.render();
+    BoardSpace(false);
 }
 
 void Draw() {
@@ -980,7 +1001,7 @@ string LevelFileTitle(const string &in path) {
 // What can be built: as the old Build a level menu had it. An empty level, the camp
 // itself, your own levels and the autosaves, the mods' levels, the campaigns' levels
 void BuildFiles() {
-    build_files = {"Data/Levels/nothing.xml", "Data/Levels/OvergrowthOnline/camp_ruins.xml"};
+    build_files = {"Data/Levels/nothing.xml", "Data/Levels/OvergrowthOnline/camp_lake.xml"};
     build_titles = {"Empty level", "The camp"};
     array<string>@ saved = Online_SavedLevels();
     for(uint i = 0; i < saved.length(); ++i) {
@@ -1121,7 +1142,7 @@ string FighterCount(int players, int bots) {
 }
 
 FontSetup SideFont(int side) {
-    return FontSetup("Cella", 28, side > 0 && side < int(side_ink.length()) ? side_ink[side] : HexColor("#9A9A9A"), true);
+    return FontSetup("Lato-Regular", 28, side > 0 && side < int(side_ink.length()) ? side_ink[side] : HexColor("#B9AD98"), true);
 }
 
 array<string> SidePreview(JSONValue card, JSONValue roster) {
@@ -1177,7 +1198,7 @@ void RulesPanel(float W, JSONValue lobby) {
         RuleButton(card, "look", "Team look", at, 14);
         array<string> preview = SidePreview(card, lobby["roster"]);
         FontSetup heading("edosz", 36, kGold, true);
-        FontSetup count("Cella", 26, board_text_font.color, true);
+        FontSetup count("Lato-Regular", 26, board_text_font.color, true);
         for(uint i = 0; i < preview.length(); ++i) {
             vec2 block = at + vec2(65 + i*1480/preview.length(), 846);
             if(preview.length() > 1) heading.color = side_ink[i+1];
@@ -1261,6 +1282,7 @@ void SetUpGui() {
     @root = container;
     imGUI.getMain().setElement(container);
     @countdown_text = null;
+    controller_items.resize(0);
 }
 
 int OwnID() {
@@ -1445,6 +1467,12 @@ void BuildBoard() {
     float W = screenMetrics.GUISpace.x;
     float H = screenMetrics.GUISpace.y;
     string state = lobby["state"].asString();
+    pad_first = "ready";
+    array<string> keys = {"R", "Ready", "Enter", "Chat", "Esc", "Menu"};
+    array<string> pad_buttons = {"Enter", "Select", "R", "Ready", "Menu", "Menu"};
+    if(picker != "") pad_buttons = {"Enter", "Select", "Esc", "Close", "Menu", "Menu"};
+    InkKeys(root, UsingController() ? pad_buttons : keys);
+    board_kind = PadShownKind();
     JSONValue roster = lobby["roster"];
     int ready_count = 0;
     int playing = 0;
@@ -1614,7 +1642,6 @@ void BuildBoard() {
     if(notice != "" && the_time < notice_until) {
         Text(notice, board_text_font, bottom + vec2(-300.0f, 110.0f));
     }
-    Text("R / Y: ready    Enter: chat    Esc: menu", board_dim_font, vec2(70.0f, H - 80.0f));
 
     AddCountdown(state, W, H);
 }
@@ -1663,11 +1690,11 @@ void BuildPicker(float W, float H) {
             string thumb = Thumb(levels[i].GetThumbnail());
             IMContainer card(340.0f, 270.0f);
             card.sendMouseOverToChildren(true);
-            IMImage frame(white_background);
+            IMImage frame(kInkPlate);
             frame.setSize(vec2(340.0f, 270.0f));
             frame.setColor(vec4(0.15f, 0.15f, 0.15f, 1.0f));
             frame.setClip(false);
-            frame.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+            frame.addMouseOverBehavior(ink_plate_solid, "");
             card.addFloatingElement(frame, "frame", vec2(0.0f), 7);
             if(thumb != "") {
                 IMImage image(thumb);
@@ -1685,7 +1712,10 @@ void BuildPicker(float W, float H) {
             SavedLevel@ progress = GetCampaignSave(picker);
             for(uint j = 0; j < progress.GetArraySize("unlocked_levels"); ++j)
                 if(progress.GetArrayValue("unlocked_levels", j) == levels[i].GetID()) unlocked = true;
-            if(unlocked) card.addLeftMouseClickBehavior(IMFixedMessageOnClick("pick_level " + i), "");
+            if(unlocked) {
+                card.addLeftMouseClickBehavior(IMFixedMessageOnClick("pick_level " + i), "");
+                AddControllerItem(card, IMMessage("pick_level " + i));
+            }
             else { frame.setColor(vec4(0.08f,0.08f,0.08f,1)); text.setText("Locked"); }
             card.addLeftMouseClickBehavior(button_press_sound, "");
             root.addFloatingElement(card, "level" + k, cell, 7);

@@ -30,6 +30,23 @@ layout (std140) uniform ClusterInfo {
     float pad4;
     vec4 cloud_shade;    // how far the wind has moved them, 1 / the map's size, how strong (0: none)
     vec4 cloud_shade_at; // the sun's slope (how far its beam goes sideways, a metre of height), the map's middle
+    vec4 weather_ground; // Overgrowth Online: how wet the land is, how full its puddles, how hard it rains, the time (weather_ground.glsl)
+    vec4 weather_wind;   // the wind on the ground (weather_wind.glsl)
+    vec4 weather_fog;    // the low ground's fog, the rainbow, lightning (weather_air.glsl)
+    vec4 weather_bow;
+    vec4 weather_flash;
+    vec4 weather_volume; // the fog's cells: 1 / the picture's size, whether there are any (Source/Weather/fogbank.cpp)
+    vec4 snow_now;       // the snow that lies, and the map of it about the camera (weather_snow.glsl)
+    vec4 snow_map;
+    vec4 season_now;     // the time of year: new green, dry, turned, 0 .. 1 (Source/Weather/season.h)
+    vec4 water_near;     // Overgrowth Online: the water about the camera: 1 / its picture's size, its middle, half its width (0: nothing moves in it)
+    vec4 water_lake;     // ... the map of all of it: where it begins, 1 / its size, how high the waves wash (below 0: no water), how far under it the eye is
+    vec4 water_surf;     // ... the waves that come in to the bank (water_shore.glsl)
+    vec4 water_takes;    // ... what a metre of it takes away of the light; and what it sends back
+    vec4 water_gives;
+    vec4 sand_map;       // Overgrowth Online: what is pressed into the sand about the camera (weather_sand.glsl)
+    vec4 last_frame;     // Overgrowth Online: x 1 if the last frame's picture is there to mirror (Source/Graphics/last_frame.h)
+    mat4 last_seen;      // ... and the matrix it was drawn with
 };
 
 // this MUST match the one in source or bad things happen

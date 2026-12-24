@@ -62,6 +62,7 @@ class Terrain {
     bool LoadCachedSimplifiedTerrain();
 
    public:
+    float Wide() const { return (float)heightmap_.width(); }  // Overgrowth Online: as its texture coordinates have it
     std::list<Model> terrain_patches;
     std::list<Model> edge_terrain_patches;
     std::list<DetailObjectSurface*> detail_object_surfaces;
@@ -84,6 +85,9 @@ class Terrain {
     TextureAssetRef detail_texture_weights;
     TextureAssetRef detail_texture_tint;
 
+    // Overgrowth Online: of one of these two, what is drawn at that place (0 .. 1 across the land, by x and by z), whichever way it was read
+    // (ImageSampler::Turned: on such maps one heard the footsteps of the place mirrored over the diagonal)
+    static vec4 MapColor(const ImageSamplerRef& map, float u, float v);
     ImageSamplerRef weight_bitmap;
     ImageSamplerRef color_bitmap;
 

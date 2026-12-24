@@ -16,9 +16,11 @@ struct CloudSky {
     float growth;   // how far they have grown out of themselves, metres
     vec2 lean;      // the wind's direction: the tops are ahead of the foot
     vec3 eye;       // the camera, metres (its height over the ground's level)
-    vec3 star;      // toward the sun, wherever it is: under the horizon too. The moon is always opposite
-    float by_sun;   // how bright it all is by the sun's light (1 the day; more at dusk: eyes open wide), and by the moon's
-    float by_moon;
+    vec4 front;     // weather_front.glsl's: how far each of the two is dissolved then depends on the place
+    vec2 darks;     // `dark` of the one and of the other
+    vec3 star;      // toward the sun, wherever it is: under the horizon too
+    vec3 moon;      // toward the moon
+    vec4 power;     // how bright it all is by the sun (1 the day; more at dusk: eyes open wide), the moon, the stars; the moon's beam
 };
 
 const float kCloudEarth = 6360e3;
@@ -117,8 +119,14 @@ float cloud_part(CloudSky c, vec4 these, vec3 p, float h, float lod, bool fine) 
 // ... of all there are, `high` metres above the ground
 float cloud_density(CloudSky c, vec3 p, float high, float lod, bool fine) {
     float d = 0.0;
-    if (c.one.w < 1.0) d = cloud_part(c, c.one, p, high - c.one.z, lod, fine);
-    if (c.other.w < 1.0) d = max(d, cloud_part(c, c.other, p, high - c.other.z, lod, fine));
+    vec4 one = c.one, other = c.other;
+    if (c.front.w > 0.0) {
+        vec2 gone = front_gone(c.front, vec2(p.x, p.z));
+        one.w = gone.x;
+        other.w = gone.y;
+    }
+    if (one.w < 1.0) d = cloud_part(c, one, p, high - one.z, lod, fine);
+    if (other.w < 1.0) d = max(d, cloud_part(c, other, p, high - other.z, lod, fine));
     return d;
 }
 
@@ -222,10 +230,17 @@ vec3 cloud_march(CloudSky c, vec3 d, vec3 sun, vec3 sun_light, vec3 sky_light, v
         float powder = 1.0 - exp(-(density * 90.0 + shade) * extinct * 2.0);
         direct *= mix(1.0, mix(0.55, 1.0, powder), 0.5 - 0.5 * mu);
 
-        float up = cloud_sat((h - c.base) / (cloud_top(c.kind) * 0.8));
+        float dark = c.dark, base = c.base, kind = c.kind;
+        if (c.front.w > 0.0) {  // (each side of a front has its own look)
+            float passed_by = front_passed(c.front, vec2(p.x, p.z));
+            dark = mix(c.darks.x, c.darks.y, passed_by);
+            base = mix(c.one.z, c.other.z, passed_by);
+            kind = mix(c.one.y, c.other.y, passed_by);
+        }
+        float up = cloud_sat((h - base) / (cloud_top(kind) * 0.8));
         float open = exp(-density * extinct * 60.0);
         vec3 around = sky_light * (0.22 + 0.78 * sqrt(up)) * mix(0.60, 1.0, open) + ground_light * (1.0 - up) * 0.6;
-        vec3 here = (sun_light * vec3(0.90, 1.03, 1.05) * direct * 1.3 + around) * mix(1.0, 0.36, c.dark * (1.0 - 0.6 * up));
+        vec3 here = (sun_light * vec3(0.90, 1.03, 1.05) * direct * 1.3 + around) * mix(1.0, 0.36, dark * (1.0 - 0.6 * up));
 
         float passed = exp(-density * extinct * step_len);
         float part = clear * (1.0 - passed);
@@ -257,8 +272,8 @@ float cloud_streaks(CloudSky c, vec3 d) {
 // The light of the sun or the moon up there, and the open sky's overhead: the same for the whole sky (clouds.vert)
 void cloud_lights(CloudSky c, vec3 sun, OUT(vec3) sun_light, OUT(vec3) sky_light) {
     vec3 through = vec3(0.0);
-    sun_light = sky_beam(sun, c.star, c.by_sun, c.by_moon);
-    sky_light = sky_both(vec3(0.0, 1.0, 0.0), c.star, c.by_sun, c.by_moon, 1e9, through);
+    sun_light = sky_beam(sun, c.star, c.power);
+    sky_light = sky_both(vec3(0.0, 1.0, 0.0), c.star, c.moon, c.power, 1e9, through);
 }
 
 // How much of the sun gets through the clouds to the ground, where its beam meets height 0 at `at`; `sun`: toward it, not too low
@@ -284,9 +299,9 @@ vec3 cloud_open_sky(CloudSky c, vec3 d, vec3 sun, vec3 sun_light, vec3 sky_light
     d = normalize(vec3(d.x, max(d.y, 0.0005), d.z));
     vec3 through = vec3(0.0);
     #if defined(OPEN)
-        vec3 sky = sky_seen(sky_both(d, c.star, c.by_sun, c.by_moon, 1e9, through), d.y, c.star.y);
+        vec3 sky = sky_seen(sky_both(d, c.star, c.moon, c.power, 1e9, through), d.y, c.star.y);
     #else
-        vec3 sky = sky_deep(sky_both(d, c.star, c.by_sun, c.by_moon, 1e9, through), d.y, c.star.y);
+        vec3 sky = sky_deep(sky_both(d, c.star, c.moon, c.power, 1e9, through), d.y, c.star.y);
     #endif
     float mu = dot(d, sun);
     float ice = c.streaks > 0.0 ? cloud_streaks(c, d) : 0.0;
@@ -308,7 +323,7 @@ vec3 cloud_layer(CloudSky c, vec3 d, vec3 sun, vec3 sun_light, vec3 sky_light, f
     vec3 light = cloud_march(c, d, sun, sun_light * mix(1.0, 0.70, night), around, ground, night, jitter, steps, clear, away);
     if (clear >= 1.0) return vec3(0.0);
     vec3 through = vec3(0.0);
-    vec3 air = sky_both(normalize(vec3(d.x, max(d.y, 0.0005), d.z)), c.star, c.by_sun, c.by_moon, max(away, 10.0), through);
+    vec3 air = sky_both(normalize(vec3(d.x, max(d.y, 0.0005), d.z)), c.star, c.moon, c.power, max(away, 10.0), through);
     // (the air under a closed sky is in its shade)
     air = air * mix(1.0, 0.45, closed * (0.4 + 0.6 * c.dark));
     // (night_air.glsl's NightAir)

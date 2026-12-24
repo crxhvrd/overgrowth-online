@@ -80,6 +80,7 @@ vec3 sky_air(vec3 d, vec3 sun, float far, out vec3 through) {
 
 const float kSunLight = 7.4;
 const vec3 kMoonLight = vec3(0.58, 0.76, 1.10);
+const vec3 kStarLight = vec3(0.0092, 0.0098, 0.0108);  // the air's by the stars alone, where it is thickest
 
 // (blue overhead, white at the horizon, where light comes scattered many times over: more than is computed here. `high`: of the
 // place looked at, `up`: the sun's; a dusk keeps its colours)
@@ -99,20 +100,22 @@ vec3 sky_deep(vec3 light, float high, float up) {
 
 const vec3 kSkyTint = vec3(1.02, 0.98, 1.00);
 
-// The air's light along `d` by the sun (`star`, wherever it is: under the horizon too) and by the moon, always opposite; how
-// bright each makes it: `by_sun` 1 the day, more at dusk (eyes open wide)
-vec3 sky_both(vec3 d, vec3 star, float by_sun, float by_moon, float far, out vec3 through) {
+// The air's light along `d` by the sun (`star`, wherever it is: under the horizon too), the moon and the stars; how
+// bright each makes it: `power` x the sun, 1 the day, more at dusk (eyes open wide); y the moon; z the stars, 1 the night
+vec3 sky_both(vec3 d, vec3 star, vec3 moon, vec4 power, float far, out vec3 through) {
     vec3 sum = vec3(0.0);
     through = vec3(1.0);
-    if (by_sun > 0.0) sum += sky_paler(sky_air(d, star, far, through), d.y, star.y) * (kSunLight * by_sun);
-    if (by_moon > 0.0) sum += (sky_air(d, vec3(0.0) - star, far, through) + (vec3(1.0) - through) * 0.012) * kMoonLight * (kSunLight * by_moon);
+    if (power.x > 0.0) sum += sky_paler(sky_air(d, star, far, through), d.y, star.y) * (kSunLight * power.x);
+    // (0.012: scattered more often than is computed; none of it from a moon that is down)
+    if (power.y > 0.0) sum += (sky_air(d, moon, far, through) + (vec3(1.0) - through) * (0.012 * smoothstep(-0.12, 0.08, moon.y))) * kMoonLight * (kSunLight * power.y);
+    if (power.z > 0.0) sum += (vec3(1.0) - through) * kStarLight * power.z;
     return sum;
 }
 
-// The light of the one that lights the clouds (`sun`: toward it), up there
-vec3 sky_beam(vec3 sun, vec3 star, float by_sun, float by_moon) {
-    bool moon = dot(sun, star) < 0.0;
-    vec3 power = moon ? kMoonLight * by_moon : vec3(1.0 + 0.30 * smoothstep(0.02, 0.30, star.y)) * by_sun;
+// The light of the one that lights the clouds (`sun`: toward it), up there; `power` w: the moon's own beam
+vec3 sky_beam(vec3 sun, vec3 star, vec4 by) {
+    bool moon = dot(sun, star) < 0.99999;
+    vec3 power = moon ? kMoonLight * by.w : vec3(1.0 + 0.30 * smoothstep(0.02, 0.30, star.y)) * by.x;
     vec3 light = sky_through(sky_depth(vec3(0.0, kEarth + 2300.0, 0.0), sun)) * power * kSunLight;
     // (the last red of all is less pure than computed)
     return mix(light, vec3(dot(light, vec3(0.2126, 0.7152, 0.0722))), 0.22 * (1.0 - smoothstep(0.0, 0.12, abs(sun.y))));

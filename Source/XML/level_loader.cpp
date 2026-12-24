@@ -369,6 +369,10 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     }
 
     LoadTimes::Get().Note("a new scene");
+    // Overgrowth Online: the camp's trees are the generated maps', which a PC makes when it needs them first
+    if (std::string(level_path.GetFullPath()).find("OvergrowthOnline/camp_lake") != std::string::npos) {
+        EnsureForestTrees();
+    }
     LevelInfo li;
     {
         PROFILER_ZONE(g_profiler_ctx, "Parsing level xml");

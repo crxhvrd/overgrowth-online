@@ -38,7 +38,9 @@
 #include <Objects/placeholderobject.h>
 
 #include <Main/scenegraph.h>
+#include <Weather/air.h>
 #include <Graphics/sky.h>
+#include <Sound/ambienttriangle.h>
 #include <Main/engine.h>
 
 #include <Internal/comma_separated_list.h>
@@ -50,6 +52,7 @@
 #include <Internal/locale.h>
 
 #include <Graphics/pxdebugdraw.h>
+#include <GUI/IMUI/im_support.h>
 #include <GUI/IMUI/imui_script.h>
 #include <Logging/logdata.h>
 #include <Online/online.h>
@@ -603,6 +606,7 @@ void Level::SetWeatherSky(const std::string& dome) {
 }
 
 void Level::Message(const std::string& msg) {
+    MenuSizeScope plain(1.0f);  // (Overgrowth Online: from the pause menu too: the others' GUIs aren't in its size)
     Online* online = Online::Instance();
     ASArglist args;
     args.AddObject((void*)&msg);
@@ -616,8 +620,28 @@ void Level::Message(const std::string& msg) {
     if (msg.compare(0, 10, "oo_clouds ") == 0) {
         if (scenegraph != nullptr && scenegraph->sky != nullptr && scenegraph->sky->live.Running()) {
             scenegraph->sky->live.SetWeather(msg.substr(10));
-            Message("oo_clouds_set");
+            // (changing by itself: what it has come to, gameplay/fronts.as)
+            const std::string front = scenegraph->sky->live.FrontWords();
+            Message(front.empty() ? "oo_clouds_set" : "oo_fronts_set " + front);
         }
+        return;
+    }
+
+    if (msg.compare(0, 7, "oo_sun ") == 0) {  // (gameplay/moon.as)
+        if (scenegraph != nullptr && scenegraph->sky != nullptr && scenegraph->sky->live.Running()) {
+            scenegraph->sky->live.SetSun(msg.substr(7));
+        }
+        return;
+    }
+    // Overgrowth Online: "oo_day_sounds <how loud>": the level's own <AmbientSounds>, a day's, by night (gameplay/seasons.as)
+    if (msg.compare(0, 14, "oo_day_sounds ") == 0) {
+        g_ambient_triangle_gain = std::max(0.0f, std::min(1.0f, (float)atof(msg.c_str() + 14)));
+        return;
+    }
+
+    // Overgrowth Online: "oo_fall <rain> <storm>": what comes down from the live sky (Weather/air.h)
+    if (msg.compare(0, 8, "oo_fall ") == 0) {
+        Weather::Fall(msg.substr(8));
         return;
     }
 

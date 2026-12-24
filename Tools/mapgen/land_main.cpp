@@ -34,7 +34,7 @@ static void outlets(const Land& l) {
         for (int b = max(0, y - 1); b <= min(1023, y + 1); ++b)
             for (int a = max(0, x - 1); a <= min(1023, x + 1); ++a) {
                 int j = b * N + a;
-                if (!seen[j] && l.cells[j].y >= l.cells[i].y) {
+                if (!seen[j] && l.cells[j].y - l.rough[j] >= l.cells[i].y - l.rough[i] - .0001f) {
                     queue.push_back(j);
                     seen[j] = 1;
                 }
@@ -114,6 +114,23 @@ int run(int argc, char** argv) {
         l.baked = baked;
         l.structures = structures;
         populate(l);
+        int blown = 0;
+        for (auto& c : l.cells) blown += c.drift > .4f;
+        std::printf("  sand %.2f on its shores, %.2f blown: %d m2\n", l.sand, l.blown, blown);
+        if (std::getenv("LAND_STATS")) {  // (how well the thinned ground follows the planned one where one walks)
+            double sum = 0, n = 0, rough = 0, steep = 0;
+            float most = 0;
+            for (int z = -end; z < end; ++z)
+                for (int x = -end; x < end; ++x) {
+                    if (l.cell(x, z).slope > .6f || l.cell(x, z).bank < 3) continue;
+                    const float off = l.ground(float(x), float(z)) - l.cell(x, z).y;
+                    sum += off * off, ++n, rough += sq(l.rough[at(x, z)]), most = max(most, std::abs(off));
+                    steep += len(l.rough[at(x + 1, z)] - l.rough[at(x - 1, z)], l.rough[at(x, z + 1)] - l.rough[at(x, z - 1)]) > .6f;
+                }
+            int inside = 0;
+            for (size_t f = 0; f < l.meshFaces.size(); f += 3) inside += max(std::abs(l.meshVerts[l.meshFaces[f] * 3]), std::abs(l.meshVerts[l.meshFaces[f] * 3 + 2])) < end;
+            std::printf("  ground: %zu triangles, %d where one walks; off by %.1f cm (most %.0f), roughness %.1f cm, %.2f%% of it steep\n", l.meshFaces.size() / 3, inside, 100 * std::sqrt(sum / n), 100 * most, 100 * std::sqrt(rough / n), 100 * steep / n);
+        }
         try {
             check(l);
         } catch (const std::exception& e) {

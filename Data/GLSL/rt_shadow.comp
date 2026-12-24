@@ -58,6 +58,11 @@ struct Material {
     uint tint_mask; // (rt_reflect.glsl's)
     vec3 tint;
     uint pad;
+    // (rt_hit.glsl's, which reflections shade by)
+    uint kind, normal_map, weights, more_pad;
+    vec4 surface;
+    uint layer[4];
+    vec4 more;
 };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Positions {
     float at[];
@@ -70,6 +75,11 @@ layout(set = 0, binding = 3, std430) readonly buffer Materials {
 };
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 layout(set = 0, binding = 4, rg16f) uniform writeonly image2D extra;  // r the sun's blocker distance, g the lights' penumbra width
+
+#if !defined(MSAA_DEPTH)
+layout(set = 0, binding = 6) uniform sampler2D full_depth;                 // last frame's as its colour pass left it: every plant is in it
+layout(set = 0, binding = 7, rgba32f) uniform readonly image2D raw_prev;   // last frame's raw result: g its prepass's depth
+#endif
 
 // The scene's point lights, as the colour pass's (VkRt::LightingPass::lights)
 struct Light {
@@ -86,6 +96,7 @@ layout(push_constant) uniform Params {
     uvec4 info;          // width, height, frame; rays per pixel: the sun's (bits 0-6; 7: from rounded surfaces), AO (8-15), the lights' (16-23); the lights' clearance in cm (24-31)
     vec4 camera;         // xyz the camera, w the ray's start off the surface per unit of distance
     vec4 ao;             // x how far AO rays look (world units), y the time (the draw's), z the lights' count, w their radius (world units)
+    mat4 to_prev;        // world to last frame's clip space, as drawn; all 0: no last frame
 } pc;
 
 // (instance masks; an emitter is opaque, but it glows: lava, #GLOW, #EMISSIVE, whose light
@@ -93,10 +104,13 @@ layout(push_constant) uniform Params {
 const uint kOpaque = 0x01u, kAlphaTested = 0x02u | 0x40u,  // (0x40: a crown that has a stand-in for GI's rays, 0x20, which none of these meet)
             kEmitter = 0x04u;
 const uint kCharacter = 0x08u;  // (a character's skinned mesh carries it beside kOpaque)
+const uint kAlphaFlag = 1u, kGrassFlag = 8u, kCharacterFlag = 64u;  // (Material::flags)
 const uint kEverything = kOpaque | kAlphaTested | kEmitter;
 // (grass: its own mask. It shadows the sun, but AO and lamp rays pass it: under a lawn every
 // AO ray met a blade at once, black ground and black grass)
 const uint kGrass = 0x10u;
+const uint kLooseGrass = 0x80u;  // (grass that isn't in the depth prepass, the thin blades and tall plants: it shadows the ground, no pixel here is ever its own)
+const float kThroughGrass = 0.42, kThroughBlades = 0.58;  // (what a tuft leaves of the sun: on the ground, on other grass)
 const float kGrassShadow = 1.5;  // (how far along a sun ray grass still shadows, metres)
 
 float Depth(ivec2 p) {
@@ -143,17 +157,37 @@ bool AlphaSolid(rayQueryEXT q) {
     return textureLod(textures[nonuniformEXT(a.texture)], uv, 0.0).a >= 0.5;
 }
 
-// The distance to the first thing a ray meets within t_max, but the instance `own`; a
-// negative number: nothing. `flags`: more ray flags (a face culling); `mask`: the
-// instances it can meet
-float Trace(vec3 origin, vec3 dir, float t_max, int own, uint flags, uint mask) {
+// How far along a ray a crown's or bush's own leaves let it by, metres: the leaf itself and those it hangs with (they'd put a hard
+// speckle on each other), not the rest of the crown. All of it let by, a tree up close had no shade of its own: flat, its boughs' shadows broken
+// up, where the same tree past the prepass had it (user 12-23)
+const float kOwnLeavesLeast = 0.20, kOwnLeavesMost = 0.65;
+
+// The distance to the first thing a ray meets within t_max; a negative number: nothing. The instance `own`'s
+// leaves let it by up to kOwnLeavesLeast, then more and more of them stop it, all from kOwnLeavesMost on: `part`,
+// how much of the ray those between stopped (by chance, each pixel its own yes or no, it was noise no denoiser
+// could take for a soft shadow, their leaves being so near: seen as soon as the frames before were lost, running
+// or flying, user 12-23). `pass_own`: none of it stops the ray (a tuft of grass). `flags`: more ray flags (a face
+// culling); `mask`: the instances it can meet
+float Trace(vec3 origin, vec3 dir, float t_max, int own, bool pass_own, uint flags, uint mask, out float part) {
+    part = 0.0;
     rayQueryEXT q;
     rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT | flags, mask, origin, 0.0, dir, t_max);
     while (rayQueryProceedEXT(q)) {
         // (only alpha-tested instances are candidates: the rest are forced opaque)
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
-            rayQueryGetIntersectionInstanceIdEXT(q, false) != own && AlphaSolid(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+            continue;
+        }
+        float stops = 1.0;
+        if (rayQueryGetIntersectionInstanceIdEXT(q, false) == own) {
+            stops = pass_own ? 0.0 : clamp((rayQueryGetIntersectionTEXT(q, false) - kOwnLeavesLeast) / (kOwnLeavesMost - kOwnLeavesLeast), 0.0, 1.0);
+        }
+        if (stops <= part || !AlphaSolid(q)) {
+            continue;
+        }
+        if (stops >= 1.0) {
             rayQueryConfirmIntersectionEXT(q);
+        } else {
+            part = stops;
         }
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
@@ -162,54 +196,130 @@ float Trace(vec3 origin, vec3 dir, float t_max, int own, uint flags, uint mask) 
     return rayQueryGetIntersectionTEXT(q, true);
 }
 
-// The alpha-tested mesh this pixel shows (a bush, a tree's leaves), found by a short ray
-// along the view across the depth's point (only what's there: not every leaf on the way);
-// -1: another kind of surface. Foliage lets the light through its own leaves: rays from it
-// pass them (as the shadow map's bias and blur did), while they still shadow everything
-// else and are shadowed by it
-int Foliage(vec3 pos, float dist) {
-    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
-    float span = max(0.05, dist * 0.01);
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, kAlphaTested | kGrass, pos - dir * span, 0.0, dir, span * 2.0);
-    while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
-            rayQueryConfirmIntersectionEXT(q);
-        }
-    }
-    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
-        return rayQueryGetIntersectionInstanceIdEXT(q, true);
-    }
-    return -1;
+// The sun's share without the plants that aren't in the prepass or are thin (grass, ferns), beside the lamps' in one channel:
+// 2 * its 255ths + the lamps' (0 to 1)
+float PackLights(float light, float world_sun) {
+    return clamp(light, 0.0, 1.0) + 2.0 * floor(clamp(world_sun, 0.0, 1.0) * 255.0 + 0.5);
 }
 
-// Whether the pixel shows a grass blade, by the same short ray along the view
-bool OnGrass(vec3 pos, float dist) {
-    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
-    float span = max(0.05, dist * 0.01);
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, kGrass, pos - dir * span, 0.0, dir, span * 2.0);
-    while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
-            rayQueryConfirmIntersectionEXT(q);
-        }
-    }
-    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+// The AO, and what plants that cast no traced shadow leave of the sun and of the ambient light (screen space), 255ths of each in one channel
+float PackDim(float ao, vec2 plants) {
+    vec3 v = floor(clamp(vec3(ao, plants), 0.0, 1.0) * 255.0 + 0.5);
+    return v.x + 256.0 * v.y + 65536.0 * v.z;
 }
 
-// Whether the depth's point lies on a surface of the RT scene other than grass (ground, rock,
-// a bush's leaves, a character), by a tight ray along the view across it
-bool OnWorld(vec3 pos, float dist) {
-    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
-    float span = 0.02 + dist * 0.004;
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, kEverything, pos - dir * span, 0.0, dir, span * 2.0);
-    while (rayQueryProceedEXT(q)) {
-        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && AlphaSolid(q)) {
-            rayQueryConfirmIntersectionEXT(q);
+// Plants that cast no traced shadow (ferns, fallen leaves, blades, all grass past rt_grass_range), user 12-24: a short way through
+// last frame's depths. Where the finished frame's depth is nearer than its prepass's was, such a plant stood. x what they leave of
+// the sun, y of the light all round (one direction a pixel, sixteen over a square of 4x4, which the denoiser's end averages)
+#if !defined(MSAA_DEPTH)
+const float kPlantsFar = 90.0;  // (metres; faded out over the last third)
+
+void Basis(vec3 axis, out vec3 t, out vec3 b);
+
+// How far along the way (0 to 1) a plant is met, 1: none
+float PlantOnWay(vec3 from, vec3 way, int steps, float first, float thick) {
+    vec4 a = pc.to_prev * vec4(from, 1.0), d = pc.to_prev * vec4(way, 0.0);
+    vec2 size = vec2(pc.info.xy);
+    for (int i = 0; i < steps; ++i) {
+        float t = (float(i) + first) / float(steps);
+        t *= sqrt(t);  // (closer together near the ground: a leaf lies a finger off it)
+        vec4 c = a + d * t;
+        if (c.w <= 0.05) {
+            return 1.0;
+        }
+        vec2 at = (c.xy / c.w * 0.5 + 0.5) * size;
+        if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, size))) {
+            return 1.0;
+        }
+        float whole = texelFetch(full_depth, ivec2(at), 0).r;
+        if (whole <= imageLoad(raw_prev, ivec2(at)).g * 1.0005) {
+            continue;
+        }
+        float behind = c.w - c.z / whole;  // (reversed depth, no far plane: z is the near plane)
+        if (behind > 0.002 + 0.0008 * c.w && behind < thick) {
+            return t;
         }
     }
-    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+    return 1.0;
+}
+
+vec2 PlantShade(ivec2 p, vec3 pos, vec3 n, float dist) {
+    if (dist > kPlantsFar || abs(pc.to_prev[0][3]) + abs(pc.to_prev[1][3]) + abs(pc.to_prev[2][3]) == 0.0) {
+        return vec2(1.0);
+    }
+    // (each of the sixteen its own step and direction; others each frame)
+    int cell = (p.x & 1) * 8 + (p.y & 1) * 4 + ((p.x >> 1) & 1) * 2 + ((p.y >> 1) & 1);
+    cell ^= (p.x & 1) != (p.y & 1) ? 4 : 0;
+    float turn = fract(float(pc.info.z & 1023u) * 0.6180339887), first = fract((float(cell) + 0.5) / 16.0 + turn);
+    float far = clamp(dist / 15.0, 1.0, 2.5), fade = 1.0 - smoothstep(kPlantsFar * 0.67, kPlantsFar, dist);
+    vec3 from = pos + n * (0.004 + 0.0006 * dist);
+    vec2 left = vec2(1.0);
+    if (dot(n, pc.sun.xyz) > 0.0) {
+        float t = PlantOnWay(from, pc.sun.xyz * (0.45 * far), 12, first, 0.09 * far);
+        // (close by darker than the traced shadow of grass, user 12-24: a fern's leaf is no blade)
+        left.x = t < 1.0 ? mix(mix(0.25, kThroughGrass, smoothstep(10.0, 24.0, dist)), 1.0, smoothstep(0.6, 1.0, t)) : 1.0;
+    }
+    vec3 t, b;
+    Basis(n, t, b);
+    float a = 6.28318531 * first, out_way = sqrt(fract(float(cell) * 0.6180339887 + turn) * 0.85 + 0.05);
+    vec3 way = (t * cos(a) + b * sin(a)) * out_way + n * sqrt(1.0 - out_way * out_way);
+    float near_by = PlantOnWay(from, way * (0.40 * far), 6, fract(first * 7.0 + 0.5), 0.12 * far);
+    left.y = mix(0.25, 1.0, near_by * near_by);
+    return mix(vec2(1.0), left, fade);
+}
+#endif
+
+// What this pixel shows, by one short ray along the view across the depth's point (a ray for each question cost half as much
+// as the shadow itself):
+// own: the alpha-tested mesh there (a bush, a tree's leaves, a blade of grass), the nearest; -1: another kind of surface.
+//      Rays from it pass its own nearest leaves (kOwnLeavesLeast)
+// on_grass: a blade of grass is there
+// on_world: the point lies on a surface of the RT scene other than grass (ground, rock, a bush's leaves, a character), closer
+//      about it than the rest is looked for
+// character: a character's skinned mesh is there
+void Look(vec3 pos, float dist, out int own, out bool on_grass, out bool on_world, out bool character) {
+    own = -1;
+    on_grass = on_world = character = false;
+    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
+    float span = max(0.05, dist * 0.01), tight = 0.02 + dist * 0.004, nearest = 1e30;
+    rayQueryEXT q;
+    // (everything a candidate, none confirmed: all that's within the span is seen, whatever is in front)
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, kEverything | kGrass, pos - dir * span, 0.0, dir, span * 2.0);
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+            continue;
+        }
+        Material m = materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)];
+        float t = rayQueryGetIntersectionTEXT(q, false);
+        bool grass = (m.flags & kGrassFlag) != 0u, leaves = grass || (m.flags & kAlphaFlag) != 0u;
+        if ((m.flags & kAlphaFlag) != 0u && m.texture != 0xFFFFFFFFu && !AlphaSolid(q)) {
+            continue;
+        }
+        if (leaves && t < nearest) {
+            nearest = t;
+            own = rayQueryGetIntersectionInstanceIdEXT(q, false);
+        }
+        on_grass = on_grass || grass;
+        on_world = on_world || (!grass && abs(t - span) <= tight);
+        character = character || (m.flags & kCharacterFlag) != 0u;
+    }
+}
+
+// Where the sand is pressed in the traced land lies over what is drawn (Source/Weather/sand.h): from such a place rays start at the land's own
+// surface. The land right over it, or none
+vec3 OutOfSand(vec3 pos) {
+    rayQueryEXT q;
+    // (all that is in the way seen, none confirmed: something else may lie in the ground there)
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, 0x01u, pos, 0.0, vec3(0.0, 1.0, 0.0), 0.17);
+    float up = 0.0;
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+            (materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)].kind & 15u) == 3u) {  // (rt_hit.glsl: kRtLand)
+            up = max(up, rayQueryGetIntersectionTEXT(q, false) + 0.002);
+        }
+    }
+    pos.y += up;
+    return pos;
 }
 
 // Whether a grass card (its whole quad, not its blades' alpha) crosses the view line near the
@@ -224,24 +334,16 @@ bool NearGrass(vec3 pos, float dist) {
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
 }
 
-// Whether the pixel shows a character (its skinned mesh), by the same short ray along the view
-bool Character(vec3 pos, float dist) {
-    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
-    float span = max(0.05, dist * 0.01);
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, kCharacter, pos - dir * span, 0.0, dir, span * 2.0);
-    while (rayQueryProceedEXT(q)) {
-    }
-    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
-}
-
 // What the flat triangle under the pixel stands for: a trunk of eight sides is shaded round, by its corners' normals,
 // but a ray from a side turned a little away from the sun meets the trunk itself at once, and the whole side went black
 // with a hard edge (user 12-20: "ray traced shadows being harsh on some assets"). `n` becomes the normal it is shaded
 // by, and `lift` takes the point out to the round surface (Hanika 2021, "Hacking the shadow terminator"): a model with
 // hard edges, its normals its faces' own, keeps both. `soft`: how far before the edge of the light (as the cosine to the
 // sun) it begins to fade, by how round the triangle is; 0 on flat things, the ground under a low sun. False: nothing
-// solid there, or none known
+// solid there, or none known; `n` is the triangle's own then, if it was found: the depth's is told from the pixels
+// about it, and a dot of ground between blades of grass had theirs. Turned from the sun by chance, it was black without
+// a ray, and with no penumbra stayed a hard black speck, others each frame as one walked (user 12-23, where grass thins)
+const float kPebbles = 9.0;  // (metres)
 bool Rounded(vec3 pos, float dist, inout vec3 n, out vec3 lift, out float soft) {
     lift = vec3(0.0);
     soft = 0.0;
@@ -259,13 +361,11 @@ bool Rounded(vec3 pos, float dist, inout vec3 n, out vec3 lift, out float soft) 
     uint low = usubBorrow(indices.x, 16u, borrow);
     Indices where = Indices(uvec2(low, indices.y - borrow));
     uint back = where.index[0], on = where.index[1];
-    if (on == 0u || where.index[2] != 0x4E524D4Cu) {  // (a character's, or none of ours: an address made of it lost the device)
+    if (where.index[2] != 0x4E524D4Cu) {  // (a character's, or none of ours: an address made of it lost the device)
         return false;
     }
     low = usubBorrow(indices.x, back, borrow);
     Positions positions = Positions(uvec2(low, indices.y - borrow));
-    low = uaddCarry(indices.x, on, carry);
-    Normals normals = Normals(uvec2(low, indices.y + carry));
     uint tri = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)) * 3u;
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
     vec3 share = vec3(1.0 - bary.x - bary.y, bary);
@@ -274,16 +374,33 @@ bool Rounded(vec3 pos, float dist, inout vec3 n, out vec3 lift, out float soft) 
     vec3 corner[3], normal[3], middle = vec3(0.0), smooth_n = vec3(0.0);
     for (int i = 0; i < 3; ++i) {
         uint v = Indices(indices).index[tri + uint(i)];
+        corner[i] = to_world * vec4(positions.at[v * 3u], positions.at[v * 3u + 1u], positions.at[v * 3u + 2u], 1.0);
+        middle += corner[i] * share[i];
+    }
+    if (distance(middle, pos) > 0.05 + span) {  // (a bush bent by the wind lies elsewhere than its model)
+        return false;
+    }
+    vec3 face = cross(corner[1] - corner[0], corner[2] - corner[0]);
+    float size = length(face);
+    // (not for a pebble on the ground, which the rays don't know: it kept no dark side. Past kPebbles it is a few dots
+    // itself, and the grass there may have left the scene, or be thinner in it than drawn)
+    if (size > 1e-12 && (dist > kPebbles || abs(dot(face, pos - middle)) <= (0.004 + 0.001 * dist) * size || NearGrass(pos, dist))) {
+        n = face * ((dot(face, dir) > 0.0 ? -1.0 : 1.0) / size);  // (the side seen)
+    }
+    if (on == 0u) {
+        return false;
+    }
+    low = uaddCarry(indices.x, on, carry);
+    Normals normals = Normals(uvec2(low, indices.y + carry));
+    for (int i = 0; i < 3; ++i) {
+        uint v = Indices(indices).index[tri + uint(i)];
         uint bits = normals.packed_normal[v];
         vec3 object_n = vec3(bits & 1023u, (bits >> 10u) & 1023u, (bits >> 20u) & 1023u) / 511.0 - 1.0;
-        corner[i] = to_world * vec4(positions.at[v * 3u], positions.at[v * 3u + 1u], positions.at[v * 3u + 2u], 1.0);
         normal[i] = normalize(object_n * to_object);
-        middle += corner[i] * share[i];
         smooth_n += normal[i] * share[i];
     }
     smooth_n = normalize(smooth_n);
-    // (a bush bent by the wind lies elsewhere than its model; a normal across the face says nothing of its roundness)
-    if (distance(middle, pos) > 0.05 + span || !(dot(smooth_n, n) > 0.3)) {
+    if (!(dot(smooth_n, n) > 0.3)) {  // (a normal across the face says nothing of its roundness)
         return false;
     }
     for (int i = 0; i < 3; ++i) {
@@ -304,9 +421,26 @@ uint Hash(uint v) {
     return (word >> 22u) ^ word;
 }
 
+// A leaf the wind has carried off its still twin in the scene: the plant it belongs to (its cards, within a hand's width or two along the
+// view), or -1
+int NearLeaves(vec3 pos, float dist) {
+    vec3 dir = (pos - pc.camera.xyz) / max(dist, 1e-6);
+    float span = max(0.4, dist * 0.02);
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, kAlphaTested, pos - dir * span, 0.0, dir, span * 2.0);
+    while (rayQueryProceedEXT(q)) {
+    }
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT ? rayQueryGetIntersectionInstanceIdEXT(q, true) : -1;
+}
+
 float Random(inout uint seed) {
     seed = Hash(seed);
     return float(seed) * (1.0 / 4294967296.0);
+}
+
+// 0 to 1, evenly spread over any few neighbouring pixels (Jimenez 2014, interleaved gradient noise)
+float Spread(vec2 at) {
+    return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
 }
 
 // Two directions square to `axis`
@@ -358,9 +492,10 @@ void LightRay(uint i, vec3 pos, vec3 n, float offset, int own, float clearance, 
         lit += 1.0;
         return;
     }
-    float hit = Trace(origin, dir / reach, t_max, own, light_cull, kOpaque | kAlphaTested);
+    float part;
+    float hit = Trace(origin, dir / reach, t_max, own, false, light_cull, kOpaque | kAlphaTested, part);
     if (hit < 0.0) {
-        lit += 1.0;
+        lit += 1.0 - part;
     } else {
         blocked += 1.0;
         // (the light's disk through the blocker onto the point: the penumbra's width)
@@ -381,7 +516,7 @@ void main() {
     uint light_count = uint(pc.ao.z + 0.5);
     float depth = Depth(p);
     if (depth <= 0.0) {  // the sky (reversed-Z: 0 is the far plane)
-        imageStore(raw, p, vec4(sun_rays > 0u ? 1.0 : -1.0, depth, 1.0, 1.0));
+        imageStore(raw, p, vec4(sun_rays > 0u ? 1.0 : -1.0, depth, PackDim(1.0, vec2(1.0)), PackLights(1.0, 1.0)));
         imageStore(extra, p, vec4(0.0));
         return;
     }
@@ -394,11 +529,16 @@ void main() {
     if (dot(n, to_camera) < 0.0) {
         n = -n;
     }
+    if (pc.ao.x < 0.0 && dist < 22.0) {
+        pos = OutOfSand(pos);
+    }
     // (off the surface: along its normal, more the further it is, as the depth's precision goes)
     float offset = 0.01 + pc.camera.w * dist;
     vec3 origin = pos + n * offset;
     uint seed = Hash(uint(p.x) + uint(p.y) * 65536u) ^ Hash(pc.info.z * 9781u + 1u);
-    int own = Foliage(pos, dist);
+    int own;
+    bool on_grass, on_world, on_character;
+    Look(pos, dist, own, on_grass, on_world, on_character);
     // A grass blade takes only the sun's shadow and AO (its colour pass keeps the game's ambient):
     // from the up normal, the depth's normal across thin cards being noise, and no grass
     // shadows grass (blades shading each other turned every field dark). Grass still shadows
@@ -407,17 +547,22 @@ void main() {
     // blade's pixel missed its card, and went as ground with a noisy normal, half of it
     // black. A grass pixel: a blade's card where the ray meets it, or else a point on no
     // surface of the scene with a grass card about it)
-    bool grass = own >= 0 ? OnGrass(pos, dist) : !OnWorld(pos, dist) && NearGrass(pos, dist);
+    bool adrift = own < 0 && !on_world;
+    bool grass = own >= 0 ? on_grass : adrift && NearGrass(pos, dist);
+    if (adrift && !grass) {
+        // (a shivering leaf: as ground, with the depth's noise for its slope, half of such pixels went black, others each frame)
+        own = NearLeaves(pos, dist);
+    }
     if (grass) {
         n = vec3(0.0, 1.0, 0.0);
         origin = pos + n * offset;
     }
 
-    bool character = own < 0 && (sun_rays > 0u || ao_rays > 0u) && Character(pos, dist);
-    float sun = -1.0, blocker = 0.0;
+    bool character = own < 0 && on_character;
+    float sun = -1.0, blocker = 0.0, world_sun = 1.0;  // (the last: grass and ferns let all of it by)
     if (sun_rays > 0u) {
         vec3 l = pc.sun.xyz;
-        sun = 0.0;
+        sun = world_sun = 0.0;
         // The sun's rays start on the sun's side of the surface, and a little toward the
         // sun: a leaf turned away from it isn't its own shadow (its draw lights it through,
         // as with the shadow map, which sees the leaf as the nearest thing to the sun).
@@ -430,46 +575,69 @@ void main() {
         // smooth face. Its pixels are traced whichever way the facet turns (the colour pass's
         // own smooth normal shades the terminator), the rays starting a few centimetres
         // toward the sun, clear of the facets round them (a limb over the body still shadows)
-        if (character) {
+        // (so does what isn't in the scene, the snow above all: a facet of a footprint's wall went black in the midst of smooth ones)
+        bool loose = adrift && own < 0 && !grass && !character;
+        if (character || loose) {
             sun_origin = pos + n * offset + l * (offset + 0.06);
         }
         // (only where the facet is near edge-on to the sun or just past it can it matter; and rounded, a ray still starts
         // clear of the next facets, a little toward the sun as a character's)
         vec3 facing = n;
         float soft = 0.0;
-        if ((pc.info.w & 0x80u) != 0u && own < 0 && !grass && !character && abs(dot(n, l)) < 0.6) {
+        if ((pc.info.w & 0x80u) != 0u && own < 0 && !grass && !character && !loose && dot(n, l) < 0.6) {
             vec3 lift;
             if (Rounded(pos, dist, facing, lift, soft)) {
                 sun_origin = pos + lift + facing * offset + l * (offset + 0.5 * length(lift));
+            } else {
+                sun_origin = pos + facing * (dot(facing, l) >= 0.0 ? offset : -offset) + l * offset;
+            }
+            if (dot(n, facing) < 0.7) {  // (the AO's rays too: half of a false slope's went into the ground)
+                n = facing;
+                origin = pos + n * offset;
             }
         }
-        if (own >= 0 || character || dot(facing, l) > 0.0) {
+        if (own >= 0 || character || loose || dot(facing, l) > 0.0) {
             vec3 t, b;
             Basis(l, t, b);
             float radius = tan(pc.sun.w);
             float lit = 0.0, blocked = 0.0;
             float fade = soft > 0.0 ? smoothstep(0.0, soft, dot(facing, l)) : 1.0;
+            // (grass is thin: it lets some of the sun through, and a tuft's shadow lies on the blades about it as it does on the ground
+            // between them. Black on the ground and none on the blades, it looked painted over the lawn, user 12-22. It fades out
+            // toward where grass leaves the scene)
+            float through = mix(grass ? kThroughBlades : kThroughGrass, 1.0, smoothstep(15.0, 24.0, dist));
+            // (where on the sun's disk: neighbours look at different parts of it, and a pixel at another each frame. One ray a
+            // pixel by chance left clumps too big for the denoiser once it had no frames before, running or flying)
+            vec2 where = vec2(Spread(vec2(p)), Spread(vec2(p.yx) + vec2(47.0, 113.0)));
             for (uint i = 0u; i < sun_rays; ++i) {
-                if (fade < 1.0 && Random(seed) > fade) {  // (as if its own bulge were in the way, a few metres off: blurred as wide)
-                    blocker += 3.0;
-                    blocked += 1.0;
-                    continue;
-                }
+                vec2 u = fract(where + float((pc.info.z * sun_rays + i) & 1023u) * vec2(0.7548776662, 0.5698402910));
                 // (a point on the disk: the square root spreads them evenly)
-                float r = radius * sqrt(Random(seed));
-                float a = 6.28318531 * Random(seed);
+                float r = radius * sqrt(u.x);
+                float a = 6.28318531 * u.y;
                 vec3 dir = normalize(l + t * (r * cos(a)) + b * (r * sin(a)));
                 // (grass only the first kGrassShadow metres: blades shadow each other and the
                 // ground round them, but a low sun's ray crossed a whole field before it rose
                 // above it, and the sun went out over every lawn)
-                float hit = Trace(sun_origin, dir, 100000.0, own, gl_RayFlagsNoneEXT, kEverything);
-                if (hit < 0.0 && !grass) {
-                    hit = Trace(sun_origin, dir, kGrassShadow, own, gl_RayFlagsNoneEXT, kGrass);
-                }
-                if (hit < 0.0) {
-                    lit += 1.0;
-                } else {
+                float part, unused;
+                float hit = Trace(sun_origin, dir, 100000.0, own, grass, gl_RayFlagsNoneEXT, kEverything, part);
+                if (hit >= 0.0) {
                     blocker += hit;
+                    blocked += 1.0;
+                    continue;
+                }
+                // (a round thing's own bulge begins to be in the way as if a few metres off: blurred as wide)
+                float left = fade * (1.0 - part), off = fade < 1.0 ? 3.0 : kOwnLeavesMost;
+                world_sun += left / float(sun_rays);
+                if (through < 1.0) {
+                    hit = Trace(sun_origin, dir, kGrassShadow, own, grass, gl_RayFlagsNoneEXT, kGrass | kLooseGrass, unused);
+                    if (hit >= 0.0) {
+                        left *= through;
+                        off = fade < 1.0 ? 3.0 : hit;
+                    }
+                }
+                lit += left;
+                if (left < 1.0) {
+                    blocker += off;
                     blocked += 1.0;
                 }
             }
@@ -484,17 +652,21 @@ void main() {
     if (ao_rays > 0u) {
         vec3 t, b;
         Basis(n, t, b);
-        float range = max(pc.ao.x, 0.01);
+        float range = max(abs(pc.ao.x), 0.01);
         float open = 0.0;
+        // (spread as the sun's, on their own pattern: half as many rays do for the denoiser)
+        vec2 where = vec2(Spread(vec2(p) + vec2(23.0, 61.0)), Spread(vec2(p.yx) + vec2(5.0, 179.0)));
         for (uint i = 0u; i < ao_rays; ++i) {
             // (cosine-weighted: the ambient light's own weighting, a point on the disk raised)
-            float r = sqrt(Random(seed));
-            float a = 6.28318531 * Random(seed);
+            vec2 u = fract(where + float((pc.info.z * ao_rays + i) & 1023u) * vec2(0.7548776662, 0.5698402910));
+            float r = sqrt(u.x);
+            float a = 6.28318531 * u.y;
             vec3 dir = t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(0.0, 1.0 - r * r));
             // (a character's start a few centimetres out: its coarse skinned mesh round a flat
             // facet shut every ray in, as with the sun's)
             vec3 ao_origin = character ? origin + n * 0.04 + dir * 0.04 : origin;
-            float hit = Trace(ao_origin, dir, range, -1, gl_RayFlagsNoneEXT, kEverything);  // (a bush's own leaves do shut ambient light out inside it)
+            float part;
+            float hit = Trace(ao_origin, dir, range, -1, false, gl_RayFlagsNoneEXT, kEverything, part);  // (a bush's own leaves do shut ambient light out inside it)
             // (what's near shuts the light out more than what's at the range's edge)
             float closeness = hit < 0.0 ? 0.0 : 1.0 - hit / range;
             open += 1.0 - closeness * closeness * (3.0 - 2.0 * closeness);
@@ -545,6 +717,12 @@ void main() {
             penumbra = blocked > 0.0 ? penumbra / blocked : 0.0;
         }
     }
-    imageStore(raw, p, vec4(sun, depth, ao, light));
+    vec2 plants = vec2(1.0);
+    #if !defined(MSAA_DEPTH)
+        if (own < 0 && !grass && !character) {
+            plants = PlantShade(p, pos, n, dist);
+        }
+    #endif
+    imageStore(raw, p, vec4(sun, depth, PackDim(ao, plants), PackLights(light, world_sun)));
     imageStore(extra, p, vec4(min(blocker, 60000.0), min(penumbra, 60000.0), 0.0, 0.0));
 }

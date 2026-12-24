@@ -157,31 +157,43 @@ class EnvObject : public Object {
     // The distances it is drawn between, the stretch over which it dissolves included (envobject.frag, LOD_FADE: the
     // version that comes takes the pixels the one that goes leaves). Far 0: no limit
     void DrawLimits(float* near_m, float* far_m) const {
-        *near_m = ofr->draw_near * (1.0f - lod_band);
+        const float band = ofr->crown_clusters > 0 ? 0.0f : lod_band;  // (a crown's versions are one and the same where they meet, envobject.vert's CrownPoint, and count from one point,
+                                                                       // UpdateBoundingSphere: with both there, a leaf passes its own crown's nearest leaves for its light and the other's shaded it)
+        *near_m = ofr->draw_near * (1.0f - band);
         *far_m = ofr->draw_far;
         if (*far_m <= 0.0f && ofr->draw_near <= 0.0f && hide_small) {
             *far_m = sphere_radius_ * kHideSmall;  // (a generated landscape has tens of thousands of small things: none is drawn once it is some 5 pixels)
         }
-        *far_m *= 1.0f + lod_band;
+        *far_m *= 1.0f + band;
     }
     static constexpr float kHideSmall = 230.0f;
     // Generated levels: models centred for certain. The engine keeps one copy of a model, centred or not as whoever loaded it first wanted (a grass
     // layer: not), and the caches shipped with the game are either. Levels made by hand were made round that; a generator counts on the centre.
     static bool own_centred_models;
+    static bool crown_thins;  // a baked crown's clusters leave one by one with the distance (envobject.vert's CrownPoint); set as hide_small is
     static vec3 lod_shift;  // tests only (the bridge's "view"): the distances counted from beside the eye, so what is seen to change is the switching alone
     static float lod_band;  // the dissolving stretch, a share of the distance to each side (0: they switch at once); set as hide_small is
 
     // What the rays meet: of a landscape's small things only those near enough to shade or light what is seen
     bool InRayRange(const vec3& eye) const {
-        return InDrawRange(eye) && (!hide_small || distance_squared(sphere_center_, eye) < sphere_radius_ * sphere_radius_ * (70.0f * 70.0f));
+        return InDrawRange(eye) && (!hide_small || distance_squared(sphere_center_, eye) < sphere_radius_ * sphere_radius_ * (kRaySmall * kRaySmall));
+    }
+    // (gone all at once, a fern's or a stone's shade was seen to go, user 12-23: there it is smaller and smaller first)
+    static constexpr float kRaySmall = 70.0f, kRayWhole = 48.0f;  // times its radius
+    float RayShare(const vec3& eye) const {
+        const float d2 = distance_squared(sphere_center_, eye), whole = sphere_radius_ * kRayWhole;
+        if (!hide_small || d2 <= whole * whole) return 1.0f;
+        return std::max(0.02f, 1.0f - (std::sqrt(d2) / sphere_radius_ - kRayWhole) / (kRaySmall - kRayWhole));
     }
 
+    static int water_part;   // Overgrowth Online: 1 while the water is drawn once more, finely, about the camera (Source/Water)
     static bool hide_small;  // set with each level's sky (Sky::BakeFirstPass)
 
     std::string GetLabel();
 
     // Drawing
     void Draw() override;
+    const vec4 &WindFoot();  // Overgrowth Online: where the plant it is, or is of, stands in its model's space; w how tall that is (Weather::Foot)
     void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type, EnvInstanceData *shared = nullptr, bool prepared = false);
     static void AfterDrawInstances();
     bool HasDetailObjectSurfaces() const { return !detail_object_surfaces.empty(); }

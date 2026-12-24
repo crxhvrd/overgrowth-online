@@ -26,6 +26,8 @@
 #include "aschar_aux.as"
 #include "aircontrols.as"
 #include "aircontrols_params.as"
+#include "gameplay/water.as"
+#include "gameplay/pad_feel.as"
 
 enum WalkDir {
     WALK_BACKWARDS,
@@ -2715,9 +2717,9 @@ void Update(int num_frames) {
                     bool knows_how_to_look = (look_time > 2.0);
 
                     if(!knows_how_to_look) {
-                        level.SendMessage("tutorial " + "Use " + (use_keyboard ? "mouse" : "right stick (default)") + " to look around");
+                        level.SendMessage("tutorial " + "Use " + (use_keyboard ? "mouse" : ControllerIcon(17)) + " to look around");
                     } else {
-                        level.SendMessage("tutorial " + "Use " + (use_keyboard ? (MovementKeys() + " keys") : "left stick (default)") + " to move");
+                        level.SendMessage("tutorial " + "Use " + (use_keyboard ? (MovementKeys() + " keys") : ControllerIcon(15)) + " to move");
                     }
                 } else if(tutorial == "jump_climb") {
                     level.SendMessage("tutorial " + "Press " + GetStringDescriptionForBinding(use_keyboard ? "key" : "gamepad_0", "jump") + " to jump");
@@ -3016,6 +3018,7 @@ void Update(int num_frames) {
     }
 
     if(this_mo.controlled) {
+        PadFeel();
         for(int i = 0; i < num_frames; ++i) {
             camera_shake *= 0.95f;
         }
@@ -3104,10 +3107,10 @@ void Update(int num_frames) {
             } else if(note_request_time > time - 0.1 && CanPlayDialogue() == 1) {
                 DebugText("tutorial_" + index++, highlight + "Press " + GetStringDescriptionForBinding(use_keyboard ? "key" : "gamepad_0", "attack") + " to read", 0.1);
             } else {
-                DebugText("tutorial_" + index++, (knows_how_to_look ? "" : highlight) + "Use " + (use_keyboard ? "mouse" : "right stick (default)") + " to look around" + (knows_how_to_look ? "" : " (" + (2.0 - look_time) + " seconds)"), 0.1);
+                DebugText("tutorial_" + index++, (knows_how_to_look ? "" : highlight) + "Use " + (use_keyboard ? "mouse" : ControllerIcon(17)) + " to look around" + (knows_how_to_look ? "" : " (" + (2.0 - look_time) + " seconds)"), 0.1);
 
                 if(knows_how_to_look) {
-                    DebugText("tutorial_" + index++, (knows_how_to_move ? "" : highlight) + "Use " + (use_keyboard ? (MovementKeys() + " keys") : "left stick (default)") + " to move" + (knows_how_to_move ? "" : " (" + (2.0 - move_time) + " seconds)"), 0.1);
+                    DebugText("tutorial_" + index++, (knows_how_to_move ? "" : highlight) + "Use " + (use_keyboard ? (MovementKeys() + " keys") : ControllerIcon(15)) + " to move" + (knows_how_to_move ? "" : " (" + (2.0 - move_time) + " seconds)"), 0.1);
 
                     if(knows_how_to_move) {
                         DebugText("tutorial_" + index++, (knows_how_to_jump ? "" : highlight) + "Use " + GetStringDescriptionForBinding(use_keyboard ? "key" : "gamepad_0", "jump") + " to jump" + (knows_how_to_jump ? "" : " (" + (4 - num_jumps) + " jumps)"), 0.1);
@@ -3368,6 +3371,7 @@ void Update(int num_frames) {
     UpdateBrain(ts);  // in playercontrol.as or enemycontrol.as
     LeaveTelemetryZone();
     UpdateState(ts);
+    NaturalWater(ts);  // Overgrowth Online: our own maps' water
 
     if(this_mo.controlled && !this_mo.remote) {
         EnterTelemetryZone("Character camera");
@@ -4204,6 +4208,15 @@ void UpdateState(const Timestep &in ts) {
         case _movement_state:
             EnterTelemetryZone("UpdateMovementState");
             UpdateDuckAmount(ts);
+
+            if(swimming) {
+                SwimControls(ts);
+                SwimAnimation(ts);
+                SwimCollisions(ts);
+                LeaveTelemetryZone();
+                break;
+            }
+
             UpdateGroundAndAirTime(ts);
             HandleAccelTilt(ts);
             CheckForStartBodyDrag();
@@ -5140,6 +5153,9 @@ void UpdateRagdollDamping(const Timestep &in ts) {
 
         if(in_water && water_id != -1) {
             damping = mix(damping, 1.0, 0.99);
+        } else if(natural_water && water_depth > 0.3) {
+            damping = 0.0;  // Overgrowth Online: afloat, it goes on moving
+            ragdoll_static_time = min(ragdoll_static_time, 1.0);
         }
 
         this_mo.rigged_object().SetRagdollDamping(damping);
@@ -7861,6 +7877,10 @@ void UpdateGroundMovementControls(const Timestep &in ts) {
 
     if(in_plant > 0.0f) {
         speed *= mix(1.0f, mix(0.6f, 0.9f, duck_amount), in_plant);
+    }
+
+    if(on_ice) {
+        accel_mult *= 0.33;  // Overgrowth Online: as fast in the end, but slow to start, to turn and to stop
     }
 
     this_mo.velocity += adjusted_vel * ts.step() * speed * accel_mult;
@@ -12439,6 +12459,11 @@ void ApplyCameraControls(const Timestep &in ts) {
         }
     }
 
+    if(natural_water && !first_person) {
+        const vec3 behind = camera.GetFacing() * cam_distance;
+        cam_pos = CameraOverWater(cam_pos - behind) + behind;
+    }
+
     float current_fov = min(170.0f, GetAndUpdateCurrentFov() + ocam_dyn_fov);
     if(first_person) {
         current_fov = ocam_fp_fov;
@@ -14756,7 +14781,7 @@ void PreDrawCameraNoCull(float curr_game_time) {
             // camera.SetDOF(0.0f, distance(camera.GetPos(), this_mo.position) - 1.0f, 1.0f, 0.0f, distance(camera.GetPos(), this_mo.position) + 1.0f, 2.0f);
             camera.SetDOF(0.0f, 1.5f, 1.0f, 1.0 - min(black_tint, red_tint), 5.0f, 2.0f);
 
-            if(GetMenuPaused()) {
+            if(GetMenuPaused() && !(StorageHasInt32("weather_menu") && StorageGetInt32("weather_menu") != 0)) {  // (Overgrowth Online: the weather is seen clearly while it's chosen)
                 camera.SetDOF(0, 0, 0, 0.3, 0, 2);
             } else {
                 OcamFinisherFocus();
@@ -16660,7 +16685,7 @@ void ApplyPhysics(const Timestep &in ts) {
         // Print("Friction " + friction + "\n");
 
         if(!feet_moving) {
-            this_mo.velocity *= pow(0.95f, ts.frames());
+            this_mo.velocity *= pow(on_ice ? 0.988f : 0.95f, ts.frames());
         } else {
             const float e = 2.71828183f;
 
@@ -16668,7 +16693,7 @@ void ApplyPhysics(const Timestep &in ts) {
                 max_speed = true_max_speed;
             }
 
-            float exp = _walk_accel * time_step * -1 / max_speed;
+            float exp = _walk_accel * time_step * -1 / max_speed * (on_ice ? 0.33f : 1.0f);
             float current_movement_friction = pow(e, exp);
             this_mo.velocity *= pow(current_movement_friction, ts.frames());
         }

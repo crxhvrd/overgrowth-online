@@ -58,13 +58,17 @@ vec3 night_stars(vec3 q, float wide) {
 }
 
 #include "night_air.glsl"
+#include "moon.glsl"
 
 // The open sky `color` along `d` by night; `open`: how much is seen through the high ice, `wide`: a pixel
 vec3 NightSky(vec3 color, vec3 d, float open, float wide) {
     float night = live_star.w;
-    if (night <= 0.0) return color;
-    vec3 moon = -live_star.xyz;
-    float to_moon = acos(clamp(dot(d, moon), -1.0, 1.0)), near = smoothstep(0.03, 0.75, to_moon);
+    float hides = 0.0;
+    vec3 moon = MoonSeen(d, open, wide, night, hides);
+    if (night <= 0.0) return color + moon;
+    // (a bright moon takes the faint stars around it, and some of them all)
+    float shines = live_moon.w * smoothstep(-0.10, 0.20, live_moon.y);
+    float near = mix(1.0, smoothstep(0.03, 0.75, acos(clamp(dot(d, live_moon.xyz), -1.0, 1.0))), shines) * mix(1.35, 1.0, shines);
     color = NightAir(color, d.y, night);
     vec3 sum = vec3(0.0);
     if (night_maps != 0 && d.y > -0.05) {
@@ -72,16 +76,5 @@ vec3 NightSky(vec3 color, vec3 d, float open, float wide) {
         float air = exp(-0.10 / max(d.y + 0.03, 0.01));  // (the horizon's takes them)
         sum = (night_glow(q, wide) * mix(0.25, 1.0, near) + night_stars(q, wide) * mix(0.3, 1.0, near)) * (air * open);
     }
-    // the moon: full, its seas darker, warm while it is low
-    const float kSize = 0.0125;
-    vec3 tone = mix(vec3(1.0, 0.66, 0.38), vec3(0.96, 0.98, 1.0), smoothstep(0.02, 0.35, moon.y));
-    if (to_moon < kSize * 1.5) {
-        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), moon)), up = cross(moon, right);
-        vec2 at = vec2(dot(d, right), dot(d, up)) / kSize;
-        float seas = smoothstep(0.42, 0.66, night_noise(at * 1.5 + 7.3) * 0.7 + night_noise(at * 4.0 + 3.1) * 0.3);
-        float rim = clamp((kSize - to_moon) / max(wide, 0.0004) + 0.5, 0.0, 1.0);
-        sum = mix(sum, tone * mix(0.125, 0.050, seas) * open, rim);
-    }
-    sum += tone * vec3(0.75, 0.88, 1.1) * (0.0060 * exp(-to_moon * 30.0) + 0.0010 * exp(-to_moon * 6.0)) * mix(0.35, 1.0, open);
-    return color + sum * night;
+    return color + sum * (night * (1.0 - hides)) + moon;
 }

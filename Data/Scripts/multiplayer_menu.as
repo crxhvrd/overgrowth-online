@@ -27,6 +27,8 @@
 #include "music_load.as"
 #include "multiplayer_mods.as"
 
+const bool menu_fits = MenuFits(1.12f);  // (its cards, side by side)
+
 // Overgrowth Online: the Multiplayer screen, the door to a camp (docs_multiplayer_menu_plan.md).
 // Host a camp: straight into a camp with the last expedition card and access you had (the
 // camp chooses everything else: the picker, rules, presets, Access). Join a game: public games,
@@ -60,6 +62,8 @@ void Initialize() {
     ReadFriends();
     friends_timer = 2.0f;
     BuildUI();
+	ink_shade_width = 3400.0f;  // (as far as the friends at the right)
+	ink_shade_dim = 0.2f;
 	setBackGround();
 }
 
@@ -81,16 +85,16 @@ const int kFriendsShown = 5;
 const vec4 kTitleColor = vec4(0.95f, 0.78f, 0.35f, 1.0f);  // (multiplayer_mods.as's ImGui lines; none here)
 const vec4 kDimColor = vec4(0.6f, 0.6f, 0.6f, 1.0f);
 const vec4 kWarnColor = vec4(1.0f, 0.45f, 0.35f, 1.0f);
-FontSetup friend_name_font("edosz", 46, HexColor("#E6E6E6"), true);
-FontSetup friend_line_font("Cella", 30, HexColor("#9A9A9A"), false);
-FontSetup section_font("edosz", 48, HexColor("#9A9A9A"), true);
-FontSetup card_title_font("edosz", 60, HexColor("#E6E6E6"), true);
-FontSetup card_text_font("Cella", 40, HexColor("#C8C8C8"), false);
-FontSetup card_hint_font("Cella", 32, HexColor("#8A8A8A"), false);
+FontSetup friend_name_font("edosz", 46, HexColor("#E9E1D2"), true);
+FontSetup friend_line_font("Lato-Regular", 30, HexColor("#B9AD98"), false);
+FontSetup section_font("edosz", 48, HexColor("#B9AD98"), true);
+FontSetup card_title_font("edosz", 60, HexColor("#E9E1D2"), true);
+FontSetup card_text_font("Lato-Regular", 40, HexColor("#CFC5B3"), false);
+FontSetup card_hint_font("Lato-Regular", 32, HexColor("#A89C88"), false);
 
 // How many public games are open now, beside "Browse games" (the browser's
 // list: Online_PublicGames; asked again every 20 s, read every second)
-FontSetup count_font("edosz", 40, HexColor("#9A9A9A"), true);
+FontSetup count_font("edosz", 40, HexColor("#B9AD98"), true);
 IMText@ public_count_text;
 float public_ask_timer = 0.0f;
 float public_read_timer = 0.0f;
@@ -124,9 +128,9 @@ void UpdatePublicCount() {
 }
 
 // ---- The camp (docs_lobby_plan.md) ----------------------------------------------------------
-// The camp level: config oo_camp_level, else ours (Tools/camp/make_camp_level.py; edit it in the editor)
+// The camp level: config oo_camp_level, else ours (Tools/camp/build_camp.py)
 string CampLevel() {
-    return ConfigHasKey("oo_camp_level") ? GetConfigValueString("oo_camp_level") : "Data/Levels/OvergrowthOnline/camp_ruins.xml";
+    return ConfigHasKey("oo_camp_level") ? GetConfigValueString("oo_camp_level") : "Data/Levels/OvergrowthOnline/camp_lake.xml";
 }
 
 string JsonEsc(const string &in text) {
@@ -215,10 +219,10 @@ void AddNextCamp(IMDivider@ parent) {
 
     IMContainer frame(kThumbWidth + 20.0f, kThumbHeight + 20.0f);
     frame.sendMouseOverToChildren(true);
-    IMImage back(white_background);
+    IMImage back(kInkPlate);
     back.setSize(vec2(kThumbWidth + 20.0f, kThumbHeight + 20.0f));
-    back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.85f));
-    back.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+    back.setColor(InkAlpha(kInkDark, 0.85f));
+    back.addMouseOverBehavior(ink_plate_solid, "");
     frame.addFloatingElement(back, "back", vec2(0.0f), 1);
     string thumb = card["thumb"].asString();
     if(thumb != "" && FileExists("Data/" + thumb)) {
@@ -240,9 +244,9 @@ void AddNextCamp(IMDivider@ parent) {
     // (a dark backing: the menu's backgrounds can be bright snow)
     IMContainer words(kThumbWidth + 20.0f, 175.0f);
     words.setAlignment(CALeft, CATop);
-    IMImage backing(white_background);
+    IMImage backing(kInkPlate);
     backing.setSize(vec2(kThumbWidth + 20.0f, 175.0f));
-    backing.setColor(vec4(0.03f, 0.03f, 0.03f, 0.72f));
+    backing.setColor(InkAlpha(kInkDark, 0.72f));
     words.addFloatingElement(backing, "backing", vec2(0.0f), 1);
     IMDivider lines(DOVertical);
     lines.setAlignment(CALeft, CATop);
@@ -323,9 +327,9 @@ void AddFriends(IMDivider@ parent) {
         bool joinable = f.state == "host" && CanJoin(f.mods);
         IMContainer row("friend_row" + i, kFriendsWidth, 110.0f);
         row.setAlignment(CALeft, CACenter);
-        IMImage back(white_background);
+        IMImage back(kInkPlate);
         back.setSize(vec2(kFriendsWidth, 100.0f));
-        back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.80f));
+        back.setColor(InkAlpha(kInkDark, 0.8f));
         row.addFloatingElement(back, "back", vec2(0.0f, 5.0f), 1);
         IMDivider line(DOHorizontal);
         line.setAlignment(CALeft, CACenter);

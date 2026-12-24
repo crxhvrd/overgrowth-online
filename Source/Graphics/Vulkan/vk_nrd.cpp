@@ -83,10 +83,11 @@ VkFormat ImageFormat(Image image) {
         case kLightPenumbra:
         case kAoHitDist:
             return VK_FORMAT_R16_SFLOAT;
+        case kSunTranslucency:
+        case kSunShadow:
         case kLightTranslucency:
         case kLightShadow:
             return VK_FORMAT_R8G8B8A8_UNORM;
-        case kSunShadow:
         case kAoOut:
             return VK_FORMAT_R8_UNORM;
         case kGiSh0In:
@@ -279,7 +280,7 @@ bool Start() {
         return false;
     }
     const nrd::DenoiserDesc denoisers[] = {
-        {kSun, nrd::Denoiser::SIGMA_SHADOW},
+        {kSun, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY},
         {kLights, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY},
         {kAo, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION},
         {kGi, nrd::Denoiser::REBLUR_DIFFUSE_SH},
@@ -466,7 +467,7 @@ VkImageView Resolve(nrd::Identifier id, const nrd::ResourceDesc& r) {
         case nrd::ResourceType::IN_PENUMBRA:
             return s.images[id == kSun ? kSunPenumbra : kLightPenumbra].view;
         case nrd::ResourceType::IN_TRANSLUCENCY:
-            return s.images[kLightTranslucency].view;
+            return s.images[id == kSun ? kSunTranslucency : kLightTranslucency].view;
         case nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY:
             return s.images[id == kSun ? kSunShadow : kLightShadow].view;
         case nrd::ResourceType::IN_DIFF_HITDIST:
@@ -699,6 +700,7 @@ bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
             }
             continue;
         }
+        VkBackend::GpuPart part_time(dd.name ? dd.name : "NRD pass");
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         const uint32_t dynamic_offset = (uint32_t)offset;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, d.constantBufferAndSamplersSpaceIndex, 1, &s.shared_set, 1,

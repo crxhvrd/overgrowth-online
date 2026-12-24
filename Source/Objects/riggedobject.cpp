@@ -24,6 +24,7 @@
 #include "riggedobject.h"
 
 #include <Graphics/pbr_material.h>
+#include <Weather/onbody.h>
 #include <map>
 
 #include <Graphics/vboringcontainer.h>
@@ -864,10 +865,15 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             // the vertex shader as texels of a buffer texture (a uniform array indexed
             // per vertex is served from constant memory, which serializes)
             size_t bytes = bones.size() * sizeof(mat4);
-            FrameRing::Allocation a = FrameRing::Allocate(bytes, 16);
+            // (behind them, four texels each: the snow they touched, the water, the sand and the mud, onbody.h)
+            FrameRing::Allocation a = FrameRing::Allocate(bytes + bones.size() * Weather::kBoneTexels * sizeof(vec4), 16);
             memcpy(a.ptr, &bones[0].entries[0], bytes);
+            Weather::CopyTouched(char_id, (vec4*)((char*)a.ptr + bytes), bones.size());
             textures->BindFrameRingTexels(TEX_BONES);
             shaders->SetUniformInt("bone_base", (int)(a.offset / 16));
+            if (type == Object::kFullDraw) {
+                shaders->SetUniformInt("touch_base", (int)((a.offset + bytes) / 16));
+            }
 
             if (temporal_motion) {
                 // Overgrowth Online (TAA): last frame's bones beside them, the ones this
@@ -918,6 +924,7 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
                 shadow_matrix[3] = cam->biasMatrix * graphics->simple_shadow_mat;
             }
             shaders->SetUniformMat4Array("shadow_matrix", shadow_matrix);
+            Weather::SetBody(shaders, char_id, Models::Instance()->GetModel(model_id[0]));
             shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
             shaders->SetUniformVec3("ws_light", scenegraph_->primary_light.pos);
             shaders->SetUniformVec4("primary_light_color", vec4(scenegraph_->primary_light.color, scenegraph_->primary_light.intensity));

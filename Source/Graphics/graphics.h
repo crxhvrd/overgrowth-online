@@ -470,7 +470,8 @@ class Graphics {
     void setAlphaToCoverage(const bool alpha_to_coverage);  // Overgrowth Online (GL 4.6 stage 2.6)
     // Overgrowth Online (GL 4.6 stage 5.8): each menu frame on Vulkan, the recorded
     // pipelines' programs made a few at a time, then their pipelines warmed up
-    void VulkanMenuWarmUp();
+    // (at_start: on the screen before the menus, which waits for them: all threads, more of each frame)
+    void VulkanMenuWarmUp(bool at_start = false);
     // ... its progress (programs first, then pipelines); false when there's none to show
     bool VulkanWarmUpProgress(int* done, int* total, bool* pipelines) const;
     void setScissorTest(const bool scissor_test);

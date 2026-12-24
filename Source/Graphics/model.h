@@ -97,6 +97,8 @@ class Model {
 
     bool use_tangent;
     vec3 old_center;
+    vec4 crown_box = vec4(0.0f);  // (ReadCrown: its low corner, the step its clusters' middles are counted in; w 0: no crown)
+    std::vector<GLfloat> crown_packed;
 
     vec3 bounding_sphere_origin;
     float bounding_sphere_radius;
@@ -129,6 +131,10 @@ class Model {
     void CalcAverageTriangleEdge();
     void Dispose();
     bool LoadAuxFromImage(const std::string &image_path);
+    // Overgrowth Online: a generated tree's crown (tree_baker.cpp, crown_of): each vertex' cluster of leaves, its middle and when it goes, read
+    // off its texture's u (once; before the wind map, which is looked up by it), then packed beside the wind map in aux (envobject.vert, CrownPoint)
+    void ReadCrown();
+    void PackCrown();
 
     Model();
     Model(const Model &copy);

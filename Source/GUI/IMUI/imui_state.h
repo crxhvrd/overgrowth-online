@@ -37,8 +37,10 @@ struct GUIState {
     bool inheritedMouseDown;
     IMUIContext::ButtonState inheritedMouseState;
     bool clickHandled;
+    bool hoverOff;  // (Overgrowth Online: chosen with the keys, the resting pointer lights nothing)
 
     GUIState() : inheritedMouseOver(false),
                  inheritedMouseDown(false),
-                 clickHandled(false) {}
+                 clickHandled(false),
+                 hoverOff(false) {}
 };

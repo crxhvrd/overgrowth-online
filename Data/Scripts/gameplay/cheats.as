@@ -241,8 +241,8 @@ void CheatHudLine() {
     }
 
     string text = "Cheats: " + cheat_summary;
-    vec2 at(22.0f, hud_h - 70.0f * hud_scale - 62.0f - HudLineHeight(kHudFontSmall) * 1.4f);
-    HudText("cheat", text, kHudFontSmall, at, kHudLeft, vec4(0.6f, 0.85f, 1.0f, 0.9f * hud_opacity));
+    vec2 at((kPanelEdge + 4.0f) * HudU(), HudPanelTop() - HudLineHeight(kHudFontSmall) * 2.5f);  // (over the tally)
+    HudText("cheat", text, kHudFontSmall, at, kHudLeft, vec4(kArtSteel, 0.95f * hud_opacity));
 }
 
 // ---- you -------------------------------------------------------------------------

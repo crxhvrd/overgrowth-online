@@ -37,7 +37,7 @@ class AssignmentCallback
     void Init(){}
     bool CheckCompleted(){
 		//Don't start the timer if it's already triggered.
-		if(GetInputPressed(0, "tab")){
+		if(GetInputPressed(0, "tab") || GetInputPressed(0, "scoreboard")){
 			return true;
         }
 		if(!disabled){

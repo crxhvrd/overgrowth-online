@@ -44,6 +44,8 @@ class Joystick {
 
     Joystick(float look_sensitivity);
     bool HandleInputChange(ControllerInput::Input input, float val, uint32_t sequence_id);
+    // Overgrowth Online: one axis of a stick; its two axes are weighed together, so the deadzone is round
+    bool HandleStick(ControllerInput::Input axis, float val, uint32_t sequence_id);
     float GetButtonDown(const std::string &name) const;
     void ProcessBinding(ControllerInput::Input input, const std::string command);
     void SetButtonDown(const std::string &name, float depth);
@@ -58,9 +60,10 @@ class Joystick {
     typedef std::multimap<ControllerInput::Input, std::string> BindingMap;
 
     BindingMap binding_;
+    float stick_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
+    void Apply(ControllerInput::Input input, float depth);
     void AddInputBufferItem(ControllerInput::Input input, float depth, uint32_t sequence_id);
-    float NormalizeJoystick(float value);
 };
 
 class KeyState {

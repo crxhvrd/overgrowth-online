@@ -10,6 +10,7 @@
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_rt.h>
 #include <Graphics/shaders.h>
+#include <Graphics/textures.h>
 #include <Logging/logdata.h>
 #include <Internal/config.h>
 #include <Compat/fileio.h>
@@ -439,13 +440,13 @@ bool Adopt(GLuint name, std::unique_ptr<Built> built, Program& program) {
             program.shadow_member_ids[kv.first] = id;
         }
     }
-    program.tex_uniform.assign(32, -1);
+    program.tex_uniform.assign(PhoenixTextures::_texture_units, -1);
     program.sampler_units.clear();
     for (const Binding& b : info->bindings) {
         if (b.type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && b.type != VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR &&
             b.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             program.sampler_units.push_back((int)b.unit);
-            if (b.unit < 32) {
+            if (b.unit < PhoenixTextures::_texture_units) {
                 program.tex_uniform[b.unit] = (GLint)b.unit;  // (sampled: "texN" reads unit N)
             }
         }

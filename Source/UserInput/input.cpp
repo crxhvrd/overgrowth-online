@@ -128,6 +128,10 @@ void Input::UpdateGamepadDeadzone() {
 }
 
 void Input::OpenJoystick(int index) {
+    // (Overgrowth Online: SDL also reports the ones there at the start as added)
+    if (open_joysticks_.find(SDL_JoystickGetDeviceInstanceID(index)) != open_joysticks_.end()) {
+        return;
+    }
     // int num_joysticks = SDL_NumJoysticks();
 
     // If joystick has a GameController definition, extract mapping
@@ -135,11 +139,12 @@ void Input::OpenJoystick(int index) {
     null_bind.bindType = SDL_CONTROLLER_BINDTYPE_NONE;
     null_bind.value.axis = 0;
     std::vector<SDL_GameControllerButtonBind> gamepad_binding;
+    SDL_GameController* controller = NULL;
 
     if (SDL_IsGameController(index)) {
         const char* name = SDL_GameControllerNameForIndex(index);
         LOGI << "Attached controller " << index << ":" << (name ? name : "Unknown Controller") << std::endl;
-        SDL_GameController* controller = SDL_GameControllerOpen(index);
+        controller = SDL_GameControllerOpen(index);
 
         if (!controller) {
             LOGW << "Could not open GameController: " << SDL_GetError() << std::endl;
@@ -164,7 +169,6 @@ void Input::OpenJoystick(int index) {
             }
         }
 
-        SDL_GameControllerClose(controller);
     } else {
         return;  // Only handle joysticks that have a GameController entry for now
     }
@@ -174,7 +178,8 @@ void Input::OpenJoystick(int index) {
     SDL_Joystick* joystick = SDL_JoystickOpen(index);
 
     if (!joystick) {
-        DisplayError("Error", "Could not open Joystick");
+        LOGE << "Could not open joystick: " << SDL_GetError() << std::endl;
+        SDL_GameControllerClose(controller);
         return;
     }
 
@@ -186,8 +191,9 @@ void Input::OpenJoystick(int index) {
     // char buffer[64];
     // sprintf(buffer, "gamepad%d_deadzone", id);
     js->player_input = 0;
-    js->joystick.deadzone = config["gamepad_0_deadzone"].toNumber<float>();
-
+    Gamepad::Open(js->pad, controller, index);  // (kept open: it vibrates through it)
+    UpdateGamepadDeadzone();
+    UpdateGamepadLookSensitivity();
     /*SDL_Haptic* haptic = SDL_HapticOpenFromJoystick(joystick);
     SDL_Haptic* haptic2 = SDL_HapticOpen(0);
     js.sdl_haptic = haptic;
@@ -204,6 +210,10 @@ void Input::CloseJoystick(int instance_id) {
     if (iter != open_joysticks_.end()) {
         RC_JoystickStruct js = iter->second;
         SDL_Joystick* joystick = (SDL_Joystick*)js->sdl_joystick;
+        if (instance_id == last_joystick && UsingController()) {
+            controller_lost_ = true;
+        }
+        Gamepad::Close(js->pad);
         SDL_JoystickClose(joystick);
         open_joysticks_.erase(iter);
     }
@@ -235,6 +245,7 @@ static void AddGameControllerDB() {
 
 void Input::Initialize() {
     InitKeyTranslator();
+    Gamepad::Hints();
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0) {
         FatalError("Error", "Could not initialize SDL_INIT_GAMECONTROLLER");
     }
@@ -258,8 +269,10 @@ void Input::Dispose() {
     for (auto& open_joystick : open_joysticks_) {
         RC_JoystickStruct js = open_joystick.second;
         SDL_Joystick* joystick = (SDL_Joystick*)js->sdl_joystick;
+        Gamepad::Close(js->pad);
         SDL_JoystickClose(joystick);
     }
+    open_joysticks_.clear();
 
     // SDL_QuitSubSystem(SDL_INIT_HAPTIC);
     SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
@@ -333,9 +346,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             }
             break;
         case SDL_MOUSEMOTION:
-            if (in_focus_) {
-                last_mouse_event_time = (float)event.common.timestamp;
-            }
+            MouseMoved(event);
             if (use_raw_input) {
                 mouse_.delta_[0] += event.motion.xrel;
                 mouse_.delta_[1] += event.motion.yrel;
@@ -418,9 +429,6 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         }
         case SDL_JOYAXISMOTION: {
-            if (in_focus_) {
-                last_controller_event_time = (float)event.common.timestamp;
-            }
             SDL_JoyAxisEvent* sdl_joy = (SDL_JoyAxisEvent*)&event.jaxis;
             JoystickMap::iterator iter = open_joysticks_.find(sdl_joy->which);
             if (iter != open_joysticks_.end()) {
@@ -428,36 +436,28 @@ void Input::HandleEvent(const SDL_Event& event) {
                 // TODO: Replace for-loop with constant-time lookup?
                 for (size_t i = 0; i < gamepad_bind.size(); ++i) {
                     if (gamepad_bind[i].bindType == SDL_CONTROLLER_BINDTYPE_AXIS && gamepad_bind[i].value.axis == sdl_joy->axis) {
+                        bool moved = false;
                         ControllerInput::Input input = (ControllerInput::Input)i;
-                        ControllerInput::Input opposite_input = ControllerInput::NONE;
                         switch (input) {
                             case ControllerInput::L_STICK_X:
-                                input = (sdl_joy->value >= 0.0f ? ControllerInput::L_STICK_XP : ControllerInput::L_STICK_XN);
-                                opposite_input = (sdl_joy->value < 0.0f ? ControllerInput::L_STICK_XP : ControllerInput::L_STICK_XN);
-                                break;
                             case ControllerInput::L_STICK_Y:
-                                input = (sdl_joy->value >= 0.0f ? ControllerInput::L_STICK_YP : ControllerInput::L_STICK_YN);
-                                opposite_input = (sdl_joy->value < 0.0f ? ControllerInput::L_STICK_YP : ControllerInput::L_STICK_YN);
-                                break;
                             case ControllerInput::R_STICK_X:
-                                input = (sdl_joy->value >= 0.0f ? ControllerInput::R_STICK_XP : ControllerInput::R_STICK_XN);
-                                opposite_input = (sdl_joy->value < 0.0f ? ControllerInput::R_STICK_XP : ControllerInput::R_STICK_XN);
-                                break;
                             case ControllerInput::R_STICK_Y:
-                                input = (sdl_joy->value >= 0.0f ? ControllerInput::R_STICK_YP : ControllerInput::R_STICK_YN);
-                                opposite_input = (sdl_joy->value < 0.0f ? ControllerInput::R_STICK_YP : ControllerInput::R_STICK_YN);
+                                moved = iter->second->joystick.HandleStick(input, sdl_joy->value, joystick_sequence_id);
                                 break;
                             case ControllerInput::L_TRIGGER:
                             case ControllerInput::R_TRIGGER:
                                 // Remap triggers from {-X, X} to { 0, X }
-                                sdl_joy->value = ((sdl_joy->value + 32767) / 2);
+                                moved = iter->second->joystick.HandleInputChange(input, (float)((sdl_joy->value + 32767) / 2), joystick_sequence_id);
                                 break;
-                            default:
+                            default:  // (a button or the d-pad on an axis)
+                                moved = iter->second->joystick.HandleInputChange(input, std::abs((int)sdl_joy->value) > 16000 ? 1.0f : 0.0f, joystick_sequence_id);
                                 break;
                         }
-                        joystick_sequence_id += iter->second->joystick.HandleInputChange(input, sdl_joy->value, joystick_sequence_id);
-                        if (opposite_input != ControllerInput::NONE) {
-                            joystick_sequence_id += iter->second->joystick.HandleInputChange(opposite_input, 0.0f, joystick_sequence_id);
+                        joystick_sequence_id += moved;
+                        if (moved && in_focus_) {  // (a stick that rests a little off its middle isn't the player's)
+                            last_controller_event_time = (float)event.common.timestamp;
+                            last_joystick = sdl_joy->which;
                         }
                         break;
                     }
@@ -471,6 +471,7 @@ void Input::HandleEvent(const SDL_Event& event) {
                 last_controller_event_time = (float)event.common.timestamp;
             }
             SDL_JoyButtonEvent* button = (SDL_JoyButtonEvent*)&event.jbutton;
+            last_joystick = button->which;
             JoystickMap::iterator iter = open_joysticks_.find(button->which);
             if (iter != open_joysticks_.end()) {
                 // TODO: Replace for-loop with constant-time lookup?
@@ -489,6 +490,7 @@ void Input::HandleEvent(const SDL_Event& event) {
                 last_controller_event_time = (float)event.common.timestamp;
             }
             SDL_JoyHatEvent* hat = (SDL_JoyHatEvent*)&event.jhat;
+            last_joystick = hat->which;
             JoystickMap::iterator iter = open_joysticks_.find(hat->which);
             if (iter != open_joysticks_.end()) {
                 // TODO: Replace for-loop with constant-time lookup?
@@ -598,6 +600,63 @@ void Input::ApplyInjectedInput(PlayerInput& control) {
     }
 }
 
+// Overgrowth Online: a mouse that is only knocked against isn't the mouse in use
+void Input::MouseMoved(const SDL_Event& event) {
+    if (!in_focus_) {
+        return;
+    }
+    if (event.common.timestamp - mouse_moved_at_ > 250) {
+        mouse_moved_ = 0.0f;
+    }
+    mouse_moved_at_ = event.common.timestamp;
+    mouse_moved_ += std::abs(event.motion.xrel) + std::abs(event.motion.yrel);
+    if (mouse_moved_ > 12.0f || !UsingController()) {
+        last_mouse_event_time = (float)event.common.timestamp;
+    }
+}
+
+bool Input::pretend_controller = false;
+
+bool Input::UsingController() const {
+    if (pretend_controller) return true;
+    return !open_joysticks_.empty() && last_controller_event_time > 0.0f &&
+           last_controller_event_time >= std::max(last_mouse_event_time, last_keyboard_event_time);
+}
+
+bool Input::TakeControllerLost() {
+    bool lost = controller_lost_;
+    controller_lost_ = false;
+    return lost;
+}
+
+// Overgrowth Online: the buttons were the game's of 2017: the menu on Back, nothing on B and Start skipping
+// dialogue. Who never changed those two gets today's
+void Input::UpgradeGamepadLayout() {
+    if (config.HasKey("gamepad_layout_version")) {
+        return;
+    }
+    config.GetRef("gamepad_layout_version") = 2;
+    const char* types[] = {"gamepad", "gamepad_0", "gamepad_1", "gamepad_2", "gamepad_3"};
+    for (const char* type : types) {
+        std::string quit = std::string(type) + "[quit]", skip = std::string(type) + "[skip_dialogue]";
+        if (config.HasKey(quit) && config.GetRef(quit).str() == "back" && config.HasKey(skip) && config.GetRef(skip).str() == "start") {
+            config.GetRef(quit) = "start";
+            config.GetRef(skip) = "b";
+        }
+    }
+}
+
+void Input::SwallowController() {
+    for (auto& it : open_joysticks_) {
+        for (const auto& button : it.second->joystick.buttons_down_) {
+            const std::string& name = button.first;
+            if (button.second > 0.0f && name.compare(0, 4, "look") != 0 && name != "up" && name != "down" && name != "left" && name != "right") {
+                swallowed.insert(name);
+            }
+        }
+    }
+}
+
 void Input::ProcessController(int controller_id, float timestep) {
     PlayerInput& control = player_inputs_[controller_id];
 
@@ -644,6 +703,15 @@ void Input::ProcessController(int controller_id, float timestep) {
         }
     }
     // Joystick input
+    for (auto it = swallowed.begin(); it != swallowed.end();) {
+        bool held = false;
+        for (auto& open_joystick : open_joysticks_) {
+            const Joystick::ButtonMap& bm = open_joystick.second->joystick.buttons_down_;
+            auto button = bm.find(*it);
+            held |= button != bm.end() && button->second > 0.0f;
+        }
+        it = held ? std::next(it) : swallowed.erase(it);
+    }
     if (allow_controller_input_ && use_controller_input_) {
         for (auto& open_joystick : open_joysticks_) {
             const RC_JoystickStruct js = open_joystick.second;
@@ -653,22 +721,31 @@ void Input::ProcessController(int controller_id, float timestep) {
             const Joystick& joystick = js.GetConst().joystick;
             const Joystick::ButtonMap& bm = joystick.buttons_down_;
             for (const auto& iter2 : bm) {
-                if (iter2.second) {
+                if (iter2.second && !swallowed.count(iter2.first)) {
                     float sensitivity = 1.0f;
-                    if (memcmp(iter2.first.c_str(), "look", 4) == 0) {
+                    std::string name = iter2.first.substr(0, iter2.first.find('#'));  // ("menu_up#stick": ProcessBindings)
+                    if (name.compare(0, 4, "look") == 0) {
                         sensitivity = joystick.look_sensitivity_;
+                        if (invert_y_gamepad_look_) {
+                            name = name == "look_up" ? "look_down" : name == "look_down" ? "look_up" : name;
+                        }
                     }
                     float depth = iter2.second * sensitivity;
 
-                    int& count = control.key_down[iter2.first].count;
-                    int& depth_count = control.key_down[iter2.first].depth_count;
-                    if (count <= 0) {
-                        count *= -1;
-                        ++count;
-                        if (depth > KeyState::kDepthThreshold)
-                            ++depth_count;
+                    KeyState& state = control.key_down[name];
+                    if (state.count <= 0) {
+                        state.count *= -1;
+                        ++state.count;
+                        // (Overgrowth Online: let go below 0.35, not only at 0: a trigger can be pulled again at once)
+                        if (depth > KeyState::kDepthThreshold || (state.depth_count > 0 && depth > 0.35f)) {
+                            ++state.depth_count;
+                        } else {
+                            state.depth_count = 0;
+                        }
+                        state.depth = depth;
+                    } else {
+                        state.depth = std::max(state.depth, depth);
                     }
-                    control.key_down[iter2.first].depth = depth;
                 }
             }
         }
@@ -729,6 +806,14 @@ std::string Input::GetStringDescriptionForBinding(const std::string& type, const
     StrMap& keyboard_map = bindings_[type];
     StrMap::iterator keyit = keyboard_map.find(name);
 
+    // Overgrowth Online: a controller's button as an icon
+    if (keyit != keyboard_map.end() && type.compare(0, 7, "gamepad") == 0) {
+        int player = type.size() > 8 && isdigit(type[8]) ? type[8] - '0' : 0;
+        std::string icon = Gamepad::Icon(SDLStringToController(keyit->second.c_str()), Gamepad::KindOf(player));
+        if (!icon.empty()) {
+            return icon;
+        }
+    }
     if (keyit != keyboard_map.end()) {
         return StringFromInput(keyit->second.c_str());
     } else {
@@ -826,6 +911,11 @@ void Input::ProcessBindings() {
         char gamepad_name[32];
         FormatString(gamepad_name, 32, "gamepad_%i", js->player_input);
         if (!js->gamepad_bind.empty()) {
+            // Overgrowth Online: the left stick moves in the menus too
+            js->joystick.ProcessBinding(ControllerInput::L_STICK_YN, "menu_up#stick");
+            js->joystick.ProcessBinding(ControllerInput::L_STICK_YP, "menu_down#stick");
+            js->joystick.ProcessBinding(ControllerInput::L_STICK_XN, "menu_left#stick");
+            js->joystick.ProcessBinding(ControllerInput::L_STICK_XP, "menu_right#stick");
             StrMap& gamepad_map = bindings_[gamepad_name];
             for (auto& xb_iter : gamepad_map) {
                 const std::string& input_str = xb_iter.second;
@@ -875,6 +965,8 @@ void Input::ProcessControllers(float timestep) {
     for (unsigned i = 0; i < player_inputs_.size(); ++i) {
         ProcessController(i, timestep);
     }
+    if (back_taken > 0) --back_taken;
+    Gamepad::Update(in_focus_);
 }
 
 /*
@@ -893,7 +985,7 @@ void Input::SetUpForXPlayers(unsigned num_players) {
         num_players_ = num_players;
         // Setup the enabled number of local controllers to match local player count.
         for (unsigned i = 0; i < 4; i++) {
-            player_inputs_[i].enabled = (i < num_players);
+            player_inputs_[i].enabled = (i < std::max(1u, num_players));  // (Overgrowth Online: the first one always, the menus after a level need it)
         }
 
         if (num_players <= 1) {
@@ -1017,6 +1109,8 @@ void Input::SetFromConfig(const Config& config) {
     SetInvertXMouseLook(config["invert_x_mouse_look"].toNumber<bool>());
     SetInvertYMouseLook(config["invert_y_mouse_look"].toNumber<bool>());
     debug_keys = config["debug_keys"].toNumber<bool>();
+    invert_y_gamepad_look_ = ::config.HasKey("gamepad_invert_look") && ::config.GetRef("gamepad_invert_look").toNumber<bool>();
+    Gamepad::ReadConfig(::config);
     if (!open_joysticks_.empty()) {
         ProcessBindings();
     }

@@ -28,6 +28,7 @@
 #include <Graphics/flares.h>
 #include <Graphics/graphics.h>
 #include <Graphics/raytrace.h>
+#include <Graphics/last_frame.h>
 #include <Graphics/temporal.h>
 #include <Graphics/visibility_area.h>
 #include <Graphics/models.h>
@@ -86,6 +87,11 @@ extern Timer game_timer;
 #include <Internal/stopwatch.h>
 #include <Compat/fileio.h>
 #include <AI/navmesh.h>
+#include <Weather/air.h>
+#include <Weather/fogbank.h>
+#include <Weather/season.h>
+#include <Weather/storm.h>
+#include <Water/water.h>
 #include <Logging/logdata.h>
 #include <UserInput/input.h>
 #include <Sound/sound.h>
@@ -151,6 +157,23 @@ struct ShaderClusterInfo {
     float pad4;
     float cloud_shade[4];
     float cloud_shade_at[4];
+    float weather_ground[4];  // (Weather::Air)
+    float weather_wind[4];
+    float weather_fog[4];     // (Weather::Aloft)
+    float weather_bow[4];
+    float weather_flash[4];
+    float weather_volume[4];  // (Weather::FogVolume)
+    float snow_now[4];        // (SnowGround)
+    float snow_map[4];
+    float season_now[4];      // (Weather::Year)
+    float water_near[4];      // (Water::Near)
+    float water_lake[4];      // (Water::Shore)
+    float water_surf[4];      // (Water::Looks)
+    float water_takes[4];
+    float water_gives[4];
+    float sand_map[4];        // (SandGround)
+    float last_frame[4];      // (LastFrame)
+    float last_seen[16];
 };
 
 static ShaderClusterInfo last_cluster_info;  // Overgrowth Online: what uniform_ring_buffer last had (written again in a later frame)
@@ -646,7 +669,7 @@ void SceneVisibility::Insert(EnvObject* obj, Slot& slot) {
     obj->DrawLimits(&near_m, &far_m);
     const float far2 = far_m > 0 ? far_m * far_m : FLT_MAX;
     const float r = obj->sphere_radius_;
-    const float ray2 = hide_small ? r * r * (70.0f * 70.0f) : FLT_MAX;
+    const float ray2 = hide_small ? r * r * (EnvObject::kRaySmall * EnvObject::kRaySmall) : FLT_MAX;
     entries.push_back({c, r, near_m * near_m, far2, ray2, obj, slot.index, slot.order});
 }
 
@@ -1174,6 +1197,9 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         if (opaque_draw_count > 1) {
             graphics->SetDrawBuffers(1);
         }
+        if (sky->clouds_here == 2) {
+            Weather::FillFog(this, camera);
+        }
         sky->DrawClouds(camera, true);
         if (opaque_draw_count > 1) {
             graphics->SetDrawBuffers(opaque_draw_count);
@@ -1182,6 +1208,10 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
 
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw flares");
+        // (Overgrowth Online: the first is the sun's, which knows nothing of clouds: a live sky draws the sun's and the moon's glow behind them)
+        if (sky != nullptr && !flares.flares.empty()) {
+            flares.flares[0]->brightness = flares.flares[0]->visible_mult = sky->live.Running() ? 0.0f : 1.0f;
+        }
         flares.Draw(Flares::kDiffuse);
     }
 
@@ -1203,9 +1233,13 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     }
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Detail objects");
+        if (!detail_objects_surfaces_to_draw.empty()) {
+            DetailObjectSurface::WriteMotion(true);
+        }
         for (auto current : detail_objects_surfaces_to_draw) {
             current.draw_owner->DrawDetailObjectInstances(current.instance_array, current.num_instances, Object::kFullDraw);
         }
+        DetailObjectSurface::WriteMotion(false);
     }
     if (g_draw_collision) {
         int batch_start = 0;
@@ -1295,6 +1329,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
             graphics->SetDrawBuffers(1);
         }
 
+        sky->DrawLeaves(this, camera);  // Overgrowth Online: leaves in the wind (Weather/falling.h)
         sky->DrawClouds(camera, false);  // Overgrowth Online: the live sky's clouds (clouds.h)
 
         Temporal::OpaqueDrawn();  // Overgrowth Online (FSR): the reactive mask is what comes after
@@ -1369,6 +1404,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
                 PROFILER_ZONE(g_profiler_ctx, full_scans ? "Transparent reference" : "Transparent candidates");
                 auto& list = full_scans ? visible_static_meshes_ : transparent_env_;
                 if (FrameTimers::g_on) FrameTimers::workload.transparent_visited += list.size();
+                bool fine_water = false;
                 for (auto& visible_static_meshe : list) {
                     EnvObject& obj = *visible_static_meshe;
                     if (obj.enabled_ && obj.transparent) {
@@ -1378,6 +1414,14 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
                         // TODO: last_ofr_is_valid is set to false in EnvObject::Draw - is it important?
                         obj.DrawInstances(&visible_static_meshe, 1, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw);
                         EnvObject::AfterDrawInstances();
+                        if (!fine_water && !g_simple_water && Water::Fine(&obj)) {
+                            // (once more about the camera, with its waves)
+                            fine_water = true;
+                            EnvObject::water_part = 1;
+                            obj.DrawInstances(&visible_static_meshe, 1, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw);
+                            EnvObject::AfterDrawInstances();
+                            EnvObject::water_part = 0;
+                        }
                         obj.DrawDetailObjectInstances(&visible_static_meshe, 1, Object::kFullDraw);
                     }
                 }
@@ -1419,6 +1463,7 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
             FatalError("Error", "No bullet world");
         }
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw particles");
+        sky->DrawRain(this, camera);
         particle_system->Draw(this);
         if (level->script_params().HasParam("GPU Particle Field") && config["particle_field"].toNumber<bool>()) {
             const std::string& gpu_particle_field = level->script_params().GetStringVal("GPU Particle Field");
@@ -1471,6 +1516,7 @@ void SceneGraph::Update(float timestep, float curr_game_time) {
     Jobs::Group display;
     {
         PROFILER_ZONE(g_profiler_ctx, "Bullet world update");
+        Water::Tick(this, timestep);
         bullet_world_->Update(timestep, defer_display ? &display : nullptr);
     }
     {
@@ -2480,6 +2526,7 @@ void SceneGraph::UnlinkUpdateObject(Object* obj, int entry) {
 
 void SceneGraph::Dispose() {
     Jobs::Drain();
+    Water::Clear();  // (its ice is in bullet_world_ and belongs to the water's object: before either is gone)
     *visibility_ = SceneVisibility();
     camera_objects_.clear();
     non_env_objects_.clear();
@@ -3115,7 +3162,7 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     finish(parallel_lights, num_alive_lights, cluster_light_counts, light_grid_lookup, cluster_lights);
     PROFILER_RANGE_END(light_lists_timer);
     LOG_ASSERT_EQ(sizeof(ShaderDecal), (12 + 4 + 4 + 4) * 4);
-    LOG_ASSERT_EQ(sizeof(ShaderClusterInfo), (10 * 4) * 4);
+    LOG_ASSERT_EQ(sizeof(ShaderClusterInfo), (30 * 4) * 4);
 
     {
         PROFILER_RANGE(pack_timer, "Pack cluster buffers", 1);
@@ -3233,6 +3280,38 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
             clusterInfo.pad4 = 0.0f;
             memcpy(clusterInfo.cloud_shade, shade.shade, sizeof(shade.shade));
             memcpy(clusterInfo.cloud_shade_at, shade.at, sizeof(shade.at));
+            const Weather::Air& air = Weather::Now();
+            const float ground[4] = {air.wet, air.puddles, air.rain, game_timer.GetRenderTime()};
+            const float wind[4] = {air.wind[0], air.wind[1], air.gone[0], air.gone[1]};
+            memcpy(clusterInfo.weather_ground, ground, sizeof(ground));
+            memcpy(clusterInfo.weather_wind, wind, sizeof(wind));
+            const Weather::Aloft& up = Weather::Up();
+            for (int i = 0; i < 4; ++i) {
+                clusterInfo.weather_fog[i] = up.fog[i];
+                clusterInfo.weather_bow[i] = up.bow[i];
+                clusterInfo.weather_flash[i] = up.flash[i];
+            }
+            const vec4 volume = Weather::FogVolume(sky->clouds_here == 2, (float)Graphics::Instance()->scene_dims[0], (float)Graphics::Instance()->scene_dims[1]);
+            for (int i = 0; i < 4; ++i) {
+                clusterInfo.weather_volume[i] = volume[i];
+            }
+            const vec4 sand_map = sky->sand.Map();
+            const vec4 snow_now = sky->snow.Now(), snow_map = sky->snow.Map(), season_now = Weather::SeasonNow(), water_near = Water::Near(), water_lake = Water::Shore(ActiveCameras::Get()->GetPos());
+            for (int i = 0; i < 4; ++i) {
+                clusterInfo.snow_now[i] = snow_now[i];
+                clusterInfo.snow_map[i] = snow_map[i];
+                clusterInfo.season_now[i] = season_now[i];
+                clusterInfo.water_near[i] = water_near[i];
+                clusterInfo.water_lake[i] = water_lake[i];
+                clusterInfo.water_surf[i] = Water::Looks().surf[i];
+                clusterInfo.water_takes[i] = Water::Looks().takes[i];
+                clusterInfo.water_gives[i] = Water::Looks().gives[i];
+                clusterInfo.sand_map[i] = sand_map[i];
+            }
+            const bool mirrored = sky->clouds_here == 2 && LastFrame::Ready();  // (the screen's one view)
+            clusterInfo.last_frame[0] = mirrored ? 1.0f : 0.0f;
+            clusterInfo.last_frame[1] = clusterInfo.last_frame[2] = clusterInfo.last_frame[3] = 0.0f;
+            memcpy(clusterInfo.last_seen, LastFrame::SeenBy().entries, sizeof(clusterInfo.last_seen));
             uniform_ring_buffer.Fill(sizeof(ShaderClusterInfo), &clusterInfo);
             last_cluster_info = clusterInfo;
         }
@@ -3609,7 +3688,8 @@ void SceneGraph::PreloadForDrawType(std::map<std::string, int>& preload_shaders,
             shaders->createProgram(shaders->returnProgram(buf, optional));
             // Overgrowth Online (TAA): what moves also as it draws with its motion
             if (type == kFullDraw && Temporal::Enabled() &&
-                (preload_shader.first.find("#CHARACTER") != std::string::npos || preload_shader.first.find("#ITEM") != std::string::npos)) {
+                (preload_shader.first.find("#CHARACTER") != std::string::npos || preload_shader.first.find("#ITEM") != std::string::npos ||
+                 preload_shader.first.find("#DETAIL_OBJECT") != std::string::npos)) {
                 FormatString(buf, kShaderStrSize, "%s %s", preload_shader.first.c_str(), Temporal::MotionSuffix(global_shader_suffix).c_str());
                 shaders->createProgram(shaders->returnProgram(buf, optional));
             }

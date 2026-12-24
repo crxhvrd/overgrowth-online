@@ -22,11 +22,13 @@
 //-----------------------------------------------------------------------------
 #include <Graphics/Vulkan/vk_frame.h>
 #include "engine.h"
+#include "startup_screen.h"  // Overgrowth Online
 
 #include <Graphics/reversez.h>
 #include <Graphics/frame_timers.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/raytrace.h>
+#include <Graphics/last_frame.h>
 #include <Graphics/temporal.h>
 #include <Graphics/Vulkan/vk_draw.h>
 #include <Game/hardcoded_assets.h>
@@ -845,6 +847,11 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
         if (KeyCommand::CheckPressed(input->getKeyboard(), KeyCommand::kBack, KIMF_MENU)) {
             ScriptableUICallback("back");
         }
+        // Overgrowth Online: B or circle, unless the menu has something of its own to close first
+        if (current_engine_state_.type == kEngineScriptableUIState && controller != NULL &&
+            controller->key_down["menu_back"].depth_count == 1 && Input::Instance()->back_taken == 0) {
+            ScriptableUICallback("back");
+        }
 
         if (KeyCommand::CheckPressed(input->getKeyboard(), KeyCommand::kPrintObjects, KIMF_MENU | KIMF_LEVEL_EDITOR_GENERAL | KIMF_PLAYING)) {
             if (scenegraph_)
@@ -943,6 +950,11 @@ void Engine::HandleRabbotToggleControls() {
         scenegraph_->map_editor->SendInRabbot();
     }
     int menu_player = Input::Instance()->PlayerOpenedMenu();
+    // Overgrowth Online: the controller ran empty or was pulled out: the pause menu, if none is open
+    if (Input::Instance()->TakeControllerLost() && menu_player == -1 && !menu_paused && current_menu_player == -1 &&
+        current_engine_state_.type == kEngineLevelState) {
+        menu_player = 0;
+    }
     if (menu_player != -1 && (current_menu_player == -1 || current_menu_player == menu_player)) {
         if (rabbot_mode) {
             if (current_engine_state_.type == kEngineEditorLevelState) {
@@ -1985,6 +1997,12 @@ void Engine::Update() {
 
                 current_engine_state_ = new_engine_state;
 
+                static bool shaders_made = false;  // Overgrowth Online
+                if (!shaders_made) {
+                    shaders_made = true;
+                    MakeShaders();
+                }
+
                 // Now load/initialize what is requested.
                 switch (current_engine_state_.type) {
                     case kEngineLevelState:
@@ -2170,6 +2188,12 @@ void Engine::Update() {
             for (int curr_step = 0; curr_step < num_ui_timesteps; curr_step++) {
                 PROFILER_ZONE(g_profiler_ctx, "Timestep");
                 ui_timer.Update();
+                // (Overgrowth Online: the time alone, not game_timer.Update: who stands still keeps the
+                // moment between two steps they are drawn at)
+                if (sky_runs_paused && menu_paused) {
+                    game_timer.game_time += game_timer.timestep;
+                    scenegraph_->particle_system->Update(scenegraph_, game_timer.timestep, game_timer.game_time);
+                }
                 avatar_control_manager.Update();
                 DebugDraw::Instance()->Update(game_timer.timestep);
                 DebugDrawAux::Instance()->Update(game_timer.timestep);
@@ -3099,6 +3123,8 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
         scenegraph_->PreDrawCamera(game_timer.GetRenderTime());
     }
 
+    const bool with_clouds = post_effects_type == Engine::kFinal && drawing_viewport == kScreen;
+    scenegraph_->sky->clouds_here = with_clouds ? (temporal_one_screen ? 2 : 1) : 0;
     if (!g_no_decals) {
         // (Overgrowth Online DLSS: the clusters over the scene's size)
         scenegraph_->PrepareLightsAndDecals(active_screen_start, active_screen_end, vec2(graphics->scene_dims[0], graphics->scene_dims[1]));
@@ -3120,10 +3146,11 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
             }
         }
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw color pass");
-        const bool with_clouds = post_effects_type == Engine::kFinal && drawing_viewport == kScreen;
-        scenegraph_->sky->clouds_here = with_clouds ? (temporal_one_screen ? 2 : 1) : 0;
         scenegraph_->Draw(scene_draw_type);
         scenegraph_->sky->clouds_here = 0;
+        if (post_effects_type == Engine::kFinal && drawing_viewport == kScreen && temporal_one_screen) {
+            LastFrame::Keep(ActiveCameras::Get()->GetProjMatrix() * ActiveCameras::Get()->GetViewMatrix(), Raytrace::ReflectionsReady());  // Overgrowth Online: for puddles
+        }
         Raytrace::EndScene();
     }
 
@@ -4474,53 +4501,57 @@ void LoadCollisionNormals(SceneGraph* scenegraph) {
     }
 }
 
-// Overgrowth Online: while the menus compile shaders (Vulkan's warm-up), a
-// notice in the top right corner with its progress, then "ready" a moment. Only when it
-// takes a while: made before, they are read back in a second or two
-static void DrawShaderNotice(Graphics* graphics) {
-    static uint32_t ready_until = 0;
-    static uint32_t last_menu_frame = 0;
-    static bool was_busy = false;
-    static uint32_t busy_since = 0;
-    int done = 0, total = 0;
-    bool pipelines = false;
-    const bool working = graphics->VulkanWarmUpProgress(&done, &total, &pipelines);
-    const uint32_t now = SDL_GetTicks();
-    if (!working) {
-        busy_since = 0;
-    } else if (busy_since == 0) {
-        busy_since = now;
-    }
-    const bool busy = working && now - busy_since > 4000;
-    if (now - last_menu_frame > 1000) {
-        was_busy = false;  // (back from a level: no "ready" for a warm-up the load finished)
-    }
-    last_menu_frame = now;
-    if (was_busy && !busy) {
-        ready_until = now + 2000;
-    }
-    was_busy = busy;
-    if (!busy && now >= ready_until) {
+// Overgrowth Online: once, before the first menu or level: the shaders, on a screen of their own (startup_screen.h). What
+// is made already is there in a second or two. The menus go on with what's left when it is cut short
+void Engine::MakeShaders() {
+    Graphics* graphics = Graphics::Instance();
+    if (!UseVulkan()) {
         return;
     }
-
-    ImGuiIO& io = ImGui::GetIO();
-    const float scale = io.FontGlobalScale;
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16.0f * scale, 16.0f * scale), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.7f);
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
-                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    if (ImGui::Begin("##shader_notice", nullptr, flags)) {
-        if (busy) {
-            ImGui::Text("Compiling shaders");
-            char overlay[64];
-            snprintf(overlay, sizeof(overlay), total > 0 ? "%s %d / %d" : "%s", pipelines ? "pipelines" : "programs", done, total);
-            ImGui::ProgressBar(total > 0 ? (float)done / total : 0.0f, ImVec2(280.0f * scale, 0.0f), overlay);
-        } else {
-            ImGui::Text("Shaders ready");
+    UIShowCursor(0);
+    StartupScreen screen(GetAssetManager());
+    if (!screen.Picture().empty()) {
+        interlevel_data["background"] = screen.Picture();  // (mainmenu.as: the menu goes on with it)
+    }
+    const uint32_t start = SDL_TS_GetTicks();
+    uint32_t moved = start;
+    float last = -1.0f;
+    for (bool closed = false; !closed;) {
+        const uint32_t frame = SDL_TS_GetTicks();
+        SDL_Event event;
+        std::vector<SDL_Event> kept;
+        while (SDL_PollEvent(&event)) {
+            closed = closed || event.type == SDL_QUIT;
+            // (keys and clicks here aren't meant for the menu)
+            if (event.type != SDL_KEYDOWN && event.type != SDL_MOUSEBUTTONDOWN && event.type != SDL_JOYBUTTONDOWN && event.type != SDL_CONTROLLERBUTTONDOWN &&
+                event.type != SDL_TEXTINPUT) {
+                kept.push_back(event);
+            }
+        }
+        for (const SDL_Event& e : kept) {
+            queued_events.push(e);
+        }
+        graphics->VulkanMenuWarmUp(true);
+        int made = 0, all = 0;
+        bool pipelines = false;
+        if (!graphics->VulkanWarmUpProgress(&made, &all, &pipelines)) {
+            break;
+        }
+        const float done = (pipelines ? 0.5f : 0.0f) + (all > 0 ? 0.5f * made / all : 0.0f);
+        if (done != last) {
+            last = done;
+            moved = frame;
+        } else if (frame - moved > 45000) {
+            LOGW << "The shaders are stuck at " << (int)(done * 100.0f) << "%: on to the menu" << std::endl;
+            break;
+        }
+        screen.Draw(done, (frame - start) / 1000.0f);
+        const uint32_t took = SDL_TS_GetTicks() - frame;
+        if (took < 15) {
+            SDL_Delay(15 - took);
         }
     }
-    ImGui::End();
+    LOGI << "Shaders made at the start in " << (SDL_TS_GetTicks() - start) << " ms" << std::endl;
 }
 
 // Draw the current frame
@@ -4552,8 +4583,7 @@ void Engine::Draw() {
 
     if (check_save_level_changes_dialog_is_showing || !scenegraph_) {
         // No level loaded, so draw menu instead
-        graphics->VulkanMenuWarmUp();  // Overgrowth Online (GL 4.6 stage 5.8)
-        DrawShaderNotice(graphics);
+        graphics->VulkanMenuWarmUp();  // Overgrowth Online (GL 4.6 stage 5.8): what the start left, and after a level
         graphics->setViewport(0, 0, graphics->window_dims[0], graphics->window_dims[1]);
         graphics->SetClearColor(vec4(0.0f));
         graphics->Clear(true);
@@ -5589,6 +5619,7 @@ void Engine::LoadConfigFile() {
     config.GetRef("menu_player_config") = 0;
 
     Graphics::Instance()->SetFromConfig(config);
+    Input::Instance()->UpgradeGamepadLayout();
     Input::Instance()->SetFromConfig(config);
     // Textures::Instance()->SetProcessPoolsEnabled(config["background_process_pool"].toNumber<bool>());
     ActiveCameras::Get()->SetAutoCamera(config["auto_camera"].toNumber<bool>());
@@ -5819,6 +5850,7 @@ void Engine::LoadLevel(Path queued_level) {
             forced_split_screen_mode = kForcedModeNone;
             paused = false;
             menu_paused = false;
+            sky_runs_paused = false;
             user_paused = false;
             slow_motion = false;
             CommitPause();  // (Overgrowth Online: a session's pause stays: building, a new level ran under the editors)

@@ -580,6 +580,9 @@ void AttachIMUI(ASContext* ctx) {
     ctx->RegisterObjectProperty("GUIState",
                                 "UIMouseState leftMouseState",
                                 asOFFSET(GUIState, leftMouseState));
+    ctx->RegisterObjectProperty("GUIState",
+                                "bool hoverOff",
+                                asOFFSET(GUIState, hoverOff));
 
     /*******
      *
@@ -1012,6 +1015,7 @@ void AttachIMUI(ASContext* ctx) {
     ctx->RegisterObjectMethod("ScreenMetrics", "float getScreenHeight()", asMETHOD(ScreenMetrics, getScreenHeight), asCALL_THISCALL);
 
     ctx->RegisterGlobalProperty("ScreenMetrics screenMetrics", &screenMetrics);
+    ctx->RegisterObjectMethod("ScreenMetrics", "void SetMenuSize(float size)", asMETHOD(ScreenMetrics, SetMenuSize), asCALL_THISCALL);
 
     /*******************************************************************************************/
     /**

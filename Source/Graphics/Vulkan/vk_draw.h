@@ -116,7 +116,7 @@ void PrecreatePipelines();
 // main thread to make a few at a time; then the pipelines for the programs made, on
 // low-priority threads, collected each menu frame. A level's load stops it
 std::vector<std::pair<std::string, uint32_t> > WarmUpPrograms();
-void StartWarmUp();
+void StartWarmUp(bool all_threads = false);
 bool WarmUpDone();  // (every recorded pipeline whose program is made is made)
 // Pipelines made of the warm-up's (total 0: not started yet); false once it is done
 bool WarmUpProgress(size_t* done, size_t* total);

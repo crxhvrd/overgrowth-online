@@ -36,14 +36,44 @@
 #include <Internal/profiler.h>
 #include <Main/engine.h>
 
+#include <Internal/filesystem.h>
+#include <Compat/fileio.h>
+
+#include <stb_image.h>
 #include <utf8/utf8.h>
 
 #include <cmath>
 #include <algorithm>
+#include <sstream>
 
 namespace {
 GLState gl_state;
 }
+
+bool IMUIPaper::on = false;
+std::vector<std::string> IMUIPaper::lines;
+
+namespace {
+std::string PaperString(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (c == '\n') out += "\\n";
+        else out += c;
+    }
+    return out + "\"";
+}
+
+// The same depth: pictures, then texts, each in the order they came (it was any order: a label under
+// its own button now and then)
+bool DrawnBefore(const IMUIRenderable* a, const IMUIRenderable* b) {
+    return a->pos[2] != b->pos[2] ? a->pos[2] < b->pos[2] : a->type < b->type;
+}
+
+void PaperPair(std::ostream& out, const char* name, const vec2& v) {
+    out << ",\"" << name << "\":[" << v[0] << "," << v[1] << "]";
+}
+}  // namespace
 
 /**
  * IMUIRenderable
@@ -80,6 +110,29 @@ IMUIImage::IMUIImage(std::string filename) : IMUIRenderable(IMIURimage) {
 }
 
 bool IMUIImage::loadImage(std::string filename) {
+    if (IMUIPaper::on) {
+        paper_file.clear();
+        const Path path = FindImagePath(filename.c_str(), kDataPaths | kModPaths, false);
+        int w = 0, h = 0, n = 0;
+        if (path.isValid()) {
+            paper_file = path.GetFullPath();
+            if (!stbi_info(paper_file.c_str(), &w, &h, &n)) {  // (a .dds: its header)
+                if (FILE* file = my_fopen(paper_file.c_str(), "rb")) {
+                    uint32_t head[5] = {};
+                    if (fread(head, 4, 5, file) == 5 && head[0] == 0x20534444) {
+                        h = head[3];
+                        w = head[4];
+                    }
+                    fclose(file);
+                }
+            }
+        }
+        textureSize = vec2((float)w, (float)h);
+        textureOffset = vec2(0.0);
+        textureSourceSize = textureSize;
+        renderSize = textureSize;
+        return w > 0;
+    }
     textureRef = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(filename, PX_NOMIPMAP | PX_NOREDUCE | PX_NOCONVERT, 0x0);
 
     // Overgrowth Online: a picture that failed once comes back as an asset without a texture (id -1),
@@ -110,7 +163,7 @@ bool IMUIImage::loadImage(std::string filename) {
 }
 
 bool IMUIImage::isValid() const {
-    return textureRef.valid();
+    return IMUIPaper::on ? textureSize[0] > 0.0f : textureRef.valid();
 }
 
 float IMUIImage::getTextureWidth() const {
@@ -440,6 +493,36 @@ struct HUDImageGLState {
 static const HUDImageGLState hud_gl_state;
 
 void IMUIContext::render() {
+    if (IMUIPaper::on) {
+        std::stable_sort(renderQueue.begin(), renderQueue.end(), DrawnBefore);
+        for (IMUIRenderable* r : renderQueue) {
+            std::ostringstream out;
+            out << "{\"z\":" << r->pos[2] << ",\"rot\":" << r->rotation << ",\"color\":[" << r->color[0] << "," << r->color[1] << ","
+                << r->color[2] << "," << r->color[3] << "]";
+            PaperPair(out, "pos", vec2(r->pos[0], r->pos[1]));
+            if (r->enableClip) {
+                PaperPair(out, "clip_pos", r->clipPosition);
+                PaperPair(out, "clip_size", r->clipSize);
+            }
+            if (r->type == IMIURimage) {
+                const IMUIImage* image = (const IMUIImage*)r;
+                out << ",\"file\":" << PaperString(image->paper_file);
+                PaperPair(out, "size", image->renderSize);
+                PaperPair(out, "from", image->textureOffset);
+                PaperPair(out, "of", image->textureSourceSize);
+            } else {
+                const IMUIText* text = (const IMUIText*)r;
+                out << ",\"text\":" << PaperString(text->text) << ",\"font\":" << PaperString(text->fontName) << ",\"px\":" << text->size
+                    << ",\"small\":" << text->fontFlags << ",\"shadow\":" << (text->renderFlags & TextAtlasRenderer::kTextShadow ? 1 : 0);
+                PaperPair(out, "size", text->dimensions);
+                PaperPair(out, "box", text->boundingBox);
+            }
+            IMUIPaper::lines.push_back(out.str() + "}");
+            delete r;
+        }
+        renderQueue.clear();
+        return;
+    }
     PROFILER_GPU_ZONE(g_profiler_ctx, "IMUIContext::render");
 
     Graphics* graphics = Graphics::Instance();
@@ -447,7 +530,9 @@ void IMUIContext::render() {
     Textures* textures = Textures::Instance();
 
     // Sort renderables so we can draw them in order of depth
-    std::sort(renderQueue.begin(), renderQueue.end(), RenderableZCompare());
+    // (Overgrowth Online: drawn from the back)
+    std::stable_sort(renderQueue.begin(), renderQueue.end(), DrawnBefore);
+    std::reverse(renderQueue.begin(), renderQueue.end());
 
     int shader_id = shaders->returnProgram("simple_2d #TEXTURE #FLIPPED");
     shaders->setProgram(shader_id);
@@ -695,6 +780,10 @@ void IMUIContext::render() {
                     }
                 }
 
+                // (nothing to draw, and nothing filled: the buffer would still be an earlier frame's)
+                if (num_characters == 0) {
+                    break;
+                }
                 character_data_vbo->Fill(sizeof(verts) * num_characters / kMaxCharacters, verts);
                 character_index_vbo->Fill(sizeof(indices) * num_characters / kMaxCharacters, indices);
 

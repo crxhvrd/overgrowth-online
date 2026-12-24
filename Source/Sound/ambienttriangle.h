@@ -24,7 +24,11 @@
 
 #include <Math/vec3.h>
 
+#include <atomic>
 #include <string>
+
+// Overgrowth Online: how loud they all are (level.cpp, "oo_day_sounds"); 1 again with each level
+extern std::atomic<float> g_ambient_triangle_gain;
 
 struct AmbientTriangle {
     std::string path;

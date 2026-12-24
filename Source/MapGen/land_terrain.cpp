@@ -57,6 +57,57 @@ struct Envelope {
     }
 };
 
+// Land without open water gets a pond or two in its low places, in sight of the path: streams need something to run into
+static void ponds(Land& l) {
+    if (l.form < 2 || l.form > 5) return;
+    constexpr float kOwn = 46;  // metres about it that know its level
+    struct Site {
+        float x, z, y, score;
+    };
+    vector<Site> sites;
+    for (int z = -312; z <= 312; z += 12)
+        for (int x = -312; x <= 312; x += 12) {
+            float way = 1e9f;
+            for (size_t i = 0; i < l.route.path.size(); i += 4) way = min(way, len(x - l.route.path[i].x, z - l.route.path[i].z));
+            if (way < 38 || way > 96) continue;
+            // (it lies in a hollow: nothing about it is much lower, and there is high ground not far off)
+            float low = 1e9f, high = -1e9f, middle = l.height(float(x), float(z)), rough = 0;
+            for (int k = 0; k < 24; ++k) {
+                const float c = steady::cos(k * .2617994f), s = steady::sin(k * .2617994f);
+                for (float d : {9.f, 18.f, 30.f, kOwn}) {
+                    const float y = l.height(x + d * c, z + d * s);
+                    low = min(low, y);
+                    if (d < 20) rough = max(rough, std::abs(y - middle));
+                }
+                high = max(high, l.height(x + 115 * c, z + 115 * s));
+            }
+            if (rough > 7) continue;
+            sites.push_back({float(x), float(z), min(low, middle) - .35f, 2.1f * max(0.f, middle - low) + rough - .10f * min(60.f, high - middle) + .012f * way});
+        }
+    std::stable_sort(sites.begin(), sites.end(), [](const Site& a, const Site& b) { return a.score < b.score; });
+    vector<Site> chosen;
+    for (auto& s : sites) {
+        bool near = false;
+        for (auto& c : chosen) near |= len(s.x - c.x, s.z - c.z) < 190;
+        if (near) continue;
+        chosen.push_back(s);
+        if (chosen.size() == 2) break;
+    }
+    for (int i = 0; i < int(chosen.size()); ++i) {
+        const auto& s = chosen[i];
+        const float r = 11 + 5 * sat(.5f + noise(s.x, s.z, 31, l.key + 210)), turn = 3 * noise(s.x, s.z, 47, l.key + 211), lean = .72f + .2f * i;
+        for (int z = max(-H, int(s.z) - 50); z <= min(H - 1, int(s.z) + 50); ++z)
+            for (int x = max(-H, int(s.x) - 50); x <= min(H - 1, int(s.x) + 50); ++x) {
+                const float d = len(x - s.x, z - s.z);
+                if (d > kOwn) continue;
+                auto& c = l.cells[at(x, z)];
+                const float u = (x - s.x) * steady::cos(turn) + (z - s.z) * steady::sin(turn), v = (z - s.z) * steady::cos(turn) - (x - s.x) * steady::sin(turn);
+                c.water = s.y;
+                c.bank = len(u * lean, v / lean) - r + 5 * noise(float(x), float(z), 17, l.key + 212) + 1.6f * noise(float(x), float(z), 6, l.key + 213);
+            }
+    }
+}
+
 static void banks(Land& l) {
     if (std::none_of(l.cells.begin(), l.cells.end(), [](const Cell& c) { return c.bank <= 0; })) return;
     vector<float> cost(N * N), distance(N * N, 1e9f);
@@ -313,9 +364,65 @@ static void microrelief(Land& l) {
         }
 }
 
+// Sand that the wind has laid down. Behind a low coast it stands in dunes, one row along the beach and broken ones after it, till the
+// moor's own grass closes over them. In a canyon it lies on the floor, deepest at the foot of the walls
+static void drifts(Land& l) {
+    if (l.blown <= 0) return;
+    constexpr int kStep = 4, n = N / kStep;
+    vector<float> high, low;
+    if (!l.sea) {
+        // The lowest and highest ground about each place
+        high.resize(n * n);
+        low.resize(n * n);
+        for (int z = 0; z < n; ++z)
+            for (int x = 0; x < n; ++x) high[z * n + x] = low[z * n + x] = l.cell(x * kStep - H, z * kStep - H).y;
+        auto widen = [&](vector<float>& v, int reach, bool most) {
+            for (int across : {1, n}) {
+                const vector<float> from = v;
+                for (int i = 0; i < n * n; ++i) {
+                    const int at = across == 1 ? i % n : i / n;
+                    for (int j = max(-reach, -at); j <= min(reach, n - 1 - at); ++j) v[i] = most ? max(v[i], from[i + j * across]) : min(v[i], from[i + j * across]);
+                }
+            }
+        };
+        widen(high, 9, true);
+        widen(low, 4, false);
+    }
+    auto coarse = [&](const vector<float>& v, int x, int z) {
+        const int i = min(n - 2, (x + H) / kStep), j = min(n - 2, (z + H) / kStep);
+        const float a = sat(float(x + H) / kStep - i), b = sat(float(z + H) / kStep - j);
+        return mix(mix(v[j * n + i], v[j * n + i + 1], a), mix(v[(j + 1) * n + i], v[(j + 1) * n + i + 1], a), b);
+    };
+    for (int z = -H; z < H; ++z)
+        for (int x = -H; x < H; ++x) {
+            auto& c = l.cells[at(x, z)];
+            const float u = float(x), v = float(z), broad = noise(u, v, 58, l.key + 122), middle = noise(u, v, 19, l.key + 123), small = noise(u, v, 8, l.key + 124);
+            const float off = smooth(5, 19, c.trail) * smooth(2, 16, c.opening) * smooth(3, 10, c.brook);
+            if (l.sea) {
+                if (c.bank < 8 || c.bank > 130) continue;
+                const float ends = 60 + 26 * l.blown + 24 * broad + 9 * middle;
+                const float here = smooth(15, 26, c.bank) * smooth(ends, ends - 30, c.bank) * smooth(-.25f, .35f, c.bar) * smooth(1.05f, .6f, c.slope) *
+                                   sat(1.9f * l.sand + .75f * noise(u, v, 140, l.key + 90) - .35f);
+                if (here <= 0) continue;
+                const float first = 1.7f * max(0.f, 1 - sq((c.bank - 31 - 7 * broad - 3 * middle) / 11)) * (.65f + .5f * small);
+                const float later = 2.7f * smooth(-.12f, .62f, middle + .3f * small) * smooth(30, 46, c.bank);
+                c.y += off * here * (l.blown * (first + later) + .42f * smooth(-.1f, .5f, l.tussock(x, z)));
+                c.drift = here * mix(1.f, .8f + .5f * middle, smooth(34, 60, c.bank));
+            } else {
+                // (a floor: low ground with something high beside it. A brow or a table has nothing above it)
+                const float wall = coarse(high, x, z) - c.y, over = c.y - coarse(low, x, z);
+                const float floor = smooth(9, 24, wall) * smooth(9, 3, over) * smooth(.74f, .34f, c.slope + .10f * middle + .08f * small) * smooth(1, 4, c.bank);
+                if (floor <= 0) continue;
+                c.drift = floor * sat(l.blown * (.62f + .30f * smooth(20, 36, wall)) + .75f * broad + .35f * middle + .12f * small - .05f);
+                c.y += off * c.drift * (.35f * smooth(-.3f, .6f, middle) + .20f * smooth(-.1f, .5f, l.tussock(x, z)));
+            }
+            c.drift = sat(c.drift) * smooth(.5f, 2.5f, c.brook);
+        }
+}
+
 // Follow the priority flood parents down the most persistent tributary in
 // each side basin. Short-circuit stair steps and meanders smaller than a box.
-static Brook catchment(const Land& l, const vector<int>& parents, int sector, int count) {
+static Brook catchment(const Land& l, const vector<int>& parents, int sector, int count, int shortest) {
     vector<Point> line, best;
     float highest = 0;
     for (int z = -350; z <= 350; z += 6)
@@ -325,13 +432,15 @@ static Brook catchment(const Land& l, const vector<int>& parents, int sector, in
             int i = (z + H) * N + x + H;
             line.clear();
             float score = 0;
+            int across = 0;  // steps on the path: over it once, not along it
             for (int j = 0; j < 340; ++j) {
                 int u = i % N - H, v = i / N - H;
                 auto& c = l.cell(u, v);
-                if (std::abs(v) > 360 || std::abs(u) > 360 || c.opening < 14 || c.trail < 16 || c.brook < 25) break;
+                if (std::abs(v) > 360 || std::abs(u) > 360 || c.opening < 14 || (l.form < 2 && c.trail < 16) || c.brook < 25) break;
+                if (c.trail < 9 && ++across > 26) break;
                 line.push_back({float(u), c.y, float(v)});
                 if (c.bank <= 0) {
-                    if (j > 46 && score > highest) {
+                    if (j > shortest && score > highest) {
                         best = line;
                         highest = score;
                     }
@@ -365,11 +474,18 @@ static Brook catchment(const Land& l, const vector<int>& parents, int sector, in
         }
         b.bed.push_back(p);
     }
+    // (where it comes back beside itself it has cut through: two of its beds side by side would have a wall between them)
+    for (int i = 0; i + 2 < int(b.bed.size()); ++i)
+        for (int j = int(b.bed.size()) - 1; j > i + 1; --j)
+            if (len(b.bed[j].x - b.bed[i].x, b.bed[j].z - b.bed[i].z) < (j == i + 2 ? 4.5f : 7.5f)) {
+                b.bed.erase(b.bed.begin() + i + 1, b.bed.begin() + j);
+                break;
+            }
     // Water from the spring to the river: a thread at the top, wider on its way, with pools where it is level
     const int n = int(b.bed.size());
     b.wet = n - 1;
     for (int i = 0; i < n; ++i)
-        b.half.push_back(mix(1.02f, .5f, smooth(0, 1, float(i) / max(1, n - 1))) *
+        b.half.push_back(mix(1.14f, .56f, smooth(0, 1, float(i) / max(1, n - 1))) *
                          (1 + .3f * noise(b.bed[i].x, b.bed[i].z, 9, l.key + 121)));
     for (int i = 4; i + 8 < n; i += 10) {
         int best = i;
@@ -446,10 +562,10 @@ bool Land::stream(float x, float z, float* edge, float* bed) const {
 static void tributaries(Land& l, const vector<int>& parents) {
     vector<float> distance(N * N, 1e5f);
     l.course.assign(N * N, -1);
-    if (l.form == 0 || l.form == 1) {
-        int count = l.form == 0 ? 4 : 2;
+    if (l.form != 7) {  // (the fen is water all over)
+        int count = l.form == 0 || l.sea ? 4 : l.form == 1 || l.form == 6 ? 2 : 3;
         for (int j = 0; j < count; ++j) {
-            auto b = catchment(l, parents, j, l.form == 0 ? 4 : 1);
+            auto b = catchment(l, parents, j, l.form == 0 ? 4 : 1, l.form < 2 ? 46 : 34);
             if (b.wet < 3) continue;
             trace(l, b);
             const int brook = int(l.brooks.size());
@@ -482,6 +598,43 @@ static void tributaries(Land& l, const vector<int>& parents) {
     }
 }
 
+// Which shores are sand: most coasts, many lakes, some rivers (their bars above all), the canyons' floors; never a fen
+static float sands(uint64_t seed, int form) {
+    Random r({seed}, mapgen::kStreamSand);
+    const int one = r.range(0, 99);
+    const float much = roll(r);
+    switch (form) {
+    case 8: return one < 82 ? .75f + .25f * much : 0;
+    case 1: return one < 66 ? .5f + .4f * much : 0;
+    case 0: return one < 60 ? .4f + .3f * much : 0;
+    case 4: return one < 80 ? .5f + .3f * much : 0;
+    case 7: return 0;
+    default: return one < 40 ? .4f + .3f * much : 0;
+    }
+}
+
+// And what the wind has made of it: dunes behind most sandy coasts, sand on most canyons' floors, with or without a pond in them
+static float blows(uint64_t seed, int form, float sand) {
+    Random r({seed, 1}, mapgen::kStreamSand);
+    const int one = r.range(0, 99);
+    const float much = roll(r);
+    if (form == 8) return sand > 0 && one < 88 ? .6f + .4f * much : 0;
+    return form == 4 && one < 92 ? .55f + .45f * much : 0;
+}
+
+float Land::sandy(int x, int z) const {
+    const Cell& c = cell(x, z);
+    if (c.drift > 0) return max(c.drift, shoreSand(x, z));
+    return shoreSand(x, z);
+}
+
+float Land::shoreSand(int x, int z) const {
+    const Cell& c = cell(x, z);
+    if (sand <= 0 || c.bank == Dry) return 0;
+    const float wide = (sea ? 30 : 20) * (.35f + .65f * sand) + 3 * noise(float(x), float(z), 23, key + 91);
+    return sat(1.9f * sand + .75f * noise(float(x), float(z), 140, key + 90) + (sea ? 0 : .5f * c.bar) - (sea ? .55f : .38f)) * smooth(wide, wide * .6f, c.bank);
+}
+
 static void road(Land& l) {
     auto& route = l.route;
     auto& path = route.path;
@@ -505,18 +658,21 @@ static void road(Land& l) {
                         c.y = mix(c.y, q.y, smooth(24, 2, d) * max(smooth(3, 6, c.trail), smooth(3, 2, d)));
                     }
             }
-            if (c.bank == Dry) continue;
+            if (c.bank == Dry || c.water < -80) continue;
             float d = c.bank;
             float near = smooth(15, 4, min(c.trail, c.opening));
             if (d <= 0) {
                 float depth = min(.28f, -d * .194f);
-                float deep = l.form == 7 ? .48f : l.form == 0 ? .94f : 3.65f;
+                float deep = l.form == 7 ? .48f : l.form == 0 ? .94f : l.form > 1 && l.form < 6 ? 1.35f : 3.65f;
                 c.y = c.water - depth - (1 - near) * (deep - .28f) * smooth(1.4f, deep * 2 + 3, -d);
             } else {
                 float h = max(.09f, c.y - c.water);
-                float sand = mix(1.15f - .29f * c.bar, 1.33f, near);
-                float shore = min(sand, d * .148f);
-                float reach = mix(17, 10, near);
+                // (a beach of sand is flatter and goes farther up; past its first metres low hummocks, off the path)
+                const float beach = l.sandy(x, z) * (l.sea ? 1.f : .75f) * smooth(24, 40, min(c.trail, c.opening));
+                float sand = mix(1.15f - .29f * c.bar, 1.33f, near) + .5f * beach;
+                float shore = min(sand, d * mix(.148f, d < 5 ? .115f : (.575f + .06f * (d - 5)) / d, beach));
+                shore += beach * smooth(7, 14, d) * (.30f * noise(float(x), float(z), 12, l.key + 92) + .13f * noise(float(x), float(z), 5, l.key + 93));
+                float reach = mix(17, 10, near) * (1 + .85f * beach);
                 if (c.opening < 2 && d >= 7.5f) shore = h;
                 c.y = c.water + mix(shore, min(h, 1.3f * d), smooth(4, reach, d));
             }
@@ -677,8 +833,11 @@ Land terrain(uint64_t seed, int form) {
     l.seed = seed;
     l.key = r.next();
     l.form = form < 0 ? int(seed % Forms) : form;
+    l.sand = sands(seed, l.form);
+    l.blown = blows(seed, l.form, l.sand);
     l.cells.resize(N * N);
     shape(l, r);
+    ponds(l);
     banks(l);
     survey(l, r);
     swells(l);
@@ -691,6 +850,8 @@ Land terrain(uint64_t seed, int form) {
     tributaries(l, parents);
     slopes(l);
     microrelief(l);
+    slopes(l);
+    drifts(l);
     weather(l);
     // Closing the outer divide can raise the spill level of an inner dell.
     for (int pass = 0; pass < 2; ++pass) {
@@ -700,6 +861,7 @@ Land terrain(uint64_t seed, int form) {
     }
     settleBrooks(l);
     slopes(l);
+    for (auto& c : l.cells) c.drift *= l.sea ? smooth(1.35f, .85f, c.slope) : smooth(.95f, .65f, c.slope);  // (it doesn't stay on what is steeper)
     vistas(l);
     return l;
 }

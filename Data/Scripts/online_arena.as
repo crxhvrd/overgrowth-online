@@ -746,6 +746,60 @@ vec3 FacingMiddle(const vec3 &in from) {
 // start further apart than that where the arena has the room, or a throw at "Fight!" was a kill
 const float kOutOfThrow = 11.5f;
 
+// A generated arena has starts all over it: every round begins somewhere else. (The game's own arenas have rooms and ledges, and
+// markers that mind them: there the best places are taken, always the same)
+bool StartsAnywhere() {
+    return level.GetScriptParams().HasParam("Arena") && spots.length() > 8;
+}
+
+void Shuffle(array<int> &inout list) {
+    for(int i = int(list.length()) - 1; i > 0; --i) {
+        const int j = rand() % (i + 1), held = list[i];
+        list[i] = list[j];
+        list[j] = held;
+    }
+}
+
+// `count` spots out of each other's throwing range, any of the ways there are, in any order. Empty when there is none
+array<int> SpotsAnywhere(uint count, float enough) {
+    array<int> all, best;
+    float best_least = 0.0f;
+    for(uint i = 0; i < spots.length(); ++i) all.insertLast(int(i));
+    for(int tries = 0; tries < 60; ++tries) {
+        Shuffle(all);
+        array<int> picked;
+        float least = 1.0e6f;
+        for(uint i = 0; i < all.length() && picked.length() < count; ++i) {
+            float nearest = 1.0e6f;
+            for(uint j = 0; j < picked.length(); ++j) nearest = min(nearest, distance(spots[all[i]], spots[picked[j]]));
+            // (nobody walks across the whole field to the first fight either)
+            if(nearest < enough || (picked.length() > 0 && nearest > 32.0f)) continue;
+            picked.insertLast(all[i]);
+            least = min(least, nearest);
+        }
+        if(picked.length() == count) return picked;
+        if(picked.length() > best.length()) best = picked;
+    }
+    if(enough > kOutOfThrow) return SpotsAnywhere(count, max(kOutOfThrow, enough - 2.0f));
+    best.resize(0);
+    return best;
+}
+
+// Whoever starts in the midst of the field looks at the nearest opponent, not at the middle with one behind
+void FaceOpponents() {
+    for(uint i = 0; i < round_fighters.length(); ++i) {
+        float nearest = 1.0e6f;
+        for(uint j = 0; j < round_fighters.length(); ++j) {
+            int side = Side(round_fighters[i]);
+            vec3 to = plan_pos[j] - plan_pos[i];
+            to.y = 0.0f;
+            if(i == j || (side != 0 && side == Side(round_fighters[j])) || length(to) < 0.5f || length(to) >= nearest) continue;
+            nearest = length(to);
+            plan_facing[i] = normalize(to);
+        }
+    }
+}
+
 // `count` spots far from each other: apart up to `enough` metres (past it, rather nearer the
 // middle: the furthest can be in another room). From every spot in turn, always the one furthest
 // from those taken; the best of these
@@ -793,6 +847,21 @@ void PlanStarts() {
     if(ladder && n == 2 && spots.length() >= 2) {
         // Prefer level terrain and a pair straddling the middle, about
         // 15 m apart. The farthest markers can be in different rooms.
+        if(StartsAnywhere()) {
+            array<int> ends;  // (level with each other, and not further apart than a duel wants)
+            for(uint i = 0; i < spots.length(); ++i)
+                for(uint j = 0; j < spots.length(); ++j) {
+                    float apart = distance(spots[i], spots[j]);
+                    if(apart >= 12.0f && apart <= 20.0f && abs(spots[i].y - spots[j].y) < 1.2f) ends.insertLast(int(i * 1000 + j));
+                }
+            if(ends.length() > 0) {
+                int pair = ends[rand() % ends.length()];
+                plan_pos[0] = spots[pair / 1000];
+                plan_pos[1] = spots[pair % 1000];
+                FaceOpponents();
+                return;
+            }
+        }
         float best = -1.0f;
         for(uint i = 0; i < spots.length(); ++i) {
             for(uint j = i+1; j < spots.length(); ++j) {
@@ -813,7 +882,10 @@ void PlanStarts() {
         if(best >= 0.0f) return;
     }
     if(side_count < 2 || spots.length() < 2) {
-        array<int> apart = SpotsApart(min(n, spots.length()), 14.0f);
+        array<int> apart;
+        if(StartsAnywhere()) apart = SpotsAnywhere(min(n, spots.length()), 14.0f);
+        bool anywhere = apart.length() > 0;
+        if(!anywhere) apart = SpotsApart(min(n, spots.length()), 14.0f);
         for(uint k = 0; k < n; ++k) {
             SpotFor(k, plan_pos[k], plan_facing[k]);
             if(k < apart.length()) {
@@ -821,9 +893,13 @@ void PlanStarts() {
                 plan_facing[k] = FacingMiddle(plan_pos[k]);
             }
         }
+        if(anywhere) FaceOpponents();
         return;
     }
-    array<int> apart = SpotsApart(uint(side_count), 18.0f);
+    array<int> apart;
+    if(StartsAnywhere()) apart = SpotsAnywhere(uint(side_count), 18.0f);
+    bool anywhere = apart.length() > 0;
+    if(!anywhere) apart = SpotsApart(uint(side_count), 18.0f);
     array<vec3> anchor;
     for(int s = 0; s < side_count; ++s) anchor.insertLast(spots[apart[uint(s) % apart.length()]]);
     array<bool> taken(spots.length(), false);
@@ -873,6 +949,7 @@ void PlanStarts() {
     for(uint k = 0; k < n; ++k) {
         if(!done[k]) SpotFor(k, plan_pos[k], plan_facing[k]);  // (no side yet)
     }
+    if(anywhere) FaceOpponents();
 }
 
 // Shortly before "Fight!": anyone not at their start (a lost placement) is placed again, and

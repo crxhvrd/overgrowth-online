@@ -24,11 +24,13 @@
 
 // Common items for all menus in the system
 
+#include "pad_menu.as"
+
 bool list_created = false; // Backwards compat. Will keep old scripts compiling
 
-float border_size = 10.0f;
-vec4 border_color = vec4(0.75f,0.75f,0.75f,0.75f);
-vec4 border_color_locked = vec4(1.0f,1.0f,1.0f,1.0f);
+float border_size = 4.0f;  // (Overgrowth Online: thin, in the menus' colours)
+vec4 border_color = vec4(0.914f,0.882f,0.824f,0.5f);
+vec4 border_color_locked = vec4(0.89f,0.706f,0.353f,1.0f);
 bool controller_active = GetControllerActive();
 vec2 mouse_position;
 bool controller_wraparound = false;
@@ -127,6 +129,7 @@ void ResetController() {
 	current_controller_item_state = kMainController;
 	current_area = MAIN;
 	first_run = true;
+	PadForget();
 }
 
 // If "message" isn't given, message_<direction> can be used to control what
@@ -265,8 +268,8 @@ void SetItemActive(IMElement@ element, bool trigger_on_select = true){
 
 // Note that this does not set current_item to null
 void DeactivateCurrentItem(){
-	current_item.setMouseOver(false);
 	if(current_item !is null) {
+		current_item.setMouseOver(false);
 		if(!current_item.controllerItem.skip_show_border){
 			current_item.showBorder(false);
 		}
@@ -290,7 +293,7 @@ void DrawBoxes() {
 // Called when the user has pressed enter on an IMElement without a message,
 // "locking" it. Useful for sliders
 void UpdateCurrentItem() {
-	if(GetInputPressed(controller_player, "menu_return")) {
+	if(GetInputPressed(controller_player, "menu_return") || GetInputPressed(controller_player, "menu_back")) {
 		//Log(info, "Return was pressed");
 		current_item_locked = false;
 		current_item.setBorderColor(border_color);
@@ -377,6 +380,18 @@ void UpdateCurrentItem() {
 	}
 }
 
+// Overgrowth Online: with a controller, left and right change a slider at once
+void SideStep(Direction direction) {
+	if(UsingController() && current_item !is null) {
+		IMMessage@ message = direction == Direction::LEFT ? current_item.controllerItem.getMessageLeft() : current_item.controllerItem.getMessageRight();
+		if(message !is null) {
+			current_item.sendMessage(message);
+			return;
+		}
+	}
+	GetNextItem(direction);
+}
+
 // General update function. Called when the user hasn't "locked in" an element
 void UpdateInput() {
 	if(GetInputPressed(controller_player, "menu_return")) {
@@ -405,10 +420,10 @@ void UpdateInput() {
 				GetNextItem(Direction::DOWN);
 				input_interval_timer = input_interval;
 			} else if(GetInputDown(controller_player, "menu_left")) {
-				GetNextItem(Direction::LEFT);
+				SideStep(Direction::LEFT);
 				input_interval_timer = input_interval;
 			} else if(GetInputDown(controller_player, "menu_right")) {
-				GetNextItem(Direction::RIGHT);
+				SideStep(Direction::RIGHT);
 				input_interval_timer = input_interval;
 			} else {
 				input_longpress_timer = 0.0f;
@@ -423,10 +438,10 @@ void UpdateInput() {
 				GetNextItem(Direction::DOWN);
 				input_interval_timer = input_interval;
 			} else if(GetInputPressed(controller_player, "menu_left")) {
-				GetNextItem(Direction::LEFT);
+				SideStep(Direction::LEFT);
 				input_interval_timer = input_interval;
 			} else if(GetInputPressed(controller_player, "menu_right")) {
-				GetNextItem(Direction::RIGHT);
+				SideStep(Direction::RIGHT);
 				input_interval_timer = input_interval;
 			} else if(!GetInputDown(controller_player, "menu_up") && !GetInputDown(controller_player, "menu_down") && !GetInputDown(controller_player, "menu_left") && !GetInputDown(controller_player, "menu_right")) {
 				input_longpress_timer = 0.0f;
@@ -439,16 +454,29 @@ void UpdateController() {
 	if(first_run) {
 		mouse_position = imGUI.guistate.mousePosition;
 		controller_active = GetInterlevelData("controller_active") == "true";
-		if(controller_active) {
-			GetNextItem(Direction::DOWN);
-		}
+		pad_wait = 1;
+		pad_shown_kind = -1;
 		first_run = false;
 	}
+	PadUpdateKeys();
+	// (Overgrowth Online: B closes what is open over the menu first, a list or a question)
+	bool popup = PadPopup() !is null;
+	if(popup || current_controller_item_state == kSubmenuControllerItems || current_item_locked) {
+		ControllerTakesBack();
+		if(popup && (GetInputPressed(controller_player, "menu_back") || (controller_active && GetInputPressed(controller_player, "menu_return")))) {
+			RemovePopup();
+			return;
+		} else if(!current_item_locked && GetInputPressed(controller_player, "menu_back")) {
+			imGUI.receiveMessage(IMMessage("close_all_open_menus"));
+			return;
+		}
+	}
+	imGUI.guistate.hoverOff = controller_active;  // (Overgrowth Online: one thing lit, not the pointer's too)
 	if(controller_paused) {
 		return;
 	}
 	if(controller_active) {
-		if(mouse_position != imGUI.guistate.mousePosition){
+		if(mouse_position != imGUI.guistate.mousePosition && !UsingController()){
 			DeactivateCurrentItem();
 			if(current_controller_item_state != kMainController) {
 				SetCurrentControllerItem(last_active_controller);
@@ -461,13 +489,17 @@ void UpdateController() {
 			@current_item = null;
 			controller_active = false;
 		} else {
-			if(current_item_locked) {
+			mouse_position = UsingController() ? imGUI.guistate.mousePosition : mouse_position;
+			if(current_item is null || !PadAttached(current_item)) {
+				@current_item = null;
+				PadFind();
+			} else if(current_item_locked) {
 				UpdateCurrentItem();
 			} else {
 				UpdateInput();
 			}
 		}
-	} else if(GetInputPressed(controller_player, "menu_up") || GetInputPressed(controller_player, "menu_down") || GetInputPressed(controller_player, "menu_left") || GetInputPressed(controller_player, "menu_right")) {
+	} else if(UsingController() || GetInputPressed(controller_player, "menu_up") || GetInputPressed(controller_player, "menu_down") || GetInputPressed(controller_player, "menu_left") || GetInputPressed(controller_player, "menu_right")) {
 		imGUI.receiveMessage(IMMessage("close_all_open_menus"));
 		if(current_controller_item_state != kMainController) {
 			DisableControllerSubmenu();
@@ -480,513 +512,23 @@ void UpdateController() {
 		SetInterlevelData("controller_active", "true");
 		SetGrabMouse(true);
 
-		if(current_item_locked) {
+		if(current_item is null || !PadAttached(current_item)) {
+			@current_item = null;
+			PadFind();
+		} else if(current_item_locked) {
 			UpdateCurrentItem();
-		} else {
+		} else if(!UsingController()) {
 			UpdateInput();
 		}
 	}
 }
 
-// Recursively goes through element and finds the first or last element inside it.
-// First means any dividers will be gone throuh from 0 to the max size, and that
-// floating elements will be looking for the element closest to (0, 0)
-// Last means any dividers will be gone through from max to 0, and that floating
-// elements will be looking for the element closest to (0, 0)
-IMElement@ GetClosestElement(IMElement@ element, vec2 position) {
-	if(element is null)
-		return null;
-	string type = element.getElementTypeName();
-
-	if(element.controllerItem.isActive()) {
-		//Log(info, "Found element " + element.getName() + " (" + type + "): " + element.controllerItem.getMessage().name);
-		return element;
-	}
-
-	if(type == "Divider") {
-		IMDivider@ divider = cast<IMDivider>(element);
-		/*if(divider.getOrientation() == DOVertical) {
-			Log(info, "Getting first element of " + divider.getName() + " (vertical divider) with " + divider.getContainerCount() + " children");
-		} else {
-			Log(info, "Getting first element of " + divider.getName() + " (horizontal divider) with " + divider.getContainerCount() + " children");
-		}*/
-
-		array<IMContainer@> @containers = divider.getContainers();
-		IMElement@ closest = null;
-		for(uint i = 0; i < containers.size(); ++i) {
-			IMElement@ found = GetClosestElement(containers[i].getContents(), position);
-			if(!LHSClosest(position, closest, found, XY)) {
-				@closest = found;
-			}
-		}
-
-		return closest;
-	} else if(type == "Container") {
-		IMContainer@ container = cast<IMContainer>(element);
-		IMElement@ contents = container.getContents(); 
-		IMElement@ potentialNext = null;
-		if(contents !is null) {
-			//Log(info, "Getting first element of " + container.getContents().getName() + " (container)");
-			@potentialNext = GetClosestElement(contents, position);
-		}/* else {
-			Log(info, "Getting first element of " + container.getName() + " (container without contents)");
-		}*/
-
-		if(potentialNext is null) {
-			array<IMElement@> @floatingChildren = container.getFloatingContents();
-			//Log(info, "Container has " + floatingChildren.size() + " floating elements");
-			if(floatingChildren.size() > 0) {
-				while(floatingChildren.size() > 0) {
-					IMElement@ closest = floatingChildren[0];
-					uint found_index = 0;
-					for(uint i = 1; i < floatingChildren.size(); ++i) {
-						if(!LHSClosest(position, closest, floatingChildren[i], XY)) {
-							@closest = floatingChildren[i];
-							found_index = i;
-						}
-					}
-					//Log(info, "Closest is at " + closest.getScreenPosition().x + ", " + closest.getScreenPosition().y);
-					@potentialNext = GetClosestElement(closest, position);
-					if(potentialNext !is null)
-						return potentialNext;
-
-					floatingChildren.removeAt(found_index);
-				}
-			}
-		}
-
-		return potentialNext;
-	} else if(type == "Spacer") {
-		//Log(info, "Found spacer, skipping");
-		return null;
-	} else {
-		//Log(info, "Leaf without controller item: " + type);
-		return null;
-	}
-}
-
-// Checks whether or not lhs is closed than rhs to position.
-// component controls which component is checked
-bool LHSClosest(vec2 position, IMElement@ lhs, IMElement@ rhs, Component component) {
-	if(rhs is null)
-		return true;
-	if(lhs is null)
-		return false;
-
-	if(component == X) {
-		if(abs(lhs.getScreenPosition().x - position.x) <= abs(rhs.getScreenPosition().x - position.x)) {
-			return true;
-		} else {
-			return false;
-		}
-	} else if (component == Y) {
-		if(abs(lhs.getScreenPosition().y - position.y) <= abs(rhs.getScreenPosition().y - position.y)) {
-			return true;
-		} else {
-			return false;
-		}
-	} else {
-		if(length_squared(lhs.getScreenPosition() - position) <= length_squared(rhs.getScreenPosition() - position)) {
-			return true;
-		} else {
-			return false;
-		}
-	}
-}
-
-// Checks if lhs has a higher "score" than rhs
-// This is used when jumping between floating elements. A higher score means
-// the element was a better fit in the given direction.
-// I just made this up and it seems to work fine for our current GUI.
-bool LHSHighestScore(Direction direction, vec2 position, IMElement@ lhs, IMElement@ rhs) {
-	if(rhs is null)
-		return true;
-	if(lhs is null)
-		return false;
-
-	vec2 direction_vector(0.0f);
-	switch(direction) {
-		case Direction::UP: direction_vector.y = -1; break;
-		case Direction::DOWN: direction_vector.y = 1; break;
-		case Direction::LEFT: direction_vector.x = -1; break;
-		case Direction::RIGHT: direction_vector.x = 1; break;
-	}
-
-	vec2 lhs_dir = lhs.getScreenPosition() - position;
-	vec2 rhs_dir = rhs.getScreenPosition() - position;
-
-	float lhs_dist = length_squared(lhs_dir);
-	float rhs_dist = length_squared(rhs_dir);
-
-	float lhs_dot = dot(normalize(lhs_dir), direction_vector);
-	float rhs_dot = dot(normalize(rhs_dir), direction_vector);
-
-	// Square to make slight offsets even larger
-	lhs_dot = lhs_dot * lhs_dot;
-	rhs_dot = rhs_dot * rhs_dot;
-
-	//Log(info, "lhs: " + lhs.getName() + "lhs_dot = " + lhs_dot + ", rhs: " + rhs.getName() + "rhs_dot = " + rhs_dot);
-
-	if(lhs_dot / lhs_dist >= rhs_dot / rhs_dist) {
-		return true;
-	} else {
-		return false;
-	}
-}
-
-// Recursively goes through element and find the element which is closest to pos,
-// constrained by component.
-// check_direction controls which direction elements are iterated over. See
-// GetFirstLastElements for further comments.
-IMElement@ GetElementMatchComponent(IMElement@ element, vec2 pos, Component component, CheckDirection check_direction) {
-	if(element is null)
-		return null;
-	string type = element.getElementTypeName();
-
-	if(element.controllerItem.isActive()) {
-		//Log(info, "Found element at x = " + element.getScreenPosition().x + ", y = " + element.getScreenPosition().y + " " + element.getName() + " (" + type + ")");
-		return element;
-	}
-
-	if(type == "Divider") {
-		IMDivider@ divider = cast<IMDivider>(element);
-		/*if(divider.getOrientation() == DOVertical) {
-			Log(info, "Getting element matching pos " + divider.getName() + " (vertical divider) with " + divider.getContainerCount() + " children");
-		} else {
-			Log(info, "Getting element matching pos " + divider.getName() + " (horizontal divider) with " + divider.getContainerCount() + " children");
-		}*/
-
-		IMElement@ closest_child = null;
-		int start_index = 0;
-		int end_index = 0;
-		int inc_value = 1;
-		if(check_direction == BACKWARDS) {
-			start_index = divider.getContainerCount() - 1;
-			end_index = -1;
-			inc_value = -1;
-		} else if(check_direction == FORWARDS) {
-			end_index = divider.getContainerCount();
-			inc_value = 1;
-		}
-		for(int i = start_index; i != end_index; i += inc_value) {
-			IMElement@ potential_child = GetElementMatchComponent(divider.getContainerAt(i), pos, component, check_direction);
-			if(!LHSClosest(pos, closest_child, potential_child, component)) {
-				@closest_child = @potential_child;
-			}
-		}
-		return closest_child;
-	} else if(type == "Container") {
-		IMContainer@ container = cast<IMContainer>(element);
-		IMElement@ contents = container.getContents(); 
-		IMElement@ potentialNext = null;
-		// Prioritize contents over floating elements. Arbitrary choice, could perhaps be swapped if needed
-		if(contents !is null) {
-			//Log(info, "Getting element matching pos " + container.getContents().getName() + " (container)");
-			@potentialNext = GetElementMatchComponent(container.getContents(), pos, component, check_direction);
-		}/* else {
-			Log(info, "Getting element matching pos " + container.getName() + " (container without contents)");
-		}*/
-
-		if(potentialNext is null) {
-			array<IMElement@> floating_contents = container.getFloatingContents();
-			//Log(info, "Container has " + floating_contents.size() + " floating elements");
-			IMElement@ closest_child = null;
-			while(floating_contents.size() > 0) {
-				// Find the IMElement closest to pos
-				IMElement@ closest = floating_contents[0];
-				uint found_index = 0;
-				for(uint i = 1; i < floating_contents.size(); ++i) {
-					IMElement@ candidate = floating_contents[i];
-					//Log(info, "Comparing closest to " + floating_contents[i].getName());
-					if(!LHSClosest(pos, closest, floating_contents[i], XY)) {
-						@closest = floating_contents[i];
-						found_index = i;
-					}
-				}
-
-				// It was found, so check if there is a controller item 
-				//Log(info, "Closest is " + closest.getName());
-				IMElement@ potential_child = GetElementMatchComponent(closest, pos, component, check_direction);
-				if(potential_child !is null) {
-					//Log(info, "Returning potential child");
-					return potential_child;
-				}
-				//Log(info, "Potential child was null");
-
-				// No element found, so remove it from the list and find the
-				// next closest
-				floating_contents.removeAt(found_index);
-			}
-		}
-
-		return potentialNext;
-	} else if(type == "Spacer") {
-		//Log(info, "Found spacer, skipping");
-		return null;
-	} else {
-		//Log(info, "Leaf without controller item: " + type);
-		return null;
-	}
-}
-
-// Recursively gets the next element in the given direction.
-// target is the element to look for, and when found we find whatever is next of
-//  it.
-// current is where we're looking for target (probably a divder or container)
-// target_position is where the first target position was, it never changes.
-// However, target and current change many times
-IMElement@ GetNextElement(Direction direction, IMElement@ target, IMElement@ current, vec2 target_position) {
-	if(current is null)
-		return null;
-	
-	//Log(info, "Searching for " + target.getName());
-
-	string type = current.getElementTypeName();
-	if(type == "Divider") {
-		// If the divider orientation matches the direction we're going, look
-		// through it until we find our target, then go to the next element and
-		// try to find a controller item inside of it.
-		// If none can be found, we simply go to current's parent and look there
-		IMDivider@ divider = cast<IMDivider>(current);
-		if(divider.getOrientation() == DOVertical) {
-			//Log(info, "Searching in " + current.getName() + " (vertical divider) with " + divider.getContainerCount() + " children");
-			if(direction == UP || direction == DOWN) {
-				for(int i = 0; i < int(divider.getContainerCount()); ++i) {
-					IMContainer@ child = divider.getContainerAt(i);
-					string name = child.getContents().getName();
-					//Log(info, "child" + i + ": " + name);
-
-					if(name == target.getName()) {
-						//Log(info, "child" + i + " matches target");
-						if(direction == UP) {
-							for(--i; i >= 0; --i) {
-								IMElement@ potential_next = divider.getContainerAt(i).getContents();
-								//Log(info, "Potential next type: " + potential_next.getElementTypeName());
-								if(potential_next.getElementTypeName() != "Spacer") {
-									@potential_next = GetElementMatchComponent(potential_next, target_position, Component::X, BACKWARDS);
-									if(potential_next !is null)
-										return potential_next;
-								}
-							}
-							break; // Break since i is reset to 0, avoid infinite loop
-						} else if(direction == DOWN) {
-							for(++i; i < int(divider.getContainerCount()); ++i) {
-								IMElement@ potential_next = divider.getContainerAt(i).getContents();
-								//Log(info, "Potential next type: " + potential_next.getElementTypeName());
-								if(potential_next.getElementTypeName() != "Spacer") {
-									@potential_next = GetElementMatchComponent(potential_next, target_position, Component::X, FORWARDS);
-									if(potential_next !is null)
-										return potential_next;
-								}
-							}
-						}
-					}
-				}
-			}
-		} else {
-			//Log(info, "Searching in " + current.getName() + " (horizontal divider) with " + divider.getContainerCount() + " children");
-			if(direction == LEFT || direction == RIGHT) {
-				for(int i = 0; i < int(divider.getContainerCount()); ++i) {
-					IMContainer@ child = divider.getContainerAt(i);
-					string name = child.getContents().getName();
-					//Log(info, "child" + i + ": " + name);
-
-					if(name == target.getName()) {
-						//Log(info, "child" + i + " matches target");
-						if(direction == LEFT) {
-							for(--i; i >= 0; --i) {
-								IMElement@ potential_next = divider.getContainerAt(i).getContents();
-								//Log(info, "Potential next type: " + potential_next.getElementTypeName());
-								if(potential_next.getElementTypeName() != "Spacer") {
-									@potential_next = GetElementMatchComponent(potential_next, target_position, Component::Y, BACKWARDS); // TODO: This works when BACKWARDS, but logic suggests it should be FORWARDS
-									if(potential_next !is null)
-										return potential_next;
-								}
-							}
-							break; // Break since i is reset to 0, avoid infinite loop
-						} else if(direction == RIGHT) {
-							for(++i; i < int(divider.getContainerCount()); ++i) {
-								IMElement@ potential_next = divider.getContainerAt(i).getContents();
-								//Log(info, "Potential next type: " + potential_next.getElementTypeName());
-								if(potential_next.getElementTypeName() != "Spacer") {
-									@potential_next = GetElementMatchComponent(potential_next, target_position, Component::Y, FORWARDS);
-									if(potential_next !is null)
-										return potential_next;
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		IMElement@ potential_parent = current.getParent();
-		if(potential_parent is null)
-			return null;
-
-		return GetNextElement(direction, current, current.getParent(), target_position);
-	} else if (type == "Container") {
-		IMContainer@ container = cast<IMContainer>(current);
-		// Go through all floating elements and try to find elements.
-		// LHSHighestScore is used here.
-		array<IMElement@> floating_contents = container.getFloatingContents();
-		while(floating_contents.size() > 0) {
-			IMElement@ closest = null;
-			uint found_index = uint(-1);
-			for(uint i = 0; i < floating_contents.size(); ++i) {
-				IMElement@ candidate = floating_contents[i];
-				bool valid = false;
-				// I think LHSIsClosest might remove the need to do this
-				// filtering, but it's implemented now, so whatever
-				switch(direction) {
-					case Direction::LEFT:
-						if(candidate.getScreenPosition().x < target_position.x)
-							valid = true;
-						break;
-					case Direction::RIGHT:
-						if(candidate.getScreenPosition().x > target_position.x)
-							valid = true;
-						break;
-					case Direction::UP:
-						if(candidate.getScreenPosition().y < target_position.y)
-							valid = true;
-						break;
-					case Direction::DOWN:
-						if(candidate.getScreenPosition().y > target_position.y)
-							valid = true;
-						break;
-				}
-				if(valid) {
-					if(!LHSHighestScore(direction, target_position, closest, floating_contents[i])) {
-						@closest = floating_contents[i];
-						found_index = i;
-					}
-				} else {
-					floating_contents.removeAt(i);
-					i--;
-				}
-			}
-
-			if(found_index != uint(-1)) {
-				//Log(info, "Closest is at " + closest.getScreenPosition().x + ", " + closest.getScreenPosition().y);
-				IMElement@ potentialNext = GetClosestElement(closest, vec2(0.0f, 0.0f));
-				if(potentialNext !is null)
-					return potentialNext;
-
-				floating_contents.removeAt(found_index);
-			} else {
-				break;
-			}
-		}
-		if(container.getName().length() > 0) {
-			//Log(info, "Searching in " + container.getName() + " (container with contents)");
-			// A lot of elements are added to container and given an anonymous
-			// container, so just ignore that container
-			return GetNextElement(direction, current, container.getParent(), target_position);
-		} else {
-			//Log(warning, "Searching in container without name and with contents");
-			return GetNextElement(direction, target, container.getParent(), target_position);
-		}
-	} else {
-		//Log(info, "Ignoring type " + type);
-	}
-
-	return null;
-}
-
-Area GetNextArea() {
-	switch(current_area) {
-		case HEADER: return MAIN;
-		case MAIN: return FOOTER;
-		case FOOTER: return FOOTER;
-		default: return MAIN;
-	}
-	return MAIN;
-}
-
-Area GetPreviousArea() {
-	switch(current_area) {
-		case HEADER: return HEADER;
-		case MAIN: return HEADER;
-		case FOOTER: return MAIN;
-		default: return MAIN;
-	}
-	return MAIN;
-}
-
-IMElement@ AreaToElement(Area area) {
-	switch(area) {
-		case HEADER: return imGUI.getHeader();
-		case MAIN: return imGUI.getMain();
-		case FOOTER: return imGUI.getFooter();
-		default: return imGUI.getMain();
-	}
-	return imGUI.getMain();;
-}
-
+// Overgrowth Online: to what lies there on the screen (pad_menu.as), not to what is next in the menu's tree
 void GetNextItem(Direction direction){
 	if(current_item is null) {
-		//Log(info, "Current_item is null");
-		current_area = MAIN;
-		IMElement@ next = GetClosestElement(imGUI.getMain(), vec2(0.0f, 0.0f));
-		if(next !is null) {
-			SetItemActive(next);
-		}
+		PadFind();
 	} else {
-		//Log(info, "##############################");
-		//Log(info, "Getting item closest to " + current_item.getName() + " (" + current_item.getElementTypeName() + ")");
-		/*switch(direction) {
-			case Direction::UP: Log(info, "Looking up"); break;
-			case Direction::DOWN: Log(info, "Looking down"); break;
-			case Direction::LEFT: Log(info, "Looking left"); break;
-			case Direction::RIGHT: Log(info, "Looking right"); break;
-		}*/
-		IMElement@ parent = current_item.getParent();
-		if(parent !is null) {
-			//Log(info, "Parent is not null");
-			IMElement@ next = GetNextElement(direction, current_item, current_item.getParent(), current_item.getScreenPosition());
-			if(next is null) {
-				Area next_area;
-				// Header/main/footer are vertically stacked, so only up/down
-				// can be used to cycle between them
-				if(direction == UP) {
-					//Log(info, "No element found, looking in previous area");
-					next_area = GetPreviousArea();
-				} else if(direction == DOWN) {
-					//Log(info, "No element found, looking in next area");
-					next_area = GetNextArea();
-				}
-				if(current_area != next_area) {
-					@next = GetClosestElement(AreaToElement(next_area), current_item.getScreenPosition());
-					if(@next !is null) {
-						current_area = next_area;
-					}
-				}
-			}
-			if(next !is null) {
-				//Log(info, "Found a next match: " + next.getName());
-				bool allow = false;
-				if(current_controller_item_state == kSubmenuControllerItems) {
-					for(uint i = 0; i < sub_controller_items.size(); ++i) {
-						if(@next == @sub_controller_items[i]) {
-							allow = true;
-							//Log(info, "match will be used");
-							break;
-						}
-					}
-				} else {
-					allow = true;
-				}
-				if(allow) {
-					DeactivateCurrentItem();
-					SetItemActive(next);
-				} else {
-					//Log(info, "Current item is NOT in matching control group");
-				}
-			}
-		}/* else {
-			//Log(info, "Parent is null");
-		}*/
+		PadMove(direction);
 	}
 }
 

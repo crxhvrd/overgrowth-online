@@ -45,6 +45,7 @@ uint64_t digest(const Layout& l) {
     for (int32_t v : l.rim) add(v);
     for (const Solid& s : l.solids) { add(s.kind); add(s.x); add(s.y); add(s.z); add(s.yaw_deg); add(s.half_w); add(s.half_d); add(s.height); }
     for (const Start& s : l.starts) { add(s.x); add(s.y); add(s.z); add(s.yaw_deg); }
+    for (const Start& s : l.inner) { add(s.x); add(s.y); add(s.z); add(s.yaw_deg); }
     for (const Start& s : l.duel) { add(s.x); add(s.y); add(s.z); add(s.yaw_deg); }
     add(l.centre_x); add(l.centre_y); add(l.centre_z);
     return h;

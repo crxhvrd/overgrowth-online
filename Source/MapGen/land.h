@@ -66,6 +66,7 @@ struct Cell {
     float rock = 0;  // estimated height of exposed rock above this sample
     float wear = 0;  // earth exposed by traffic
     float brook = 100, bar = 0;  // signed distance to brook edge, inside of bend (+) or cut bank (-)
+    float drift = 0;  // sand the wind has laid down there, away from the water: dunes behind a beach, the floor of a dry canyon
     bool blocked = false, ledge = false, reserved = false, trunk = false;
 };
 enum Kind { Tree,
@@ -99,8 +100,10 @@ enum Layer { Grass,
              Bushes,
              Weeds,
              Sprigs,
+             Blades,
+             Cattails,
              Layers };
-static_assert(Layers <= 17);
+static_assert(Layers <= 19);
 struct Model;
 enum Support { Soil,
                Tread,
@@ -122,6 +125,7 @@ struct Look {
     float thick = 0, flowers = 1, ferns = 1, dry = 0;  // more or less wood, flowers, ferns; dry straw in the meadows
     Point meadow = {1, 1, 1}, leaf = {1, 1, 1}, needle = {1, 1, 1};
     const char* sky = "BlueClouds.tga";
+    float season = 1.4f;  // the time of year (Source/Weather/season.h)
     float sunX = .48f, sunY = .72f, sunZ = .5012f, sunTint = 322.925f, fog = .86f;
 };
 struct Land {
@@ -132,6 +136,8 @@ struct Land {
     float open = .5;  // 0 closed forest ... 1 open country, as suits the form
     float dip;        // bedding angle about world Z
     bool sea = false; // the water at the map's edge goes on to the horizon
+    float sand = 0;   // its shores: 0 pebbles and mud, 1 broad beaches of sand
+    float blown = 0;  // sand the wind has carried off them, or into a canyon: 0 none
     bool structures = false;  // what somebody built: wonders, ruins, farms, camps, graves (off: nature alone)
     Look look;
     Route route;
@@ -147,10 +153,15 @@ struct Land {
     vector<uint8_t> colour, weight, masks[Layers];
     const Cell& cell(int x, int z) const { return cells[at(x, z)]; }
     float height(float x, float z) const;
+    float sandy(int x, int z) const;  // how much of that is sand here, by the water (0 away from it), or blown there
+    float shoreSand(int x, int z) const;
+    float tussock(int x, int z) const { return noise(float(x), float(z), 4.6f, key + 120) + .4f * noise(float(x), float(z), 11, key + 121); }  // (where grass holds the sand it heaps up)
     // The ground as the game draws it, far fewer triangles (land_ground.cpp); there once settle() has run
     vector<float> meshVerts, surface;
     vector<int> meshFaces;
     float ground(float x, float z) const;
+    vector<float> rough;  // what uneven() put on each cell; planned(): the land without it
+    float planned(float x, float z) const;
 };
 struct Model {
     const char* file;
@@ -179,6 +190,7 @@ struct Species {
     vector<Part> parts;
 };
 extern const Species trees[];
+extern const int TreeSpecies;
 extern const Model models[];
 extern const char* const forms[];
 extern const int Forms;
@@ -186,6 +198,7 @@ Land terrain(uint64_t seed, int form = -1);  // form -1: the seed chooses
 void dress(Land& l);  // its look
 void populate(Land& l);
 void places(Land& l);  // the wonder and the ruins, huts and gateways (land_places.cpp); before anything grows
+void uneven(Land& l);  // (land_uneven.cpp)
 void settle(Land& l);
 void check(Land& l, bool talk = true);
 void output(const Land& l, const std::string& folder, bool quiet = false);

@@ -26,6 +26,8 @@
 #include "menu_common.as"
 #include "music_load.as"
 
+const bool menu_fits = MenuFits(1.09f);  // (its cards, side by side)
+
 MusicLoad ml("Data/Music/menu.xml");
 
 // Overgrowth Online: the Singleplayer screen, the main menu's Continue and Play in one: where you
@@ -37,9 +39,9 @@ const float kGridWidthBeside = 1290.0f;
 const float kGridHeight = 900.0f;
 const float kContinueWidth = 660.0f;
 
-FontSetup continue_title_font("edosz", 60, HexColor("#E6E6E6"), true);
-FontSetup continue_text_font("Cella", 40, HexColor("#C8C8C8"), false);
-FontSetup continue_hint_font("Cella", 32, HexColor("#8A8A8A"), false);
+FontSetup continue_title_font("edosz", 60, HexColor("#E9E1D2"), true);
+FontSetup continue_text_font("Lato-Regular", 36, HexColor("#CFC5B3"), false);
+FontSetup continue_hint_font("Lato-Regular", 29, HexColor("#B9AD98"), false);
 
 IMGUI@ imGUI;
 array<LevelInfo@> play_menu = {};
@@ -187,16 +189,16 @@ void AddContinue(IMDivider@ parent, const string &in campaign_id_in, const strin
         if(GetHighestDifficultyFinished(campaign_id, camp_levels[i].GetID()) != 0) ++done;
     }
     IMDivider column("continue", DOVertical);
-    column.setAlignment(CACenter, CACenter);
+    column.setAlignment(CALeft, CACenter);
 
     // Its picture: a click continues too
     float picture_height = 360.0f;
     IMContainer frame(kContinueWidth, picture_height + 20.0f);
     frame.sendMouseOverToChildren(true);
-    IMImage back(white_background);
+    IMImage back(kInkPlate);
     back.setSize(vec2(kContinueWidth, picture_height + 20.0f));
-    back.setColor(vec4(0.05f, 0.05f, 0.05f, 0.85f));
-    back.addMouseOverBehavior(IMMouseOverScale(move_time, 10.0f, inQuartTween), "");
+    back.setColor(InkAlpha(kInkDark, 0.85f));
+    back.addMouseOverBehavior(ink_plate_solid, "");
     frame.addFloatingElement(back, "back", vec2(0.0f), 1);
     string thumb = camp_levels[at].GetThumbnail();
     if(thumb == "" || !FileExists("Data/" + thumb)) thumb = camp.GetThumbnail();
@@ -213,9 +215,9 @@ void AddContinue(IMDivider@ parent, const string &in campaign_id_in, const strin
     // (a dark backing: the menu's backgrounds can be bright snow)
     IMContainer words(kContinueWidth, 190.0f);
     words.setAlignment(CALeft, CATop);
-    IMImage backing(white_background);
+    IMImage backing(kInkPlate);
     backing.setSize(vec2(kContinueWidth, 190.0f));
-    backing.setColor(vec4(0.03f, 0.03f, 0.03f, 0.72f));
+    backing.setColor(InkAlpha(kInkDark, 0.72f));
     words.addFloatingElement(backing, "backing", vec2(0.0f), 1);
     array<string> lines = {CutText(camp_levels[at].GetTitle(), 26), CutText(camp.GetTitle(), 34),
         (total > 0 ? done + " of " + total + " finished, " : "") + GetConfigValueString("difficulty_preset")};
@@ -242,7 +244,7 @@ void BuildUI(){
     item_per_screen = can_continue ? 3 : 4;
     if(can_continue) {
         mainDiv.setAlignment(CACenter, CACenter);
-        mainDiv.appendSpacer(40.0f);
+        mainDiv.appendSpacer(kInkLeft - 60.0f);
         AddContinue(mainDiv, last_campaign, last_level);
     }
 

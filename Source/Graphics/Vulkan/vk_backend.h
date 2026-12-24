@@ -59,6 +59,7 @@ uint32_t TimestampValidBits();  // the queue's (0: no timestamps)
 void BeginLabel(const char* name);
 void EndLabel();
 void InsertLabel(const char* name);
+std::string MemoryBlocks();       // (every allocation, VMA's JSON: finding what is never freed)
 std::string MemoryDescription();  // (VMA's budget: "N of M MB free (device-local), K MB ours")
 // (diagnostics, config debug_frame_log) Where the frame just presented waited: the
 // submits it made, the waits for the GPU and their time, the wait for its frame slot
@@ -102,6 +103,14 @@ SecondaryPool* PrepareSecondaryPools(size_t count);
 // For transfers (copies, blits, layout changes outside a pass): the pass being drawn
 // ends first (SetBeforeTransfer)
 VkCommandBuffer TransferCommands();
+
+// A part of a pass recorded straight into the commands, timed as a GPU zone (FrameTimers; nothing when they're off).
+// PROFILER_GPU_ZONE's times wait in the draws' batch until something ends it, so all of a pass's parts read 0
+struct GpuPart {
+    explicit GpuPart(const char* name);
+    ~GpuPart();
+    void* zone = nullptr;
+};
 const VkPhysicalDeviceFeatures& Features();  // the ones enabled
 VkResolveModeFlags DepthResolveModes();  // (the device's supported ones)
 #endif

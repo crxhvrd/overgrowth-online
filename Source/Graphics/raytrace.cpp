@@ -36,11 +36,17 @@
 #include <Objects/terrainobject.h>
 
 #include <Threading/job_system.h>
+#include <Weather/meadow.h>
+#include <Weather/air.h>
+#include <Weather/sway.h>
+#include <Weather/winter.h>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <unordered_map>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <cmath>
 #include <cstring>
@@ -65,11 +71,14 @@ struct State {
     // this frame's [current] and last frame's; the mask the colour pass reads; what sizes
     // the penumbras
     TextureRef raw[2], history[2], mask, extra;
+    TextureRef full_depth;    // (last frame's as its colour pass left it: with the plants the prepass leaves out, for their shade)
+    bool full_there = false;  // (... kept)
     // GI's (rt_gi): its raw result and directions (NRD's input), what the colour pass reads
     // (REBLUR's SH0 and SH1)
     TextureRef gi_raw, gi_dir, gi_sh0, gi_sh1;
     bool gi_ready = false;
     bool gi_wanted = false;  // (rt_gi: the crowns' stand-ins are gathered)
+    bool reflections_wanted = false;  // (rt_reflections: what they shade things by is gathered)
     bool gi_rr = false;  // (this scene's GI is raw, for DLSS Ray Reconstruction: gi_raw and gi_dir)
     std::string gi_level;  // (the level the radiance cache holds: another empties it)
     std::vector<float> lights;  // (the scene's point lights in view, LightingPass::lights)
@@ -161,9 +170,11 @@ struct alignas(16) PlantInput {
     alignas(16) quaternion rotation;
     vec3 translation, scale, center;
     float radius, shake, time;
+    vec4 foot;  // (Weather::Foot)
+    float share;  // (EnvObject::RayShare)
 };
 
-PlantInput ReadPlant(EnvObject* eo) {
+PlantInput ReadPlant(EnvObject* eo, const vec3& eye) {
     PlantComponent* plant = eo->plant_component_.get();
     quaternion rotation = eo->GetRotation();
     float shake = 0.0f;
@@ -177,7 +188,13 @@ PlantInput ReadPlant(EnvObject* eo) {
         shake = 0.0f;  // (its draw's tint alpha -1: no shake)
     }
     return {rotation, eo->GetTranslation(), eo->GetScale(), eo->sphere_center_,
-            eo->sphere_radius_, shake, game_timer.GetRenderTime()};
+            eo->sphere_radius_, shake, game_timer.GetRenderTime(), eo->WindFoot(), eo->RayShare(eye)};
+}
+
+// Smaller about `foot`: a small thing far off leaves the rays' scene this way (EnvObject::RayShare)
+void Dwindle(float* t, float share, const vec3& foot) {
+    for (int k = 0; k < 12; ++k) t[k] *= share;
+    for (int k = 0; k < 3; ++k) t[12 + k] = foot[k] + (t[12 + k] - foot[k]) * share;
 }
 
 bool PreparePlant(const PlantInput& input, const VkRt::Surface& surface, const vec3& camera_pos,
@@ -191,6 +208,14 @@ bool PreparePlant(const PlantInput& input, const VkRt::Surface& surface, const v
     scale_mat.SetScale(scale);
     alignas(16) const mat4 transform = translation_mat * Mat4FromQuaternion(rotation) * scale_mat;
     memcpy(pose.transform, transform.entries, sizeof(pose.transform));
+    if (!surface.waterfall) {  // (the wind leans it: envobject.vert, WindLean)
+        const vec3 foot = transform * vec3(input.foot[0], input.foot[1], input.foot[2]);
+        const vec2 lean = Weather::Lean(foot, input.foot[3] * std::fabs(scale[1]), input.time, camera_pos);
+        Weather::LeanTransform(pose.transform, lean, foot[1]);
+        pose.lean[0] = lean[0];
+        pose.lean[1] = lean[1];
+        pose.lean[2] = foot[1];
+    }
     for (int i = 0; i < 3; ++i) {
         pose.scale[i] = scale[i];
         pose.translation[i] = translation[i];
@@ -200,8 +225,14 @@ bool PreparePlant(const PlantInput& input, const VkRt::Surface& surface, const v
     }
     pose.time = input.time;
     pose.shake = input.shake;
+    for (int i = 0; i < 3; ++i) {
+        pose.eye[i] = camera_pos[i];
+    }
     pose.scroll = surface.scroll;
     pose.waterfall = surface.waterfall;
+    if (input.share < 1.0f) {
+        Dwindle(pose.transform, input.share, transform * vec3(input.foot[0], input.foot[1], input.foot[2]));
+    }
     // (moved where the camera is near: farther, the wind's flutter is under a pixel)
     return distance(camera_pos, input.center) - input.radius < plant_range;
 }
@@ -230,9 +261,13 @@ void ModelBox(int model_id, const Model& model, vec3* min, vec3* max) {
 // (the gather walks every static mesh each frame: no string searches there)
 struct ShaderTraits {
     std::string shader;  // (the name it was read from: one that changed is read again)
-    bool invisible = false, alpha = false, metalness_pbr = false, plant = false, waterfall = false;
+    bool invisible = false, alpha = false, metalness_pbr = false, plant = false, waterfall = false, layered = false;
+    VkRt::Surface::NormalMap normals = VkRt::Surface::kObjectNormals;
     float scroll = 0.0f, emission = 0.0f;
+    int season_of = -1;  // (the gather its leaves' season was asked for: string searches, once a frame for all trees of a kind)
+    vec4 season;
 };
+int g_gathers = 0;
 const ShaderTraits& Traits(const ObjectFile* file) {
     static std::unordered_map<const ObjectFile*, ShaderTraits> cache;
     ShaderTraits& t = cache[file];
@@ -244,6 +279,10 @@ const ShaderTraits& Traits(const ObjectFile* file) {
         t.metalness_pbr = shader.find("#METALNESS_PBR") != std::string::npos;
         t.plant = shader.find("#PLANT") != std::string::npos;
         t.waterfall = shader.find("#WATERFALL") != std::string::npos;
+        t.layered = shader.find("#DETAILMAP4") != std::string::npos;
+        // (envobject.frag: a layered one's normal map is its model's unless #BASE_TANGENT; one that was turned as it was joined shows its corners')
+        const bool tangent = shader.find(t.layered ? "#BASE_TANGENT" : "#TANGENT") != std::string::npos;
+        t.normals = t.plant || shader.find("#TURNED") != std::string::npos ? VkRt::Surface::kNoNormals : tangent ? VkRt::Surface::kTangentNormals : VkRt::Surface::kObjectNormals;
         t.scroll = Scroll(shader);
         // (what glows: its colour is its emission, the point lights around it its light; as
         // bright as envobject.frag draws it: #MAGMA_FLOOR its colour * 16 by a mask and a
@@ -255,7 +294,64 @@ const ShaderTraits& Traits(const ObjectFile* file) {
                      : shader.find("#EMISSIVE") != std::string::npos   ? 1.0f
                                                                        : 0.0f;
     }
+    if (t.plant && t.season_of != g_gathers) {
+        t.season_of = g_gathers;
+        t.season = Weather::WinterLeaf(file->color_map);
+    }
     return t;
+}
+
+// ... and the rest of what it is drawn by, for reflections (rt_hit.glsl)
+void Shading(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surface) {
+    Textures* textures = Textures::Instance();
+    const auto of = [textures](const std::vector<TextureAssetRef>& refs) {
+        return refs.empty() || !refs[0].valid() ? 0 : textures->returnTexture(refs[0]);
+    };
+    if (traits.plant) {
+        surface.kind = VkRt::Surface::kLeaves;
+        const vec3 tint = eo->RtDisplayTint();
+        const vec4& season = traits.season;
+        for (int i = 0; i < 4; ++i) {
+            surface.material[i] = i == 3 ? 1.0f : 0.0f;  // (no turn: AddPlant)
+            surface.more[i] = season[i];
+        }
+        for (int i = 0; i < 3; ++i) {
+            surface.tint[i] = tint[i];
+        }
+        surface.weights = of(eo->translucency_texture_ref_);
+        return;
+    }
+    surface.normals = traits.normals;
+    surface.normal_map = of(eo->normal_texture_ref_);
+    for (int i = 0; i < 3; ++i) {
+        surface.material[i] = eo->pbr_material_[i];
+    }
+    if (traits.layered && eo->weight_map_ref_.valid()) {
+        surface.kind = VkRt::Surface::kLayered;
+        surface.weights = textures->returnTexture(eo->weight_map_ref_);
+        const GLuint array = textures->returnTexture(textures->getDetailColorArray());
+        const vec3 scale = eo->GetScale();
+        const float density = Models::Instance()->GetModel(eo->model_id_).texel_density;
+        const float size = std::max(scale[0], std::max(scale[1], scale[2])) / std::max(density, 1e-6f) * 0.15f;
+        float rough = 0.0f, reflects = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            surface.more[i] = i < (int)eo->ofr->m_detail_map_scale.size() ? size * eo->ofr->m_detail_map_scale[i] : 1.0f;  // (EnvObject::DrawInstances' detail scale)
+            if (i < (int)eo->detail_texture_color_indices_.size()) {
+                surface.layers[i].array = array;
+                surface.layers[i].slice = (int)eo->detail_texture_color_indices_[i];
+            }
+            rough += 0.25f * eo->pbr_layer_roughness_[i];
+            reflects += 0.25f * eo->pbr_layer_reflectance_[i];
+        }
+        surface.material[0] = rough;
+        surface.material[1] = 0.0f;
+        surface.material[2] = reflects;
+        return;
+    }
+    surface.kind = traits.metalness_pbr ? VkRt::Surface::kMade : VkRt::Surface::kThing;
+    if (eo->pbr_material_[3] > 0.0f && eo->ofr->pbr_map_texture.valid()) {
+        surface.weights = textures->returnTexture(eo->ofr->pbr_map_texture);
+    }
 }
 
 bool MeshSurface(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surface) {
@@ -284,22 +380,58 @@ bool MeshSurface(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surfa
     }
     surface.emission = traits.emission;
     surface.emitter = surface.emission > 0.0f;
+    if (s.reflections_wanted) {
+        Shading(eo, traits, surface);
+    }
     return true;
+}
+
+// A tree's wood leans with its leaves (envobject.vert #SWAYS): is this piece near enough to? (Of its middle: its foot is within 25 m)
+bool WoodSways(const vec3& at, const vec3& eye) {
+    const float within = Weather::kSwaysWithin + 25.0f;
+    return Weather::Blows() && distance_squared(at, eye) < within * within;
+}
+
+// Where a thing that isn't a plant stands for the rays: smaller far off, leaning if it is a tree's wood (any thread; lo, hi: its model's box)
+mat4 Leaning(EnvObject* eo, const vec3& lo, const vec3& hi, const vec3& eye, float time) {
+    mat4 transform = eo->GetTransform();
+    const float share = eo->RayShare(eye);
+    if (share < 1.0f) {
+        const vec3 middle = transform * ((lo + hi) * 0.5f), half = (hi - lo) * 0.5f;
+        const float down = std::fabs(transform.entries[1]) * half[0] + std::fabs(transform.entries[5]) * half[1] + std::fabs(transform.entries[9]) * half[2];
+        Dwindle(transform.entries, share, middle - vec3(0.0f, down, 0.0f));
+    }
+    if (eo->ofr->sways) {
+        const vec4& at = eo->WindFoot();
+        const vec3 foot = transform * vec3(at[0], at[1], at[2]);
+        Weather::LeanTransform(transform.entries, Weather::Lean(foot, at[3] * std::fabs(eo->GetScale()[1]), time, eye), foot[1]);
+    }
+    return transform;
+}
+
+void AddLeaning(EnvObject* eo, const Model& model, const vec3& eye, const VkRt::Surface& surface) {
+    vec3 lo, hi;
+    ModelBox(eo->model_id_, model, &lo, &hi);
+    VkRt::AddMesh(model, Leaning(eo, lo, hi, eye, game_timer.GetRenderTime()).entries, surface);
 }
 
 struct StaticScene {
     struct Group {
-        uint32_t sample = 0;
-        bool active = false, valid = false;
+        std::atomic<uint32_t> sample{0};  // (one of them)
+        std::atomic<bool> active{false};
+        bool valid = false;
     };
     using Key = std::tuple<int, const void*, const void*, const void*>;
     std::map<Key, Group> groups;
     struct Row {
         uint32_t index;
         Group* group;
+        bool sways;  // (a tree's wood: near the eye it moves with the wind)
+        vec3 at;
     };
     std::vector<Row> rows;
     std::vector<int> slot;
+    std::vector<std::vector<uint32_t>> leaving;
 
     void Remove(size_t i) {
         slot[rows[i].index] = -1;
@@ -311,7 +443,7 @@ struct StaticScene {
         VkRt::RemoveStaticMesh(i);
     }
 
-    void Begin(const std::vector<EnvObject*>& objects, RayVisibility& rays) {
+    void Begin(const std::vector<EnvObject*>& objects, RayVisibility& rays, const vec3& eye) {
         PROFILER_ZONE(g_profiler_ctx, "RT retain static meshes");
         if (!VkRt::BeginScene(rays.generation)) {
             rows.clear();
@@ -323,14 +455,27 @@ struct StaticScene {
         }
         rays.changes.clear();
         for (auto& g : groups) g.second.active = false;
-        for (size_t i = rows.size(); i-- > 0;) {
-            const Row& row = rows[i];
-            if (rays.visible[row.index] != 1) {
-                Remove(i);
-            } else {
-                row.group->active = true;
-                row.group->sample = row.index;
+        // (which go: by several threads; they are taken out one by one, the last first)
+        const size_t grain = 2048;
+        const bool blows = Weather::Blows();
+        leaving.resize((rows.size() + grain - 1) / grain);
+        Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)leaving.size(), 1, [&](int begin, int end) {
+            for (int n = begin; n < end; ++n) {
+                leaving[n].clear();
+                const size_t last = std::min(rows.size(), (n + 1) * grain);
+                for (size_t i = n * grain; i < last; ++i) {
+                    const Row& row = rows[i];
+                    if (rays.visible[row.index] != 1 || (row.sways && blows && WoodSways(row.at, eye))) {
+                        leaving[n].push_back((uint32_t)i);
+                    } else if (!row.group->active.load(std::memory_order_relaxed)) {
+                        row.group->sample.store(row.index, std::memory_order_relaxed);
+                        row.group->active.store(true, std::memory_order_relaxed);
+                    }
+                }
             }
+        });
+        for (size_t n = leaving.size(); n-- > 0;) {
+            for (size_t i = leaving[n].size(); i-- > 0;) Remove(leaving[n][i]);
         }
         bool changed = false;
         for (auto& g : groups) {
@@ -358,7 +503,7 @@ struct StaticScene {
         };
         Key key(obj->model_id_, obj->ofr.operator->(), texture(obj->texture_ref_), texture(obj->normal_texture_ref_));
         slot[index] = (int)rows.size();
-        rows.push_back({index, &groups[key]});
+        rows.push_back({index, &groups[key], obj->ofr->sways, obj->GetTranslation()});
     }
 };
 
@@ -407,7 +552,7 @@ void SubmitPlant(EnvObject* eo, const Model& model, const VkRt::PlantPose& pose,
         return;
     }
     const Model& other = Models::Instance()->GetModel(eo->gi_model_id_);
-    const vec3 at = eo->ofr->gi_offset + other.old_center - model.old_center;
+    const vec3 at = eo->ofr->gi_offset + other.old_center - Models::Instance()->GetModel(eo->model_id_).old_center;  // (`model` may be a crown's shape, CrownAt)
     float t[16];
     memcpy(t, pose.transform, sizeof(t));
     for (int i = 0; i < 3; ++i) {
@@ -415,11 +560,115 @@ void SubmitPlant(EnvObject* eo, const Model& model, const VkRt::PlantPose& pose,
     }
     VkRt::Surface solid = surface;
     solid.gi_only = true;
+    solid.weights = 0;  // (no reflection meets it)
     solid.double_sided = true;
     for (int i = 0; i < 3; ++i) {
         solid.tint[i] = eo->ofr->gi_tint[i];
     }
     VkRt::AddMesh(other, t, solid);
+}
+
+// A generated tree's crown as its draw has it at this distance (envobject.vert, CrownPoint): its clusters of leaves go one by one while the
+// rest grow. The rays met every leaf up to where the next version takes over, and then that version's: the crown's own shade stepped there, and
+// lay beside its leaves before (user 12-23). A shape for each 15 % fewer clusters, shared by all trees of the kind: with the eye they change
+// every 8 % of the distance, each tree in its own time
+constexpr float kCrownStep = 1.15f;
+constexpr int kCrownShapes = 26;
+
+std::unique_ptr<Model> CrownShape(const Model& model, const ObjectFile& file, float share) {
+    std::unique_ptr<Model> out(new Model);
+    share = std::min(file.crown_share / 1.3f, share);
+    const float leaf = share < 0.769f ? 1.111f * share : 0.8545f + (1.0f - 0.8545f) * (share - 0.769f) / 0.231f;
+    float pulled[2], grown[2];
+    for (int i = 0; i < 2; ++i) {
+        const float spread = file.crown_spread[i], in = std::max(0.25f, 1.0f - (1.0f / leaf - 1.0f) * spread);
+        const float all = std::sqrt((1.0f + spread) / (in + spread / leaf));
+        pulled[i] = std::sqrt(in) * all / file.crown_by[2 + i];
+        grown[i] = all / (file.crown_by[i] * std::sqrt(leaf));
+    }
+    const size_t count = model.vertices.size() / 3;
+    const bool normals = model.normals.size() >= count * 3, uvs = model.tex_coords.size() >= count * 2;
+    std::vector<uint32_t> now(count, ~0u);
+    for (size_t f = 0; f + 2 < model.faces.size(); f += 3) {
+        float there[3];
+        bool seen = false;
+        for (int k = 0; k < 3; ++k) {
+            const float order = std::floor(model.aux[model.faces[f + k] * 3 + 2] / 4096.0f);
+            const float t = std::max(0.0f, std::min(1.0f, (1.3f * share - (order + 0.5f) / file.crown_clusters) / (0.3f * share)));
+            there[k] = t * t * (3.0f - 2.0f * t);
+            seen = seen || there[k] > 0.05f;
+        }
+        if (!seen) continue;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t v = model.faces[f + k];
+            if (now[v] == ~0u) {
+                now[v] = (uint32_t)(out->vertices.size() / 3);
+                const float x = model.aux[v * 3 + 1], y = model.aux[v * 3 + 2], row = std::floor(x / 4096.0f), order = std::floor(y / 4096.0f);
+                const float cell[3] = {x - 4096.0f * row, row, y - 4096.0f * order};
+                for (int i = 0; i < 3; ++i) {
+                    const int up = i == 1 ? 1 : 0;
+                    const float middle = model.crown_box[i] + model.crown_box[3] * cell[i];
+                    out->vertices.push_back(file.crown_heart[i] + (middle - file.crown_heart[i]) * pulled[up] + (model.vertices[v * 3 + i] - middle) * there[k] * grown[up]);
+                    out->aux.push_back(i == 0 ? model.aux[v * 3] : 0.0f);
+                    if (normals) out->normals.push_back(model.normals[v * 3 + i]);
+                    if (uvs && i < 2) out->tex_coords.push_back(model.tex_coords[v * 2 + i]);
+                }
+            }
+            out->faces.push_back(now[v]);
+        }
+    }
+    return out;
+}
+
+// Which of them it has from there (any thread once it was asked on the main one), 0: the whole crown
+int CrownShapeFrom(const EnvObject* eo, const Model& model, const vec3& eye) {
+    const ObjectFile& file = *eo->ofr;
+    if (file.crown_clusters <= 0 || !EnvObject::crown_thins || !EnvObject::hide_small || model.crown_box[3] <= 0.0f || model.aux.size() < model.vertices.size()) {
+        return 0;
+    }
+    struct From {
+        float at[kCrownShapes] = {};  // (squared, the distance each takes over at)
+        From() {
+            for (int i = 1; i < kCrownShapes; ++i) {
+                const float d = 50.0f * std::pow(kCrownStep, (i - 0.5f) / 1.85f);
+                at[i] = d * d;
+            }
+        }
+    };
+    static const From from;
+    const float d = distance_squared(eo->sphere_center_, eye + EnvObject::lod_shift);
+    const int shape = (int)(std::upper_bound(from.at + 1, from.at + kCrownShapes, d) - from.at) - 1;
+    return std::max(0, std::min(std::min(shape, kCrownShapes - 1), (int)std::ceil(std::log(1.0f / std::max(0.03f, file.crown_least)) / std::log(kCrownStep))));
+}
+
+const Model& CrownModel(const EnvObject* eo, const Model& model, int shape) {
+    const ObjectFile& file = *eo->ofr;
+    if (shape <= 0) {
+        return model;
+    }
+    struct Kind {
+        std::string path;
+        size_t vertices = 0;
+        std::unique_ptr<Model> shapes[kCrownShapes];
+    };
+    static std::unordered_map<int, Kind> kinds;
+    Kind& kind = kinds[eo->model_id_];
+    if (kind.path != model.path || kind.vertices != model.vertices.size()) {  // (another model has its number now)
+        for (auto& s : kind.shapes) s.reset();
+        kind.path = model.path;
+        kind.vertices = model.vertices.size();
+    }
+    std::unique_ptr<Model>& made = kind.shapes[shape];
+    if (!made) {
+        PROFILER_ZONE(g_profiler_ctx, "RT crown shape");
+        made = CrownShape(model, file, std::max(file.crown_least, std::pow(kCrownStep, -(float)shape)));
+        made->path = model.path + "@" + std::to_string(shape);
+    }
+    return made->faces.empty() ? model : *made;
+}
+
+const Model& CrownAt(const EnvObject* eo, const Model& model, const vec3& eye) {
+    return CrownModel(eo, model, CrownShapeFrom(eo, model, eye));
 }
 
 // Keep the submission list small for ordinary props. Only deformed meshes
@@ -458,7 +707,8 @@ void GatherMoving(const std::vector<EnvObject*>& meshes, Models* models, const v
         if (traits.plant || traits.waterfall) {
             if (count == plants.size()) plants.emplace_back();
             draw.plant = (int)count;
-            plants[count++].input = ReadPlant(eo);
+            plants[count++].input = ReadPlant(eo, eye);
+            draw.model = &CrownAt(eo, model, eye);
         }
         draws.push_back(draw);
     }
@@ -487,18 +737,292 @@ void GatherMoving(const std::vector<EnvObject*>& meshes, Models* models, const v
             const PlantWork& p = plants[draw.plant];
             SubmitPlant(draw.object, *draw.model, p.pose, draw.surface, p.deform);
         } else {
-            VkRt::AddMesh(*draw.model, draw.object->GetTransform().entries, draw.surface);
+            AddLeaning(draw.object, *draw.model, eye, draw.surface);
         }
+    }
+}
+
+// What moves (leaning trees, plants past the reach of their flutter, small things on their way out) by several threads: thousands of things of
+// a few dozen kinds, each of which was looked up anew (4 ms of a landscape's 12 on the main thread, 12-23). A kind is what they share: it is
+// made ready on the main thread once a scene, then every thread places its own things
+struct RayKind {
+    // (what tells one from another)
+    const ObjectFile* file;
+    int model_id, gi_model_id;
+    const TextureAsset *texture, *normals, *through, *weights;
+    // (as of this scene)
+    EnvObject* sample;
+    const Model* model;
+    vec3 lo, hi, gi_offset;
+    float layer_size[4];  // (a layered one's detail scales for each metre of its own scale)
+    bool plant, slow, moves, tinted, layered, stands;
+    uint32_t wanted = 0;  // (crown shapes in this scene, a bit each)
+    bool ready = false;   // (made ready for this scene)
+    VkRt::Prepared shapes[kCrownShapes], stand_in;
+
+    static const TextureAsset* First(const std::vector<TextureAssetRef>& refs) {
+        return refs.empty() || !refs.front().valid() ? nullptr : refs.front().operator->();
+    }
+    bool Is(const EnvObject* eo) const {
+        return file == eo->ofr.operator->() && model_id == eo->model_id_ && gi_model_id == eo->gi_model_id_ && texture == First(eo->texture_ref_) &&
+               normals == First(eo->normal_texture_ref_) && through == First(eo->translucency_texture_ref_) &&
+               weights == (eo->weight_map_ref_.valid() ? eo->weight_map_ref_.operator->() : nullptr);
+    }
+};
+static_assert(kCrownShapes <= 32, "RayKind::wanted");
+
+struct RayKinds {
+    uint64_t generation = 0;
+    std::vector<std::unique_ptr<RayKind>> kinds;
+    std::map<std::tuple<const void*, int, int, const void*, const void*, const void*, const void*>, int> known;
+    std::vector<int> of;  // (each mesh's)
+
+    void Read(RayKind& k) {  // (its traits; they change when a shader is loaded anew)
+        const ShaderTraits& traits = Traits(k.file);
+        k.plant = traits.plant;
+        k.slow = traits.waterfall || traits.emission > 0.0f || traits.invisible;
+        k.moves = traits.plant || k.slow;
+        k.tinted = traits.plant ? s.reflections_wanted : !traits.alpha;
+        k.layered = s.reflections_wanted && traits.layered && !traits.plant && k.weights;
+        k.ready = false;
+        k.wanted = 0;
+    }
+
+    void Begin(uint64_t scene_generation, size_t count) {
+        if (generation != scene_generation || of.size() != count) {
+            generation = scene_generation;
+            kinds.clear();
+            known.clear();
+            of.assign(count, -1);
+        }
+        for (auto& k : kinds) Read(*k);
+    }
+
+    int Find(EnvObject* eo) {
+        const auto weights = eo->weight_map_ref_.valid() ? eo->weight_map_ref_.operator->() : nullptr;
+        const auto key = std::make_tuple((const void*)eo->ofr.operator->(), eo->model_id_, eo->gi_model_id_, (const void*)RayKind::First(eo->texture_ref_),
+                                         (const void*)RayKind::First(eo->normal_texture_ref_), (const void*)RayKind::First(eo->translucency_texture_ref_), (const void*)weights);
+        auto it = known.find(key);
+        if (it != known.end()) return it->second;
+        std::unique_ptr<RayKind> k(new RayKind());
+        k->file = eo->ofr.operator->();
+        k->model_id = eo->model_id_;
+        k->gi_model_id = eo->gi_model_id_;
+        k->texture = RayKind::First(eo->texture_ref_);
+        k->normals = RayKind::First(eo->normal_texture_ref_);
+        k->through = RayKind::First(eo->translucency_texture_ref_);
+        k->weights = weights;
+        k->sample = eo;
+        k->model = &Models::Instance()->GetModel(eo->model_id_);
+        ModelBox(eo->model_id_, *k->model, &k->lo, &k->hi);
+        eo->WindFoot();
+        Read(*k);
+        kinds.push_back(std::move(k));
+        return known[key] = (int)kinds.size() - 1;
+    }
+
+    void Ready(RayKind& k) {
+        EnvObject* eo = k.sample;
+        const ShaderTraits& traits = Traits(k.file);
+        Models* models = Models::Instance();
+        k.model = &models->GetModel(k.model_id);
+        VkRt::Surface surface;
+        k.stands = false;
+        for (auto& p : k.shapes) p.ok = false;
+        k.stand_in.ok = false;
+        k.ready = true;
+        if (!MeshSurface(eo, traits, surface)) return;
+        const vec3 scale = eo->GetScale();
+        const float most = std::max(scale[0], std::max(scale[1], scale[2]));
+        for (int i = 0; i < 4; ++i) k.layer_size[i] = surface.more[i] / std::max(most, 1e-6f);
+        k.layered = k.layered && surface.kind == VkRt::Surface::kLayered;
+        if (k.plant) {  // (AddPlant)
+            surface.double_sided = true;
+            if (s.gi_wanted && surface.alpha_tested && k.gi_model_id != -1) {  // (SubmitPlant's stand-in)
+                const Model& other = models->GetModel(k.gi_model_id);
+                VkRt::Surface solid = surface;
+                solid.gi_only = true;
+                solid.weights = 0;
+                for (int i = 0; i < 3; ++i) solid.tint[i] = k.file->gi_tint[i];
+                VkRt::Prepare(other, solid, &k.stand_in);
+                k.stands = k.stand_in.ok;
+                surface.no_gi = k.stands;
+                k.gi_offset = k.file->gi_offset + other.old_center - k.model->old_center;
+            }
+        }
+        for (int i = 0; i < kCrownShapes; ++i) {
+            if (k.wanted >> i & 1u) VkRt::Prepare(CrownModel(eo, *k.model, i), surface, &k.shapes[i]);
+        }
+    }
+};
+
+struct RayRange {
+    struct Thing {
+        EnvObject* object;
+        const RayKind* kind;
+        int shape;
+    };
+    std::vector<uint32_t> unknown;    // (of a kind not met yet)
+    std::vector<uint32_t> entering;   // (stands still: into the retained scene)
+    std::vector<EnvObject*> slow;     // (GatherMoving's: what glows, what flutters near the eye)
+    std::vector<Thing> things;
+    std::vector<uint32_t> wanted;     // (by kind: crown shapes)
+    size_t rows = 0, first = 0;
+};
+
+// Everything the rays meet of the meshes that isn't in the retained scene yet
+void GatherRest(const std::vector<EnvObject*>& meshes, const RayVisibility& rays, StaticScene& cache, const vec3& eye, float plant_range, Models* models) {
+    static RayKinds kinds;
+    static std::vector<RayRange> ranges;
+    static std::vector<EnvObject*> slow;
+    kinds.Begin(rays.generation, meshes.size());
+    slow.clear();
+    const size_t grain = 1024;
+    ranges.resize((meshes.size() + grain - 1) / grain);
+    const bool blows = Weather::Blows();
+    auto sort = [&](RayRange& r, uint32_t i) {
+        EnvObject* eo = meshes[i];
+        const int id = kinds.of[i];
+        const RayKind& k = *kinds.kinds[id];
+        if (k.slow) {
+            r.slow.push_back(eo);
+        } else if (!k.moves && rays.visible[i] != 2 && !(blows && k.file->sways && WoodSways(eo->GetTranslation(), eye))) {
+            r.entering.push_back(i);
+        } else if (k.plant && distance(eye, eo->sphere_center_) - eo->sphere_radius_ < plant_range) {
+            r.slow.push_back(eo);
+        } else {
+            const int shape = k.plant ? CrownShapeFrom(eo, *k.model, eye) : 0;
+            r.things.push_back({eo, &k, shape});
+            if (r.wanted.size() <= (size_t)id) r.wanted.resize(id + 1);
+            r.wanted[id] |= 1u << shape;
+        }
+    };
+    {
+        PROFILER_ZONE(g_profiler_ctx, "RT entering meshes");
+        Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)ranges.size(), 1, [&](int begin, int end) {
+            for (int n = begin; n < end; ++n) {
+                RayRange& r = ranges[n];
+                r.unknown.clear();
+                r.entering.clear();
+                r.slow.clear();
+                r.things.clear();
+                r.wanted.clear();
+                const size_t last = std::min(meshes.size(), (n + 1) * grain);
+                for (size_t i = n * grain; i < last; ++i) {
+                    if (!rays.visible[i] || cache.slot[i] >= 0) continue;
+                    if (kinds.of[i] < 0 || !kinds.kinds[kinds.of[i]]->Is(meshes[i])) {
+                        r.unknown.push_back((uint32_t)i);
+                    } else {
+                        sort(r, (uint32_t)i);
+                    }
+                }
+            }
+        });
+        for (RayRange& r : ranges) {
+            for (uint32_t i : r.unknown) {
+                kinds.of[i] = kinds.Find(meshes[i]);
+                sort(r, i);
+            }
+            for (uint32_t i : r.entering) {
+                EnvObject* eo = meshes[i];
+                VkRt::Surface surface;
+                if (MeshSurface(eo, Traits(eo->ofr.operator->()), surface)) cache.Add(i, eo, models->GetModel(eo->model_id_), surface);
+            }
+            slow.insert(slow.end(), r.slow.begin(), r.slow.end());
+        }
+        VkRt::FinishStaticMeshes();
+    }
+    PROFILER_ZONE(g_profiler_ctx, "RT moving meshes and emitters");
+    GatherMoving(slow, models, eye, plant_range);
+    for (RayRange& r : ranges) {
+        for (size_t k = 0; k < r.wanted.size(); ++k) kinds.kinds[k]->wanted |= r.wanted[k];
+        for (const RayRange::Thing& t : r.things) const_cast<RayKind*>(t.kind)->sample = t.object;
+    }
+    {
+        PROFILER_ZONE(g_profiler_ctx, "RT prepare kinds");
+        for (auto& k : kinds.kinds) {
+            if (k->wanted) kinds.Ready(*k);
+        }
+    }
+    size_t rows = 0;
+    for (RayRange& r : ranges) {
+        r.rows = 0;
+        for (const RayRange::Thing& t : r.things) r.rows += t.kind->stands ? 2 : 1;
+        r.first = rows;
+        rows += r.rows;
+    }
+    if (!rows) return;
+    const size_t first = VkRt::Reserve(rows);
+    const float now = game_timer.GetRenderTime();
+    {
+        PROFILER_ZONE(g_profiler_ctx, "RT place meshes");
+        Jobs::ParallelFor(Jobs::JobCategory::RayTracing, (int)ranges.size(), 1, [&](int begin, int end) {
+            for (int n = begin; n < end; ++n) {
+                size_t row = first + ranges[n].first;
+                for (const RayRange::Thing& t : ranges[n].things) {
+                    const RayKind& k = *t.kind;
+                    EnvObject* eo = t.object;
+                    const vec3 tint = eo->GetDisplayTint();
+                    const float* own_tint = k.tinted ? &tint[0] : nullptr;
+                    if (!k.plant) {
+                        const vec3 scale = eo->GetScale();
+                        const float most = std::max(scale[0], std::max(scale[1], scale[2]));
+                        const float more[4] = {k.layer_size[0] * most, k.layer_size[1] * most, k.layer_size[2] * most, k.layer_size[3] * most};
+                        VkRt::Put(row++, k.shapes[0], Leaning(eo, k.lo, k.hi, eye, now).entries, own_tint, k.layered ? more : nullptr);
+                        continue;
+                    }
+                    alignas(16) VkRt::PlantPose pose;
+                    PreparePlant(ReadPlant(eo, eye), VkRt::Surface(), eye, plant_range, pose);
+                    VkRt::Put(row++, k.shapes[t.shape], pose.transform, own_tint, nullptr);
+                    if (k.stands) {
+                        float at[16];
+                        memcpy(at, pose.transform, sizeof(at));
+                        for (int i = 0; i < 3; ++i) {
+                            at[12 + i] += at[i] * k.gi_offset[0] + at[4 + i] * k.gi_offset[1] + at[8 + i] * k.gi_offset[2];
+                        }
+                        VkRt::Put(row++, k.stand_in, at, nullptr, nullptr);
+                    }
+                }
+            }
+        });
+    }
+    static const bool check = std::getenv("OGMP_RT_CHECK") != nullptr;  // (each made the old way too, one after another, and compared)
+    if (check) {
+        static std::vector<EnvObject*> all;
+        all.clear();
+        for (const RayRange& r : ranges) {
+            for (const RayRange::Thing& t : r.things) all.push_back(t.object);
+        }
+        const size_t second = VkRt::SceneInstances();
+        GatherMoving(all, models, eye, plant_range);
+        const int wrong = VkRt::CompareRows(first, rows, second);
+        static int told = 0, scenes = 0;
+        if ((wrong && told++ < 20) || ++scenes % 300 == 1) LOGI << "RT check: " << rows << " rows, " << wrong << " not as the old way" << std::endl;
     }
 }
 
 // Pack bounded windows directly into the destination. Each chunk writes at
 // most its input length. Slide the surviving prefixes left in source order.
 // No atomic budget: a later chunk can never displace an earlier blade.
+// How much of a thin plant is still drawn (envobject.vert, `going`): its rays' one is as much smaller, or the shade of blades that are gone
+// lay on the grass as black specks where the cards take over (user 12-23). `gone`: where the last of them ends, 0: not such a plant
+static float GrassThere(float embed, float d, float gone) {
+    if (gone <= 0.0f) return 1.0f;
+    const float x = std::max(0.0f, std::min(1.0f, (d / gone - 0.8f) * 5.0f));
+    return std::max(0.0f, 1.0f - std::max(x * x * (3.0f - 2.0f * x), -std::min(embed, 0.0f)));
+}
+
+// The draw has a model's lowest point at its place, BatchModel::Create moves it there: the rays' copy as well (strewn stones lay up to 6 cm
+// off theirs, their light traced from inside them: black, 12-24)
+static void StandOn(float* m, float floor) {
+    for (int k = 0; k < 3; ++k) m[12 + k] -= m[4 + k] * floor;
+}
+
 size_t PackGrass(const std::vector<mat4>& transforms, const std::vector<DetailInstance>& instances,
-                 const vec3& camera_pos, float range, float height, float limit, size_t budget,
+                 const vec3& camera_pos, float from, float range, float height, float floor, float limit, float gone, bool bends, float stands, const SnowGround& snow, size_t budget,
                  std::vector<float>& packed) {
     constexpr size_t grain = 512, window = 65536;
+    const float now = game_timer.GetRenderTime();
     size_t counts[window / grain];
     size_t used = 0;
     for (size_t first = 0; first < transforms.size() && used < budget;) {
@@ -516,10 +1040,15 @@ size_t PackGrass(const std::vector<mat4>& transforms, const std::vector<DetailIn
                     const mat4& t = transforms[i];
                     const vec3 origin(t.entries[12], t.entries[13], t.entries[14]);
                     const float d = distance(origin, camera_pos);
-                    if (d > range) continue;
-                    const float sink = std::max(instances[i].embed, limit ? d / limit : 0.0f) * height * instances[i].height_scale;
+                    if (d > range || d <= from) continue;
+                    const float left = GrassThere(instances[i].embed, d, gone) * (bends ? Weather::BladeLeft(snow, origin[0], origin[2], stands) : 1.0f);
+                    if (left <= 0.05f) continue;
+                    const float sink = std::max(instances[i].embed, limit ? DetailObjectSurface::SinkAt(d / limit) : 0.0f) * height * instances[i].height_scale;
                     float* out = dst + (start + count++) * 16;
                     memcpy(out, t.entries, sizeof(float) * 16);
+                    for (int k = 0; left < 1.0f && k < 12; ++k) out[k] *= left;
+                    if (bends) Weather::LeanBlade(out, Weather::BladeLean(origin, now));
+                    StandOn(out, floor);
                     out[13] -= sink;
                 }
                 counts[r] = count;
@@ -546,7 +1075,9 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     PROFILER_ZONE(g_profiler_ctx, "RT gather scene");
     const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
     s.emitters.clear();
+    ++g_gathers;
     s.gi_wanted = config["rt_gi"].toNumber<bool>();
+    s.reflections_wanted = config["rt_reflections"].toNumber<bool>();
     Models* models = Models::Instance();
     const auto& meshes = scenegraph->visible_static_meshes_;
     RayVisibility* rays = scenegraph->CullRays(camera_pos);
@@ -557,17 +1088,20 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     const bool classify = jobs && meshes.size() >= (rays ? 8192u : 1024u);
     static std::vector<MeshRange> ranges;
     if (rays) {
-        cache.Begin(meshes, *rays);
+        cache.Begin(meshes, *rays, camera_pos);
     } else {
         VkRt::BeginScene();
     }
-    if (rays || classify) {
+    const bool together = rays && jobs;
+    if (together) {
+        GatherRest(meshes, *rays, cache, camera_pos, plant_range, models);
+    } else if (rays || classify) {
         PROFILER_ZONE(g_profiler_ctx, "RT entering meshes");
         if (classify) SelectMeshes(meshes, rays, cache, camera_pos, ranges);
         auto enter = [&](uint32_t i) {
             EnvObject* eo = meshes[i];
             const ShaderTraits& traits = Traits(eo->ofr.operator->());
-            if (rays->visible[i] == 2 || traits.plant || traits.waterfall || traits.emission > 0) {
+            if (rays->visible[i] == 2 || traits.plant || traits.waterfall || traits.emission > 0 || (eo->ofr->sways && WoodSways(eo->GetTranslation(), camera_pos))) {
                 moving.push_back(eo);
             } else {
                 VkRt::Surface surface;
@@ -588,7 +1122,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
         }
         if (rays) VkRt::FinishStaticMeshes();
     }
-    {
+    if (!together) {
         PROFILER_ZONE(g_profiler_ctx, "RT moving meshes and emitters");
         const bool selected = rays || classify;
         if (jobs && selected && moving.size() >= 128) {
@@ -609,10 +1143,10 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 }
                 if (traits.plant || traits.waterfall) {
                     alignas(16) VkRt::PlantPose pose;
-                    const bool deform = PreparePlant(ReadPlant(eo), surface, camera_pos, plant_range, pose);
-                    SubmitPlant(eo, model, pose, surface, deform);
+                    const bool deform = PreparePlant(ReadPlant(eo, camera_pos), surface, camera_pos, plant_range, pose);
+                    SubmitPlant(eo, CrownAt(eo, model, camera_pos), pose, surface, deform);
                 } else {
-                    VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+                    AddLeaning(eo, model, camera_pos, surface);
                 }
             }
         }
@@ -630,6 +1164,24 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                 if (to->terrain_.color_texture_ref.valid()) {
                     surface.texture = Textures::Instance()->returnTexture(to->terrain_.color_texture_ref);
                 }
+                if (s.reflections_wanted) {
+                    Textures* textures = Textures::Instance();
+                    const Terrain& land = to->terrain_;
+                    surface.kind = VkRt::Surface::kLand;
+                    if (land.normal_map_ref.valid()) {
+                        surface.normals = VkRt::Surface::kWorldNormals;
+                        surface.normal_map = textures->returnTexture(land.normal_map_ref);
+                    }
+                    if (land.detail_texture_weights.valid() && land.detail_texture_ref.valid()) {
+                        surface.weights = textures->returnTexture(land.detail_texture_weights);
+                        for (int i = 0; i < 4; ++i) {
+                            surface.layers[i].array = textures->returnTexture(land.detail_texture_ref);
+                            surface.layers[i].slice = i;
+                        }
+                    }
+                    surface.material[0] = 0.25f * (land.pbr_layer_roughness[0] + land.pbr_layer_roughness[1] + land.pbr_layer_roughness[2] + land.pbr_layer_roughness[3]);
+                    surface.material[2] = 0.25f * (land.pbr_layer_reflectance[0] + land.pbr_layer_reflectance[1] + land.pbr_layer_reflectance[2] + land.pbr_layer_reflectance[3]);
+                }
                 VkRt::AddMesh(*model, identity.entries, surface);  // (in world space already)
             }
         } else if (obj->GetType() == _item_object) {
@@ -639,36 +1191,41 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             if (io->ColorTextureRef().valid()) {
                 surface.texture = Textures::Instance()->returnTexture(io->ColorTextureRef());
             }
+            surface.kind = VkRt::Surface::kMade;
+            surface.material[0] = 0.45f;
             VkRt::AddMesh(models->GetModel(io->model_id()), transform.entries, surface);
         }
     }
     // Grass and the other detail objects (rt_grass): the instances this frame draws, within
     // rt_grass_range, as alpha-tested cards that shadow, occlude and bounce light. Each sunk
     // into the ground as its draw sinks it (envobject.vert: by its embedding, or more as it
-    // fades out with the distance); the wind's sway left out
+    // fades out with the distance) and leant as the wind bends it
     if (config["rt_grass"].toNumber<bool>()) {
         PROFILER_ZONE(g_profiler_ctx, "RT gather grass");
         const float range = std::max(0.0f, config["rt_grass_range"].toNumber<float>());
         const size_t most = (size_t)std::max(0, config["rt_grass_max"].toNumber<int>());
+        // (farther than its shadows go, for reflections: a shore's grass stood on the other side of the water and not in it)
+        const float seen_range = s.reflections_wanted ? std::max(range, config["rt_grass_seen"].toNumber<float>()) : range;
         size_t added = 0;
-        auto add_surface = [&](DetailObjectSurface* dos) {
+        const Terrain* ground = nullptr;
+        auto add_part = [&](DetailObjectSurface* dos, float from, float range, bool loose) {
             const std::vector<mat4>& transforms = dos->DrawnTransforms();
             const std::vector<DetailInstance>& instances = dos->DrawnInstances();
             const TextureRef color = dos->ColorTexture();
-            if (dos->RtLeftOut()) {
-                return;  // (thin blades in one mesh, or a big plant that sways far: its Draw says why)
-            }
             if (transforms.empty() || transforms.size() != instances.size() || !color.valid() || dos->DetailModelId() < 0 || added >= most) {
                 return;
             }
             const float height = dos->BatchHeight();
+            const float gone = loose && dos->IsPlant() ? dos->GoneDistance() : 0.0f;
+            const bool bends = dos->IsPlant() && (Weather::Blows() || Weather::Meadow()[3] > 0.0f || Weather::Now().look > 0.0f || dos->Stands() < 1.0f || scenegraph->sky->snow.Lies());  // (as it is drawn: a blade the rays didn't find where it was drawn was lit as ground, user 12-22)
+            const float now = game_timer.GetRenderTime();
             const float* matrices;
             size_t count;
             {
                 PROFILER_ZONE(g_profiler_ctx, "RT pack grass");
                 if (jobs && transforms.size() >= 2048 && most - added >= 1024) {
                     static std::vector<float> packed;
-                    count = PackGrass(transforms, instances, camera_pos, range, height, dos->SinkDistanceLimit(), most - added, packed);
+                    count = PackGrass(transforms, instances, camera_pos, from, range, height, dos->BatchFloor(), dos->SinkDistanceLimit(), gone, bends, dos->Stands(), scenegraph->sky->snow, most - added, packed);
                     matrices = packed.data();
                 } else {
                     s.grass.clear();
@@ -676,12 +1233,20 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
                         const mat4& t = transforms[i];
                         const vec3 origin(t.entries[12], t.entries[13], t.entries[14]);
                         const float d = distance(origin, camera_pos);
-                        if (d > range) {
+                        const float left = GrassThere(instances[i].embed, d, gone) * (bends && d <= range ? Weather::BladeLeft(scenegraph->sky->snow, origin[0], origin[2], dos->Stands()) : 1.0f);
+                        if (d > range || d <= from || left <= 0.05f) {
                             continue;
                         }
                         const float sink = std::max(instances[i].embed, dos->DistanceSink(d)) * height * instances[i].height_scale;  // (as the draw sinks it)
                         const size_t at = s.grass.size();
                         s.grass.insert(s.grass.end(), t.entries, t.entries + 16);
+                        for (size_t k = at; left < 1.0f && k < at + 12; ++k) {
+                            s.grass[k] *= left;
+                        }
+                        if (bends) {
+                            Weather::LeanBlade(&s.grass[at], Weather::BladeLean(origin, now));
+                        }
+                        StandOn(&s.grass[at], dos->BatchFloor());
                         s.grass[at + 13] -= sink;
                     }
                     count = s.grass.size() / 16;
@@ -693,20 +1258,54 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             }
             VkRt::Surface surface;
             surface.texture = Textures::Instance()->returnTexture(color);
-            surface.alpha_tested = true;
+            // (a strewn stone near by as any rock: as grass it let 0.42 of the sun through, faded out from 15 m and shut no ambient light out
+            // about it, user 12-24. Past the prepass' range the screen's own shade does it: rt_shadow.comp's PlantShade)
+            const bool stone = dos->Stone() && !loose;
+            surface.alpha_tested = !stone && !dos->Solid();
             surface.double_sided = true;
-            surface.grass = true;
+            surface.grass = !stone;
+            surface.loose = loose;
+            if (s.reflections_wanted) {
+                const vec4 average = dos->AverageColor();
+                surface.kind = VkRt::Surface::kGrass;
+                for (int i = 0; i < 4; ++i) {
+                    surface.more[i] = average[i];
+                }
+                surface.material[0] = height;
+                surface.material[1] = dos->Overbright();
+                surface.material[2] = dos->IsPlant() ? (dos->IsLeafy() ? 2.0f : 1.0f) : 0.0f;  // (rt_hit.glsl)
+                if (ground != nullptr && dos->BaseColorTexture().valid()) {
+                    surface.weights = Textures::Instance()->returnTexture(dos->BaseColorTexture());
+                    surface.land = 1.0f / ground->Wide();
+                }
+            }
             VkRt::AddMeshInstances(models->GetModel(dos->DetailModelId()), matrices, count, surface);
             added += count;
+        };
+        const Terrain* on = nullptr;
+        auto add_surface = [&](DetailObjectSurface* dos) {
+            if (dos->RtFiller()) {
+                return;
+            }
+            // (thin blades in one mesh, or a big plant that sways far, and what is past the prepass' own: DetailObjectSurface::Draw says why)
+            ground = on;
+            if (!dos->RtLeftOut()) {
+                add_part(dos, -1.0f, range, false);
+            }
+            if (dos->RtLeftOut() || seen_range > range) {
+                add_part(dos, dos->RtLeftOut() ? -1.0f : range, seen_range, true);
+            }
         };
         for (Object* obj : scenegraph->terrain_objects_) {
             if (!obj->enabled_) {
                 continue;
             }
             if (obj->GetType() == _terrain_type) {
-                for (DetailObjectSurface* dos : static_cast<TerrainObject*>(obj)->terrain_.detail_object_surfaces) {
+                on = &static_cast<TerrainObject*>(obj)->terrain_;
+                for (DetailObjectSurface* dos : on->detail_object_surfaces) {
                     add_surface(dos);
                 }
+                on = nullptr;
             }
         }
         for (EnvObject* eo : rays ? rays->details : meshes) {
@@ -1077,6 +1676,8 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
         }
         s.mask = MakeTarget(width, height, GL_RGBA32F, GL_RGBA, "RT::Lighting");
         s.extra = MakeTarget(width, height, GL_RG16F, GL_RG, "RT::Penumbra");
+        s.full_depth = TextureRef();
+        s.full_there = false;
         s.gi_raw = TextureRef();
         s.gi_dir = TextureRef();
         s.gi_sh0 = TextureRef();
@@ -1122,7 +1723,12 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     if (has_history) {
         const mat4 reprojection = s.prev_proj_view * inv;
         memcpy(p.reprojection, reprojection.entries, sizeof(p.reprojection));
+        if (s.full_there) {
+            p.full_depth_prev = textures->returnTexture(s.full_depth);
+            memcpy(p.to_prev, s.prev_proj_view.entries, sizeof(p.to_prev));
+        }
     }
+    s.full_there = false;
     p.denoise = config["rt_denoise"].toNumber<bool>();
     p.camera[0] = camera_pos[0];
     p.camera[1] = camera_pos[1];
@@ -1140,6 +1746,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     p.sun_rays = config["rt_shadows"].toNumber<bool>() ? std::max(1, std::min(64, config["rt_shadow_rays"].toNumber<int>())) : 0;
     p.ao_rays = config["rt_ao"].toNumber<bool>() ? std::max(1, std::min(64, config["rt_ao_rays"].toNumber<int>())) : 0;
     p.ao_range = std::max(0.05f, std::min(20.0f, config["rt_ao_range"].toNumber<float>()));
+    p.sand = scenegraph->sky != NULL && scenegraph->sky->sand.Lies();
     p.frame = s.frame++;
     p.bias = std::max(0.0f, config["rt_shadow_bias"].toNumber<float>());
     p.time = game_timer.GetRenderTime();
@@ -1153,6 +1760,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     }
     if (p.nrd) {
         p.sun_rays = std::min(p.sun_rays, 1);  // (SIGMA: one ray a pixel)
+        p.ao_rays = (p.ao_rays + 1) / 2;       // (REBLUR is made for one or so: half of what our own denoiser needs, better spread)
         const bool go_on = has_history && s.nrd_last;
         p.nrd_reset = !go_on;
         memcpy(p.view_proj, unjittered.entries, sizeof(p.view_proj));
@@ -1182,6 +1790,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
             p.gi_sh1 = textures->returnTexture(s.gi_sh1);
             p.gi_debug = (uint32_t)std::max(0, std::min(5, config["rt_gi_debug"].toNumber<int>()));
             p.sky = textures->returnTexture(sky);
+            p.snow = scenegraph->sky->snow.Now()[1];
             {
                 const LiveSky::Shade& shade = LiveSky::Shadows();
                 const TextureRef& map = scenegraph->sky->ShadeMap();
@@ -1271,12 +1880,33 @@ bool GiReady() {
     return s.ready && s.gi_ready;
 }
 
+bool RaysReady() {
+    VkRt::DrawScene scene;
+    return s.ready && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
+}
+
 bool ReflectionsReady() {
     VkRt::DrawScene scene;
     return s.ready && config["rt_reflections"].toNumber<bool>() && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
 }
 
 void EndScene() {
+    Graphics* graphics = Graphics::Instance();
+    static const bool plant_shade = !config.HasKey("rt_plant_shade") || config["rt_plant_shade"].toNumber<bool>();
+    if (s.ready && plant_shade && !graphics->multisample_framebuffer_exists) {
+        PROFILER_GPU_ZONE(g_profiler_ctx, "RT keep the depth");
+        Textures* textures = Textures::Instance();
+        if (!s.full_depth.valid()) {
+            s.full_depth = textures->makeRectangularTexture(s.width, s.height, GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT);
+            textures->SetTextureName(s.full_depth, "RT::Last Depth");
+        }
+        RenderTarget from, to;
+        from.Depth(graphics->screen_depth_tex);
+        to.Depth(s.full_depth);
+        const PixelRect all = {0, 0, s.width, s.height};
+        graphics->BlitRenderTarget(from, 0, all, to, 0, all, true);
+        s.full_there = true;
+    }
     if (s.ready) {
         Textures::Instance()->PinUnit(TEX_RT_LIGHTING, false);
     }

@@ -100,8 +100,9 @@ void ScreenMetrics::computeFactors() {
         aspect_ratio = max_aspect_ratio;
     }
 
-    GUISpace.x() = 2560;
-    GUISpace.y() = 2560 * (1.0f / aspect_ratio);
+    GUISpace.x() = 2560 / menu_size;
+    GUISpace.y() = GUISpace.x() * (1.0f / aspect_ratio);
+    mainSize = vec2(2560 / menu_size, 1440 / menu_size);  // (a panel's own size: what is centred in it stays so)
 
     screenSize = vec2(getScreenHeight() * aspect_ratio, getScreenHeight());
 
@@ -109,6 +110,16 @@ void ScreenMetrics::computeFactors() {
     GUItoScreenYScale = (screenSize.y() / GUISpace.y());
 
     renderOffset = vec2((getScreenWidth() - getScreenHeight() * aspect_ratio) / 2.0f, 0.0f);
+}
+
+// Overgrowth Online: the space the scripts lay out in from now on. Only the menus change it, around
+// their own work (menu_common.as MenuSpace, ScriptableUI): other scripts count on 2560
+void ScreenMetrics::SetMenuSize(float size) {
+    size = size > 0.5f && size < 2.0f ? size : 1.0f;
+    if (size != menu_size) {
+        menu_size = size;
+        computeFactors();
+    }
 }
 
 vec2 ScreenMetrics::GUIToScreen(const vec2 pos) {

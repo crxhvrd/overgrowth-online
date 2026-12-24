@@ -1,6 +1,6 @@
 //-----------------------------------------------------------------------------
 //           Name: gameplay/hud.as
-//    Description: The HUD, drawn by gameplay.as
+//    Description: The HUD, drawn by gameplay.as (its look: hud_art.as)
 //                 in every level: the player's health panel, a radar
 //                 minimap, name and health tags above nearby characters,
 //                 and arrows at the screen edge for attackers out of view.
@@ -49,6 +49,9 @@ void HudRefreshSettings() {
     hud_tag_range = HudCfgFloat("ohud_tag_range", 14.0f);
     hud_scale = HudCfgFloat("ohud_scale", 1.0f);
     hud_opacity = HudCfgFloat("ohud_opacity", 0.9f);
+    hud_panel_size = HudCfgFloat("ohud_panel_size", 1.0f);
+    hud_tag_size = HudCfgFloat("ohud_tag_size", 1.0f);
+    hud_text_size = HudCfgFloat("ohud_text_size", 1.0f);
     hud_dmg = HudCfgBool("ohud_dmg", true);
     hud_dmg_all = HudCfgBool("ohud_dmg_all", false);
     hud_feed = HudCfgBool("ohud_feed", true);
@@ -106,19 +109,10 @@ uint HudCol(const vec3 &in c, float a) {
 
 const int kHudAttackState = 2;  // aschar.as _attack_state (character-script constant)
 
-const vec3 kHudRed = vec3(0.86f, 0.16f, 0.12f);
-const vec3 kHudGreen = vec3(0.25f, 0.82f, 0.32f);
-const vec3 kHudWhite = vec3(1.0f, 1.0f, 1.0f);
-const vec3 kHudDark = vec3(0.05f, 0.05f, 0.06f);
-const vec3 kHudGrey = vec3(0.55f, 0.55f, 0.55f);
-const vec3 kHudGold = vec3(0.95f, 0.78f, 0.35f);
+const vec3 kHudGrey = vec3(0.62f, 0.59f, 0.54f);
 
 const array<string> kHudSpecies = {"Rabbit", "Wolf", "Dog", "Rat", "Cat"};
 const array<string> kHudStyles = {"Balanced", "Kicker", "Boxer", "Trickster", "Brawler", "Skirmisher"};
-
-vec3 HudHealthColor(float h) {
-    return h > 0.6f ? kHudGreen : (h > 0.3f ? vec3(0.95f, 0.75f, 0.2f) : kHudRed);
-}
 
 // World point to screen pixels. Camera::GetFOV is the horizontal FOV; the
 // engine draws with vertical = max(2 atan(tan(h/2) / aspect), h / (4/3))
@@ -187,19 +181,7 @@ vec3 HudColorOf(MovementObject@ char, MovementObject@ player) {
         return kHudGrey;
     }
 
-    return player.OnSameTeam(char) ? kHudGreen : kHudRed;
-}
-
-void HudBar(const vec2 &in at, float w, float h, float value, float cap, const vec3 &in color) {
-    HudRectFilled(at, at + vec2(w, h), HudCol(kHudDark, 0.75f), 2.0f);
-
-    if(cap < 1.0f) {
-        // the part that won't heal back, dimmed
-        HudRectFilled(at + vec2(w * cap, 0.0f), at + vec2(w, h), HudCol(vec3(0.25f, 0.05f, 0.05f), 0.8f), 2.0f);
-    }
-
-    HudRectFilled(at, at + vec2(w * max(0.0f, min(1.0f, value)), h), HudCol(color, 0.95f), 2.0f);
-    HudRect(at, at + vec2(w, h), HudCol(kHudWhite, 0.25f), 2.0f);
+    return player.OnSameTeam(char) ? kArtMoss : kArtRust;
 }
 
 
@@ -225,6 +207,7 @@ class HudChar {
     int hitter = -1;
     float hit_time = -10.0f;
     bool seen = false;
+    HudGauge@ gauge = HudGauge();  // (hud_art.as)
 }
 
 int hud_next_key = 0;  // (the text layer's labels follow these, not array slots)
@@ -244,6 +227,7 @@ class HudFeedWho {
     bool none = true;         // (no attacker: it fell, or nobody hit it lately)
     string text;
     int icon = 0;             // 0 none, 1 enemy, 2 teammate
+    int species = 0;
     vec3 color;
     bool player = false;
 }
@@ -309,6 +293,7 @@ HudFeedWho@ HudWho(int id, MovementObject@ player, int player_id) {
     }
 
     w.none = false;
+    w.species = HudSpeciesArt(ReadCharacterID(id));
     w.color = HudCharColor(id, player, player_id);
 
     if(id == player_id) {
@@ -328,37 +313,9 @@ HudFeedWho@ HudWho(int id, MovementObject@ player, int player_id) {
     return w;
 }
 
-// The icon for a character that isn't a player: a diamond for an enemy, a
-// shield for a teammate (`c` its middle, `r` its half width)
-void HudShieldPath(const vec2 &in c, float r) {
-    ImDrawList_PathClear();
-    ImDrawList_PathLineTo(c + vec2(-r, -r));
-    ImDrawList_PathLineTo(c + vec2(r, -r));
-    ImDrawList_PathLineTo(c + vec2(r, r * 0.2f));
-    ImDrawList_PathLineTo(c + vec2(0.0f, r * 1.2f));
-    ImDrawList_PathLineTo(c + vec2(-r, r * 0.2f));
-}
-
-void HudDrawIcon(const vec2 &in c, float r, bool ally, const vec3 &in color, float a) {
-    if(ally) {
-        HudShieldPath(c + vec2(1.0f, 1.0f), r);
-        ImDrawList_PathFillConvex(HudCol(kHudDark, 0.6f * a));
-        HudShieldPath(c, r);
-        ImDrawList_PathFillConvex(HudCol(color, a));
-        HudShieldPath(c, r);
-        ImDrawList_PathStroke(HudCol(kHudWhite, 0.55f * a), true, 1.0f);
-    } else {
-        vec2 t(0.0f, -r * 1.2f), e(r, 0.0f), b(0.0f, r * 1.2f), w(-r, 0.0f);
-        vec2 o(1.0f, 1.0f);
-        ImDrawList_AddQuadFilled(c + t + o, c + e + o, c + b + o, c + w + o, HudCol(kHudDark, 0.6f * a));
-        ImDrawList_AddQuadFilled(c + t, c + e, c + b, c + w, HudCol(color, a));
-        ImDrawList_AddQuad(c + t, c + e, c + b, c + w, HudCol(kHudWhite, 0.55f * a), 1.0f);
-    }
-}
-
 vec3 HudCharColor(int id, MovementObject@ player, int player_id) {
     if(id == player_id) {
-        return kHudGold;
+        return kArtOchre;
     }
 
     if(id == -1 || !MovementObjectExists(id)) {
@@ -502,6 +459,7 @@ void HudTrack(MovementObject@ player, int player_id) {
             }
         }
 
+        HudGaugeStep(rec.gauge, temp, char.GetIntVar("ko_shield"));
         rec.temp = temp;
         rec.blood = blood;
         int attacker = char.GetIntVar("attacked_by_id");
@@ -520,8 +478,7 @@ void HudTrack(MovementObject@ player, int player_id) {
             }
 
             if(hud_dmg && char.GetID() != player_id && (hud_dmg_all || (attacker == player_id && player_id != -1))) {
-                HudAddNumber(char, value, "", bled ? vec3(0.75f, 0.12f, 0.1f) :
-                    (value >= 30.0f ? vec3(1.0f, 0.55f, 0.15f) : vec3(1.0f, 0.95f, 0.75f)));
+                HudAddNumber(char, value, "", bled ? kArtRust * 0.85f : (value >= 30.0f ? kArtOchre : kArtBone));
             }
         }
 
@@ -538,7 +495,7 @@ void HudTrack(MovementObject@ player, int player_id) {
             }
 
             if(hud_dmg && char.GetID() != player_id && (hud_dmg_all || killer == player_id)) {
-                HudAddNumber(char, 0.0f, ko == _dead ? "KILL" : "KO", kHudRed);
+                HudAddNumber(char, 0.0f, ko == _dead ? "KILL" : "KO", kArtRust);
             }
         }
 
@@ -578,297 +535,6 @@ void HudDrawNumbers() {
         float a = age < 0.9f ? 1.0f : 1.0f - (age - 0.9f) / 0.4f;
         HudText("num" + n.key, text, kHudFontNumber, s - vec2(0.0f, HudLineHeight(kHudFontNumber) * 0.5f), kHudCentre,
             vec4(n.color, a * hud_opacity));
-    }
-}
-
-// The feed's parts, measured and drawn left to right (x: where it starts; k: the
-// line's scale, 1 = a 20 px line; key: the line's, side "a" or "b")
-float HudWhoWidth(HudFeedWho@ w, const string &in key, float k) {
-    if(w.none) {
-        return 0.0f;
-    }
-
-    return (w.icon != 0 ? 14.0f * k : 0.0f) + HudTextSize(key, w.text, kHudFontText).x;
-}
-
-float HudDrawWho(float x, float y, HudFeedWho@ w, float a, const string &in key, float k) {
-    if(w.none) {
-        return x;
-    }
-
-    float mid = y + HudLineHeight(kHudFontText) * 0.5f;
-
-    if(w.icon != 0) {
-        HudDrawIcon(vec2(x + 6.0f * k, mid), 5.0f * k, w.icon == 2, w.color, a);
-        x += 14.0f * k;
-    }
-
-    vec4 color(w.player ? w.color * 0.5f + vec3(0.5f) : w.color, a);
-    return x + HudText(key, w.text, kHudFontText, vec2(x, y), kHudLeft, color).x;
-}
-
-// How: a small drawing in a 16 px cell (c: its middle), k times as big
-void HudDrawGlyph(const vec2 &in c, int glyph, float a, float k = 1.0f) {
-    uint dark = HudCol(kHudDark, 0.9f * a);
-
-    if(glyph == kGlyphKO) {
-        uint col = HudCol(vec3(0.95f, 0.85f, 0.6f), a);
-        HudRectFilled(c + vec2(-5.0f, -1.5f) * k, c + vec2(5.0f, 5.5f) * k, col, 2.0f * k);
-        for(int f = 0; f < 4; ++f) {  // (the knuckles)
-            ImDrawList_AddCircleFilled(c + vec2(-3.6f + 2.4f * f, -2.5f) * k, 1.6f * k, col, 8);
-        }
-        ImDrawList_AddLine(c + vec2(-4.0f, 1.5f) * k, c + vec2(1.0f, 1.5f) * k, dark, 1.0f * k);
-    } else if(glyph == kGlyphKill) {
-        uint col = HudCol(vec3(0.92f), a);
-        ImDrawList_AddCircleFilled(c + vec2(0.0f, -1.5f) * k, 5.2f * k, col, 16);
-        HudRectFilled(c + vec2(-3.0f, 1.5f) * k, c + vec2(3.0f, 6.0f) * k, col, 1.0f * k);
-        ImDrawList_AddCircleFilled(c + vec2(-2.1f, -1.2f) * k, 1.5f * k, dark, 8);
-        ImDrawList_AddCircleFilled(c + vec2(2.1f, -1.2f) * k, 1.5f * k, dark, 8);
-        ImDrawList_AddLine(c + vec2(0.0f, 4.0f) * k, c + vec2(0.0f, 6.0f) * k, dark, 1.0f * k);
-    } else if(glyph == kGlyphBlade) {
-        uint col = HudCol(vec3(0.85f, 0.9f, 1.0f), a);
-        ImDrawList_AddLine(c + vec2(-5.0f, 5.0f) * k, c + vec2(5.5f, -5.5f) * k, col, 2.0f * k);
-        ImDrawList_AddLine(c + vec2(-5.5f, 1.0f) * k, c + vec2(-1.0f, 5.5f) * k, col, 2.0f * k);
-        ImDrawList_AddCircleFilled(c + vec2(-5.5f, 5.5f) * k, 1.3f * k, col, 6);
-    } else if(glyph == kGlyphFall) {
-        uint col = HudCol(vec3(1.0f, 0.6f, 0.2f), a);
-        HudRectFilled(c + vec2(-1.5f, -6.0f) * k, c + vec2(1.5f, -1.0f) * k, col);
-        ImDrawList_AddTriangleFilled(c + vec2(-5.0f, -1.0f) * k, c + vec2(5.0f, -1.0f) * k, c + vec2(0.0f, 6.0f) * k, col);
-    } else if(glyph == kGlyphRevive) {
-        uint col = HudCol(vec3(0.35f, 0.9f, 0.45f), a);
-        HudRectFilled(c + vec2(-1.8f, -6.0f) * k, c + vec2(1.8f, 6.0f) * k, col, 1.0f * k);
-        HudRectFilled(c + vec2(-6.0f, -1.8f) * k, c + vec2(6.0f, 1.8f) * k, col, 1.0f * k);
-    }
-}
-
-void HudDrawFeed() {
-    for(int i = int(hud_feed_lines.length()) - 1; i >= 0; --i) {
-        if(the_time - hud_feed_lines[i].t0 > hud_feed_lines[i].life) {
-            hud_feed_lines.removeAt(i);
-        }
-    }
-
-    // Top right, under the minimap: each line on the game's brushstroke (gold
-    // for a line you or another player is in), names in the game's font
-    float lh = HudLineHeight(kHudFontText);
-    float k = lh / 16.0f;
-    float right = hud_w - 26.0f * k;
-    float y = hud_map ? hud_map_size * hud_scale + 40.0f : 24.0f;
-
-    for(int i = int(hud_feed_lines.length()) - 1; i >= 0; --i) {  // newest first
-        HudFeedLine@ l = hud_feed_lines[i];
-        float age = the_time - l.t0;
-        float a = age < l.life - 1.2f ? 1.0f : max(0.0f, (l.life - age) / 1.2f);
-        a *= (l.mine ? 1.0f : 0.85f) * hud_opacity;
-        string tail = l.count > 1 ? "x" + l.count : "";
-        string ka = "feed" + l.key + "a", kb = "feed" + l.key + "b", kt = "feed" + l.key + "t";
-        float gap = 8.0f * k;
-
-        // Measured first (a new line's names are known the frame after: it waits hidden)
-        bool ready = (l.a.none || HudTextSize(ka, l.a.text, kHudFontText).x > 0.0f) &&
-                     (l.b.none || HudTextSize(kb, l.b.text, kHudFontText).x > 0.0f) &&
-                     (tail == "" || HudTextSize(kt, tail, kHudFontSmall).x > 0.0f);
-
-        if(!ready) {
-            vec4 hidden(1.0f, 1.0f, 1.0f, 0.0f);
-            if(!l.a.none) {
-                HudText(ka, l.a.text, kHudFontText, vec2(0.0f), kHudLeft, hidden);
-            }
-            if(!l.b.none) {
-                HudText(kb, l.b.text, kHudFontText, vec2(0.0f), kHudLeft, hidden);
-            }
-            if(tail != "") {
-                HudText(kt, tail, kHudFontSmall, vec2(0.0f), kHudLeft, hidden);
-            }
-            continue;
-        }
-
-        float tail_w = tail == "" ? 0.0f : gap + HudTextSize(kt, tail, kHudFontSmall).x;
-        float w = HudWhoWidth(l.a, ka, k) + (l.a.none ? 0.0f : gap) + 16.0f * k + gap + HudWhoWidth(l.b, kb, k) + tail_w;
-        float x = right - w;
-
-        HudBrush("feed" + l.key, vec2(x - 30.0f * k, y - 0.30f * lh), vec2(right + 22.0f * k, y + 1.30f * lh),
-            l.mine ? vec4(1.0f, 0.82f, 0.45f, 0.95f * a) : vec4(1.0f, 1.0f, 1.0f, 0.85f * a));
-
-        x = HudDrawWho(x, y, l.a, a, ka, k);
-
-        if(!l.a.none) {
-            x += gap;
-        }
-
-        HudDrawGlyph(vec2(x + 8.0f * k, y + lh * 0.5f), l.glyph, a, k);
-        x += 16.0f * k + gap;
-        x = HudDrawWho(x, y, l.b, a, kb, k);
-
-        if(tail != "") {
-            HudText(kt, tail, kHudFontSmall, vec2(x + gap, y + lh * 0.1f), kHudLeft, vec4(1.0f, 0.9f, 0.6f, a));
-        }
-
-        y += lh * 1.55f;
-    }
-}
-
-// ---- tags above characters -------------------------------------------------------
-
-void HudDrawTags(MovementObject@ player, int player_id) {
-    vec3 from = player !is null ? player.position : hud_cam_pos;
-
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-        MovementObject@ char = ReadCharacter(i);
-
-        if(char.GetID() == player_id || char.static_char) {
-            continue;
-        }
-
-        bool ally = player !is null && player.OnSameTeam(char);
-
-        if(ally && !hud_tag_allies) {
-            continue;
-        }
-
-        float dist = distance(char.position, from);
-
-        if(dist > hud_tag_range) {
-            continue;
-        }
-
-        bool awake = char.GetIntVar("knocked_out") == _awake;
-        vec3 head = char.rigged_object().GetAvgIKChainPos("head") + vec3(0.0f, 0.45f, 0.0f);
-        vec2 s;
-
-        if(!HudProject(head, s)) {
-            continue;
-        }
-
-        // Hidden behind something: no tag
-        vec3 hit = col.GetRayCollision(hud_cam_pos, head);
-
-        if(distance(hit, head) > 0.6f) {
-            continue;
-        }
-
-        float fade = dist > hud_tag_range * 0.7f ? 1.0f - (dist - hud_tag_range * 0.7f) / (hud_tag_range * 0.3f) : 1.0f;
-        fade *= awake ? 1.0f : 0.5f;
-        vec3 color = HudColorOf(char, player);
-        bool is_player = MPIsPlayer(char.GetID());
-        string style_text = "";
-
-        if(hud_tag_style && char.HasVar("aio_style")) {
-            int style = char.GetIntVar("aio_style");
-
-            if(style >= 0 && style < int(kHudStyles.length())) {
-                style_text = kHudStyles[style];
-            }
-        }
-
-        float bar_w = 64.0f * hud_scale;
-
-        if(is_player) {
-            // A player: the game shows the nickname above it already; just the health
-        } else {
-            // Anyone else: an icon (enemy or teammate), dimmed when down
-            vec2 c(s.x, s.y - 12.0f * hud_scale);
-            HudDrawIcon(c, 6.0f * hud_scale, ally, color * 0.75f + vec3(0.25f), fade);
-
-            if(style_text != "") {
-                HudText("style" + char.GetID(), style_text, kHudFontSmall,
-                    c + vec2(10.0f * hud_scale, -HudLineHeight(kHudFontSmall) * 0.5f), kHudLeft,
-                    vec4(color * 0.6f + vec3(0.4f), fade));
-            }
-        }
-
-        if(awake) {
-            float temp = char.GetFloatVar("temp_health");
-            float perm = char.GetFloatVar("permanent_health");
-            vec2 at(s.x - bar_w * 0.5f, s.y - 3.0f * hud_scale);
-            HudRectFilled(at, at + vec2(bar_w, 5.0f * hud_scale), HudCol(kHudDark, 0.7f * fade), 1.5f);
-            HudRectFilled(at + vec2(bar_w * max(0.0f, perm), 0.0f), at + vec2(bar_w, 5.0f * hud_scale),
-                HudCol(vec3(0.25f, 0.05f, 0.05f), 0.8f * fade), 1.5f);
-            HudRectFilled(at, at + vec2(bar_w * max(0.0f, min(1.0f, temp)), 5.0f * hud_scale),
-                HudCol(HudHealthColor(temp), 0.95f * fade), 1.5f);
-            HudDrawShieldPips(char, vec2(s.x, at.y + 7.0f * hud_scale), bar_w, fade);
-        }
-    }
-}
-
-// The knockout shield under the health bar: a pip a point (aschar.as ko_shield,
-// up to "Knockout Shield"); while one is left it can't be knocked out. Broken
-// ones stay as outlines. Nothing for a character without a shield
-void HudDrawShieldPips(MovementObject@ char, const vec2 &in top_middle, float bar_w, float fade) {
-    int most = char.GetIntVar("max_ko_shield");
-
-    if(most <= 0) {
-        return;
-    }
-
-    int left = max(0, min(most, char.GetIntVar("ko_shield")));
-    float gap = 2.0f * hud_scale;
-    float w = min(8.0f * hud_scale, (bar_w - gap * (most - 1)) / most);
-    float h = 3.0f * hud_scale;
-    float x = top_middle.x - (w * most + gap * (most - 1)) * 0.5f;
-
-    for(int k = 0; k < most; ++k) {
-        vec2 a(x + k * (w + gap), top_middle.y);
-
-        if(k < left) {
-            HudRectFilled(a + vec2(1.0f, 1.0f), a + vec2(w + 1.0f, h + 1.0f), HudCol(kHudDark, 0.7f * fade), 1.0f);
-            HudRectFilled(a, a + vec2(w, h), HudCol(vec3(0.55f, 0.75f, 1.0f), 0.95f * fade), 1.0f);
-        } else {
-            HudRect(a, a + vec2(w, h), HudCol(vec3(0.55f, 0.75f, 1.0f), 0.35f * fade), 1.0f);
-        }
-    }
-}
-
-// ---- attackers out of view -------------------------------------------------------
-
-void HudDrawThreats(MovementObject@ player, int player_id) {
-    if(player is null) {
-        return;
-    }
-
-    vec2 center(hud_w * 0.5f, hud_h * 0.5f);
-    float radius = min(hud_w, hud_h) * 0.42f;
-
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-        MovementObject@ char = ReadCharacter(i);
-
-        if(char.GetID() == player_id || char.static_char || player.OnSameTeam(char) || char.GetIntVar("knocked_out") != _awake) {
-            continue;
-        }
-
-        vec3 d = char.position - player.position;
-        float dist = length(d);
-
-        if(dist > 10.0f) {
-            continue;
-        }
-
-        bool attacking = char.GetIntVar("state") == kHudAttackState && char.GetIntVar("target_id") == player_id;
-        bool coming = dot(char.velocity, normalize(d) * -1.0f) > 3.0f && dist < 7.0f;
-
-        if(!attacking && !coming) {
-            continue;
-        }
-
-        vec2 s;
-
-        if(HudProject(char.position, s) && s.x > 0.0f && s.x < hud_w && s.y > 0.0f && s.y < hud_h) {
-            continue;  // in view: no arrow needed
-        }
-
-        vec3 rel = char.position - hud_cam_pos;
-        vec2 dir(dot(rel, hud_cam_right), -dot(rel, hud_cam_fwd));
-
-        if(length(dir) < 0.01f) {
-            continue;
-        }
-
-        dir = normalize(dir);
-        vec2 tip = center + dir * radius;
-        vec2 side(-dir.y, dir.x);
-        float size = (attacking ? 16.0f : 11.0f) * hud_scale;
-        float a = attacking ? (0.6f + 0.4f * sin(the_time * 12.0f)) : 0.7f;
-        ImDrawList_AddTriangleFilled(tip + dir * size, tip + side * size * 0.6f, tip - side * size * 0.6f, HudCol(kHudRed, a));
     }
 }
 
@@ -1099,50 +765,9 @@ void HudObjUpdate(MovementObject@ player, int player_id) {
     }
 }
 
-// A gold diamond with a dark rim
-void HudObjDiamond(const vec2 &in c, float r, float a) {
-    vec2 t(0.0f, -r);
-    vec2 e(r * 0.7f, 0.0f);
-    vec2 o(1.5f, 1.5f);
-    ImDrawList_AddQuadFilled(c + t + o, c + e + o, c - t + o, c - e + o, HudCol(kHudDark, 0.6f * a));
-    ImDrawList_AddQuadFilled(c + t, c + e, c - t, c - e, HudCol(kHudGold, a));
-    ImDrawList_AddQuad(c + t, c + e, c - t, c - e, HudCol(kHudWhite, 0.6f * a), 1.0f);
-}
-
-// A gold pointer above a head
-void HudObjPointer(const vec2 &in c, float r, float a) {
-    vec2 o(1.5f, 1.5f);
-    ImDrawList_AddTriangleFilled(c + vec2(-r, -r) + o, c + vec2(r, -r) + o, c + vec2(0.0f, r * 0.4f) + o, HudCol(kHudDark, 0.6f * a));
-    ImDrawList_AddTriangleFilled(c + vec2(-r, -r), c + vec2(r, -r), c + vec2(0.0f, r * 0.4f), HudCol(kHudGold, a));
-}
-
 // A small gold label (a distance) centred on c
 void HudObjText(const string &in key, const vec2 &in c, const string &in text, const vec3 &in color, float a) {
     HudText(key, text, kHudFontSmall, c - vec2(0.0f, HudLineHeight(kHudFontSmall) * 0.5f), kHudCentre, vec4(color, a));
-}
-
-// Off screen: a gold arrow at the edge of a circle round the centre, toward it
-void HudObjEdgeArrow(const string &in key, const vec3 &in target, const string &in label) {
-    vec3 rel = target - hud_cam_pos;
-    vec2 dir(dot(rel, hud_cam_right), -dot(rel, hud_cam_fwd));
-
-    if(length(dir) < 0.01f) {
-        return;
-    }
-
-    dir = normalize(dir);
-    vec2 center(hud_w * 0.5f, hud_h * 0.5f);
-    vec2 tip = center + dir * min(hud_w, hud_h) * 0.45f;
-    vec2 side(-dir.y, dir.x);
-    float size = 14.0f * hud_scale;
-    vec2 o(1.5f, 1.5f);
-    ImDrawList_AddTriangleFilled(tip + dir * size + o, tip + side * size * 0.65f + o, tip - side * size * 0.65f + o,
-        HudCol(kHudDark, 0.6f));
-    ImDrawList_AddTriangleFilled(tip + dir * size, tip + side * size * 0.65f, tip - side * size * 0.65f, HudCol(kHudGold, 0.95f));
-
-    if(label != "") {
-        HudObjText(key, tip - dir * (size + HudLineHeight(kHudFontSmall)), label, kHudGold, 0.9f);
-    }
 }
 
 bool HudObjOnScreen(const vec3 &in p, vec2 &out s) {
@@ -1170,22 +795,23 @@ void HudDrawObjectives(MovementObject@ player) {
     }
 
     vec3 from = player !is null ? player.position : hud_cam_pos;
-    float bob = sin(the_time * 3.0f) * 3.0f * hud_scale;
+    float u = HudU();
+    float bob = sin(the_time * 3.0f) * 3.0f * u;
 
-    // The line, top left, on the game's brushstroke: "Objective" in the menus' font,
-    // the goal under it, its count in gold
+    // The line, top left, on a stroke of ink: its mark, "Objective", the goal under it, its count in ochre
     float head_h = HudLineHeight(kHudFontHead);
     float lh = HudLineHeight(kHudFontText);
-    vec2 at(30.0f * hud_h / 1080.0f, 22.0f * hud_h / 1080.0f);
-    vec2 head_size = HudText("obj_head", "Objective", kHudFontHead, at, kHudLeft, vec4(kHudGold, 0.95f * hud_opacity));
+    vec2 at(72.0f * u, 24.0f * u);
+    vec2 head_size = HudText("obj_head", "Objective", kHudFontHead, at, kHudLeft, vec4(kArtOchre, 0.95f * hud_opacity));
     vec2 line_size = HudText("obj_line", hud_obj_line, kHudFontText, at + vec2(0.0f, head_h), kHudLeft,
-        vec4(kHudWhite, hud_opacity));
+        vec4(kArtBone, hud_opacity));
     vec2 sub_size = HudText("obj_sub", hud_obj_sub, kHudFontText, at + vec2(line_size.x + lh * 0.6f, head_h), kHudLeft,
-        vec4(kHudGold, 0.95f * hud_opacity));
+        vec4(kArtOchre, 0.95f * hud_opacity));
     float w = max(head_size.x, line_size.x + (hud_obj_sub == "" ? 0.0f : lh * 0.6f + sub_size.x));
     if(head_size.x > 0.0f && line_size.x > 0.0f) {
-        HudBrush("obj", at - vec2(lh * 1.4f, lh * 0.45f), at + vec2(w + lh * 1.6f, head_h + lh * 1.45f),
-            vec4(1.0f, 1.0f, 1.0f, 0.9f * hud_opacity));
+        HudBrush("obj", vec2(8.0f * u, at.y - lh * 0.4f), at + vec2(w + lh * 1.8f, head_h + lh * 1.4f),
+            vec4(kArtInk, 0.72f * hud_opacity));
+        HudPic(kArtGoal, vec2(46.0f * u, at.y + (head_h + lh) * 0.5f), 38.0f * u, HudCol(kArtOchre, 1.0f));
     }
 
     // The checkpoint
@@ -1194,9 +820,9 @@ void HudDrawObjectives(MovementObject@ player) {
         string dist = int(distance(from, hud_obj_point) + 0.5f) + " m";
 
         if(HudObjOnScreen(hud_obj_point, s)) {
-            HudObjDiamond(s + vec2(0.0f, bob), 11.0f * hud_scale, 0.95f);
-            HudObjText("obj_dist", s + vec2(0.0f, 14.0f * hud_scale + HudLineHeight(kHudFontSmall) * 0.5f + bob), dist,
-                kHudGold, 0.9f);
+            HudObjDiamond(s + vec2(0.0f, bob), 14.0f * u, 0.95f);
+            HudObjText("obj_dist", s + vec2(0.0f, 18.0f * u + HudLineHeight(kHudFontSmall) * 0.5f + bob), dist,
+                kArtOchre, 0.9f);
         } else {
             HudObjEdgeArrow("obj_dist", hud_obj_point, dist);
         }
@@ -1218,7 +844,7 @@ void HudDrawObjectives(MovementObject@ player) {
         }
 
         if(HudObjOnScreen(p, s)) {
-            HudObjPointer(s + vec2(0.0f, bob), 8.0f * hud_scale, 0.95f);
+            HudObjPointer(s + vec2(0.0f, bob), 8.0f * u, 0.95f);
             any_seen = true;
         }
     }
@@ -1231,161 +857,7 @@ void HudDrawObjectives(MovementObject@ player) {
         vec2 s;
 
         if(HudObjOnScreen(HudObjHead(hud_obj_optional[i]), s)) {
-            HudObjPointer(s + vec2(0.0f, bob), 6.0f * hud_scale, 0.45f);
-        }
-    }
-}
-
-// ---- minimap ------------------------------------------------------------------------
-
-void HudDrawMinimap(MovementObject@ player, int player_id) {
-    float r = hud_map_size * 0.5f * hud_scale;
-    vec2 c(hud_w - r - 18.0f, r + 18.0f);
-    vec3 origin = player !is null ? player.position : hud_cam_pos;
-    vec3 fwd = hud_map_rotate ? camera.GetFlatFacing() : vec3(0.0f, 0.0f, -1.0f);
-
-    if(length_squared(fwd) < 0.01f) {
-        fwd = vec3(0.0f, 0.0f, -1.0f);
-    }
-
-    fwd = normalize(fwd);
-    vec3 right(-fwd.z, 0.0f, fwd.x);
-    float scale = r / hud_map_range;
-
-    ImDrawList_AddCircleFilled(c, r, HudCol(kHudDark, 0.55f), 40);
-    ImDrawList_AddCircle(c, r, HudCol(kHudWhite, 0.35f), 40, 1.5f);
-    ImDrawList_AddCircle(c, r * 0.5f, HudCol(kHudWhite, 0.12f), 32, 1.0f);
-
-    // Weapons lying about
-    if(hud_map_items) {
-        for(int i = 0, len = GetNumItems(); i < len; ++i) {
-            ItemObject@ item = ReadItem(i);
-
-            if(item.GetType() != _weapon || item.IsHeld() || item.StuckInWhom() != -1) {
-                continue;
-            }
-
-            vec3 rel = item.GetPhysicsPosition() - origin;
-            vec2 m(dot(rel, right), -dot(rel, fwd));
-
-            if(length(m) < hud_map_range) {
-                HudRectFilled(c + m * scale - vec2(1.5f), c + m * scale + vec2(1.5f), HudCol(kHudGold, 0.8f));
-            }
-        }
-    }
-
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-        MovementObject@ char = ReadCharacter(i);
-
-        if(char.GetID() == player_id || char.static_char) {
-            continue;
-        }
-
-        vec3 rel = char.position - origin;
-        vec2 m(dot(rel, right), -dot(rel, fwd));
-
-        if(length(m) > hud_map_range) {
-            continue;
-        }
-
-        vec2 p = c + m * scale;
-        bool awake = char.GetIntVar("knocked_out") == _awake;
-        vec3 color = HudColorOf(char, player);
-
-        if(awake) {
-            ImDrawList_AddCircleFilled(p, 3.5f * hud_scale, HudCol(color, 0.95f), 10);
-        } else {
-            ImDrawList_AddCircleFilled(p, 2.0f * hud_scale, HudCol(kHudGrey, 0.6f), 8);
-        }
-    }
-
-    // The objective: the checkpoint (on the rim when farther), rings on the targets
-    if(hud_objectives && hud_obj_line != "") {
-        if(hud_obj_has_point) {
-            vec3 rel = hud_obj_point - origin;
-            vec2 m(dot(rel, right), -dot(rel, fwd));
-
-            if(length(m) > hud_map_range * 0.92f) {
-                m = normalize(m) * hud_map_range * 0.92f;
-            }
-
-            HudObjDiamond(c + m * scale, 6.0f * hud_scale, 1.0f);
-        }
-
-        for(uint i = 0; i < hud_obj_targets.length(); ++i) {
-            vec3 rel = ReadCharacterID(hud_obj_targets[i]).position - origin;
-            vec2 m(dot(rel, right), -dot(rel, fwd));
-
-            if(length(m) < hud_map_range) {
-                ImDrawList_AddCircle(c + m * scale, 6.0f * hud_scale, HudCol(kHudGold, 0.95f), 12, 1.5f);
-            }
-        }
-    }
-
-    // Us, at the centre, pointing where we face
-    // Level scripts can't read a character's facing: where it moves, else the camera
-    vec3 face = camera.GetFlatFacing();
-
-    if(player !is null && length_squared(vec3(player.velocity.x, 0.0f, player.velocity.z)) > 0.5f) {
-        face = vec3(player.velocity.x, 0.0f, player.velocity.z);
-    }
-
-    vec2 f(dot(face, right), -dot(face, fwd));
-    f = length(f) > 0.01f ? normalize(f) : vec2(0.0f, -1.0f);
-    vec2 side(-f.y, f.x);
-    float s = 7.0f * hud_scale;
-    ImDrawList_AddTriangleFilled(c + f * s, c - f * s * 0.6f + side * s * 0.6f, c - f * s * 0.6f - side * s * 0.6f, HudCol(kHudWhite, 1.0f));
-}
-
-// ---- the player's panel -------------------------------------------------------------
-
-void HudDrawPlayer(MovementObject@ player) {
-    float w = 240.0f * hud_scale;
-    vec2 at(22.0f, hud_h - 70.0f * hud_scale);
-    float temp = player.GetFloatVar("temp_health");
-    float perm = player.GetFloatVar("permanent_health");
-    float blood = player.GetFloatVar("blood_health");
-    float block = player.GetFloatVar("block_health");
-
-    // On the game's brushstroke (the bars stay drawn above it)
-    HudBrush("panel", at - vec2(42.0f * hud_scale, 26.0f * hud_scale), at + vec2(w + 46.0f * hud_scale, 62.0f * hud_scale),
-        vec4(1.0f, 1.0f, 1.0f, 0.9f * hud_opacity));
-    HudBar(at, w, 12.0f * hud_scale, temp, perm, HudHealthColor(temp));
-
-    if(blood < 0.99f) {
-        HudBar(at + vec2(0.0f, 16.0f * hud_scale), w, 4.0f * hud_scale, blood, 1.0f, vec3(0.7f, 0.05f, 0.05f));  // bleeding
-    }
-
-    HudBar(at + vec2(0.0f, 23.0f * hud_scale), w * 0.5f, 4.0f * hud_scale, block, 1.0f, vec3(0.35f, 0.6f, 0.95f));
-
-    string line = "";
-    int weap = HudWeaponOf(player);
-
-    if(weap != -1 && ObjectExists(weap)) {
-        string label = ReadItemID(weap).GetLabel();
-        line = label == "" ? "weapon" : label;
-    }
-
-    int shield = player.GetIntVar("ko_shield");
-
-    if(player.GetIntVar("max_ko_shield") > 0) {
-        line += (line == "" ? "" : "   ") + "Shield " + shield;
-    }
-
-    if(line != "") {
-        HudText("panel_line", line, kHudFontSmall, at + vec2(0.0f, 30.0f * hud_scale), kHudLeft,
-            vec4(kHudWhite, 0.85f * hud_opacity));
-    }
-
-    if(hud_dealt > 0.0f || hud_taken > 0.0f || hud_kos > 0) {
-        // This level's tally, just above the panel
-        string tally = "Dealt " + int(hud_dealt + 0.5f) + "   Taken " + int(hud_taken + 0.5f) + "   KOs " + hud_kos;
-        float lh = HudLineHeight(kHudFontSmall);
-        vec2 t = at - vec2(0.0f, 26.0f * hud_scale + lh * 1.2f);
-        vec2 size = HudText("tally", tally, kHudFontSmall, t, kHudLeft, vec4(kHudGold, 0.95f * hud_opacity));
-        if(size.x > 0.0f) {
-            HudBrush("tally", t - vec2(lh * 1.2f, lh * 0.3f), t + vec2(size.x + lh * 1.2f, lh * 1.3f),
-                vec4(1.0f, 1.0f, 1.0f, 0.8f * hud_opacity));
+            HudObjPointer(s + vec2(0.0f, bob), 6.0f * u, 0.45f);
         }
     }
 }
@@ -1397,12 +869,15 @@ void HudDraw() {
         HudRefreshSettings();
     }
 
-    if(EditorModeActive() || level.DialogueCameraControl() || menu_open) {  // (it would be over the menu)
+    if(EditorModeActive() || level.DialogueCameraControl() || menu_open || pause_open) {  // (it would be over the menu)
         HudLayerHide();
         return;
     }
 
     HudSetUpCamera();
+    HudArtLoad();
+    hud_dt = max(0.0f, min(0.1f, the_time - hud_drawn_at));
+    hud_drawn_at = the_time;
     int player_id = HudPlayerId();
     MovementObject@ player = null;
 
@@ -1444,6 +919,7 @@ void HudDraw() {
 
     if(shown && hud_tags) {
         HudDrawTags(player, player_id);
+        Online_NamesByHud();  // (the other players' names are in the tags)
     }
 
     if(hud_on && hud_dmg) {
@@ -1467,7 +943,8 @@ void HudDraw() {
     }
 
     if(shown && hud_health && player !is null && player.GetIntVar("knocked_out") == _awake) {
-        HudDrawPlayer(player);
+        hud_cursor = 0;
+        HudDrawPlayer(player, HudCharFor(player).gauge);
     }
 
     if(cine > 0.0f) {

@@ -169,6 +169,12 @@ float fade_in_end = -1.0f;
 
 
 void ReceiveMessage(string msg) {
+    MenuSpace(true);  // (the pause menu may be built here)
+    LevelMessage(msg);
+    MenuSpace(false);
+}
+
+void LevelMessage(const string &in msg) {
     TokenIterator token_iter;
     token_iter.Init();
     if(!token_iter.FindNextToken(msg)){
@@ -307,7 +313,9 @@ void ReceiveMessage(string msg) {
             SetPaused(true);
             menu_paused = true;
         }else{
-            if(draw_settings){
+            if(cheat_menu_hidden){
+                cheat_menu_hidden = false;  // (Esc: the menu is seen again)
+            }else if(draw_settings){
                 ProcessSettingsMessage(IMMessage("back"));
             }else if(pause_page != ""){
                 PausePage("");  // (Esc on a question: no)
@@ -453,9 +461,11 @@ void DrawGUI2() {
 }
 
 void DrawGUI3() {
-    if(has_gui){
+    if(has_gui && !cheat_menu_hidden){
         EnterTelemetryZone("imGUI.render()");
+        MenuSpace(true);
         imGUI.render();
+        MenuSpace(false);
         LeaveTelemetryZone();
     }
 }
@@ -509,7 +519,24 @@ void TallyExpedition() {
     }
 }
 
+float menu_drawn_size = 1.0f;
+
 void Update(int paused) {
+    MenuSpace(true);
+    if(menu_drawn_size != MenuSize()) {  // (chosen just now, in its settings)
+        menu_drawn_size = MenuSize();
+        if(has_gui && draw_settings) {
+            imGUI.clear();
+            imGUI.setup();
+            ResetController();
+            BuildUI(current_screen);
+        }
+    }
+    LevelUpdate(paused);
+    MenuSpace(false);
+}
+
+void LevelUpdate(int paused) {
     TallyExpedition();
     CoopDialogueFreeze();
     CoopReviveUpdate();
@@ -537,6 +564,7 @@ void Update(int paused) {
         toggle_gui = false;
         has_gui = false;
         PauseClosed();
+        ControllerSwallow();  // (what chose "Resume" does nothing in the game until it is let go)
     }
 
     if(level.HasFocus()){
@@ -615,12 +643,17 @@ void Update(int paused) {
         SetAnimUpdateFreqs();
         LeaveTelemetryZone();
     }
-    if(has_gui){
+    // (Overgrowth Online: the HUD isn't drawn behind a menu, gameplay/hud.as; hidden, the menu waits)
+    StorageSetInt32("pause_menu", has_gui ? 1 : 0);
+    if(has_gui && !cheat_menu_hidden){
         if(!draw_settings && !toggle_gui) UpdatePauseMenu();
         UpdateSettings(false);
         imGUI.update();
-        if(!capture_input)
+        if(!capture_input) {
             UpdateController();
+            // (Overgrowth Online: B: as Esc)
+            if(GetInputPressed(controller_player, "menu_back") && !ControllerBackTaken()) ReceiveMessage("open_menu");
+        }
     }
 }
 
@@ -753,9 +786,11 @@ JSON getArenaSpawns() {
 void SetWindowDimensions(int w, int h)
 {
     dialogue.ResizeUpdate(w,h);
+    MenuSpace(true);
     imGUI.doScreenResize();
 
     imGUI.receiveMessage( IMMessage("Settings_refresh") );
+    MenuSpace(false);
 }
 
 bool DialogueCameraControl() {

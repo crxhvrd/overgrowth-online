@@ -33,7 +33,8 @@ enum Image {
     kLightPenumbra,      // R16F: the point lights' penumbra (as SIGMA's, weighted by the lights)
     kLightTranslucency,  // RGBA8: SIGMA_FrontEnd_PackTranslucency: x all of them reach it, yzw the share of their light that does
     kAoHitDist,          // R16F: REBLUR's normalized hit distance (the noisy AO)
-    kSunShadow,          // R8: SIGMA's (its square: the sun's visibility)
+    kSunTranslucency,    // RGBA8: as the lights': yzw what is left of the sun
+    kSunShadow,          // RGBA8: SIGMA's (y squared: the sun's visibility)
     kLightShadow,        // RGBA8: SIGMA's (y squared: the share of the lights' light)
     kAoOut,              // R8: REBLUR's (the AO)
     kGiSh0In,            // RGBA16F: REBLUR_FrontEnd_PackSh's SH0 (GI: YCoCg radiance, normalized hit distance)

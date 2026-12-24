@@ -22,6 +22,7 @@ struct Field {
     std::vector<Terrace> terraces;
     struct Round { double x, z, inner, outer, rise; };  // a mound, or a hollow below 0
     std::vector<Round> rounds;
+    std::vector<FieldPoint> furrows;  // (old furrows lie there, a hand high: no bumps)
     struct Plot { double x, z, yaw, half_w, half_d, level; int what; };  // level ground. what: 1 furrows, 2 bare earth, 0 as it is
     std::vector<Plot> plots;
     std::vector<FieldProp> props;

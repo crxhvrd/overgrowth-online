@@ -37,6 +37,7 @@
 #include <Game/detailobjectlayer.h>
 #include <Main/engine.h>
 #include <MapGen/generated_arena.h>
+#include <Weather/sway.h>
 
 #include <tinyxml.h>
 
@@ -180,6 +181,29 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         range->QueryFloatAttribute("far", &draw_far);
     }
 
+    crown_clusters = 0;
+    crown_share = 1.0f;
+    crown_least = 0.0436f;
+    for (int i = 0; i < 4; ++i) {
+        crown_by[i] = 1.0f;
+        crown_heart[i % 3] = crown_spread[i % 2] = 0.0f;
+    }
+    TiXmlElement* crown = hDoc.FirstChildElement("Object").FirstChildElement("Crown").Element();
+    if (crown) {
+        crown->QueryIntAttribute("clusters", &crown_clusters);
+        crown->QueryFloatAttribute("share", &crown_share);
+        crown->QueryFloatAttribute("least", &crown_least);
+        const char* by[4] = {"size", "size_up", "in", "in_up"};
+        for (int i = 0; i < 4; ++i) {
+            crown->QueryFloatAttribute(by[i], &crown_by[i]);
+        }
+        crown->QueryFloatAttribute("x", &crown_heart[0]);
+        crown->QueryFloatAttribute("y", &crown_heart[1]);
+        crown->QueryFloatAttribute("z", &crown_heart[2]);
+        crown->QueryFloatAttribute("spread", &crown_spread[0]);
+        crown->QueryFloatAttribute("spread_up", &crown_spread[1]);
+    }
+
     gi_model.clear();
     gi_offset = vec3(0.0f);
     gi_tint = vec3(1.0f);
@@ -246,6 +270,11 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     }
     if (pbr_map.empty()) {
         pbr_map = PbrMapFor(color_map);
+    }
+    wind_foot = vec4(0.0f);
+    sways = shader_name.compare(0, 9, "envobject") == 0 && Weather::TreeWood(rel_path);
+    if (sways) {
+        shader_name += " #SWAYS";  // (envobject.vert: it leans in the wind with its leaves)
     }
     XmlHelper::getNodeValue(doc, "Object/WindMap", wind_map);
     XmlHelper::getNodeValue(doc, "Object/SharpnessMap", sharpness_map);

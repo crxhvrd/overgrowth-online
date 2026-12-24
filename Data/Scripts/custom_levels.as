@@ -99,7 +99,7 @@ void ResetLevelList(){
 }
 
 void AddCustomLevelsHeader(){
-	IMContainer header_container(2560, 200);
+	IMContainer header_container(screenMetrics.GUISpace.x, 200);
 	IMDivider header_divider( "header_div", DOHorizontal );
 	header_container.setElement(header_divider);
 	

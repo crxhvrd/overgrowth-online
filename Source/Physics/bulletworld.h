@@ -79,6 +79,8 @@ class btGImpactMeshShape;
 typedef unsigned char BWFlags;
 
 const int DecalsOnlyFilter = (1 << 6);
+// Overgrowth Online: ground that only what lies about (items) rests on: the sand's surface, which bodies sink through (TerrainObject)
+const int ItemGroundFilter = (1 << 10);
 
 struct CollideInfo {
     vec3 normal;
@@ -190,6 +192,7 @@ class BulletWorld {
     // Misc
     void SetGravity(const vec3 &gravity);
     void MergeShape(BulletObject &a, const BulletObject &b);
+    void SetFilter(BulletObject* bullet_object, short group, short flags);  // (Overgrowth Online: what meets it)
     void UpdateSingleAABB(BulletObject *bullet_object);
     int NumObjects();
     void FinalizeStaticEntries();

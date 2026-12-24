@@ -13,10 +13,13 @@
 //                 "oo_sky_set"); the stock game only tints the level's sky.
 //                 On a generated map the sky is a live one (Source/Graphics/
 //                 clouds.h): the weather then sets its clouds instead
-//                 ("oo_clouds <...>", answered "oo_clouds_set").
+//                 ("oo_clouds <...>", answered "oo_clouds_set"), or it
+//                 changes by itself (fronts.as).
 //                 Never in the editor, so a level is never saved with it.
 //                 Online the host's: "ohl weather <time on> <hour> <time runs>
-//                 <day minutes> <kind> <amount>" every 2 s.
+//                 <day minutes> <kind> <amount> <changes> <minutes>
+//                 <winter> <year> <year runs> <days a season> <season's
+//                 weather since> <the moon's age>" every 2 s (the year: seasons.as).
 //                 Config: ow_time_on, ow_hour, ow_time_runs, ow_day_minutes,
 //                 ow_kind, ow_amount.
 //-----------------------------------------------------------------------------
@@ -44,6 +47,11 @@ string weather_dome = "";       // the dome we asked for last ("": none yet, "ow
 bool weather_time_on = false;
 float weather_hour = 12.0f;
 float weather_hour_cfg = -1.0f;  // ow_hour as we last read or wrote it
+bool weather_own_clock = false;  // no hour chosen, and the level has a clock of its own (its parameter "Hour": the camp by the lake; or one drawn, sessions.as)
+// The sky's own hour, which travels to that one: the sun never jumps (WeatherTurn)
+float weather_hour_seen = 12.0f;
+float weather_hour_speed = 0.0f;  // hours a second
+float weather_time_in = 0.0f;     // 0 the level's own sun .. 1 the hour's
 bool weather_time_runs = false;
 float weather_day_minutes = 24.0f;
 int weather_kind = kWeatherOwn;
@@ -55,6 +63,8 @@ float weather_net_next = 0.0f;
 
 // Rain, snow, lightning
 float weather_rain_debt = 0.0f;
+float weather_fall_next = 0.0f;
+string weather_fall_told = "";  // the rain as the engine has it (under a live sky it falls there: Source/Weather/)
 float weather_snow_debt = 0.0f;
 float weather_flake_debt = 0.0f;
 vec3 weather_cam_prev;
@@ -78,7 +88,7 @@ float WLuma(const vec3 &in c) {
 
 string WeatherSummary() {
     string res = weather_time_on ? WeatherClock(weather_hour) + (weather_time_runs ? " (time passes)" : "") : "the level's own time";
-    return res + ", " + (weather_kind == kWeatherOwn ? "the level's own weather" : kWeatherNames[weather_kind]);
+    return res + ", " + (FrontsRun() ? "changing weather" : (weather_kind == kWeatherOwn ? "the level's own weather" : kWeatherNames[weather_kind]));
 }
 
 // ---- settings ---------------------------------------------------------------------
@@ -89,24 +99,42 @@ void WeatherReadSettings() {
     }
 
     weather_time_on = CfgBool("ow_time_on", false);
+
+    if(!weather_time_on && (session_drawn || level.GetScriptParams().HasParam("Hour"))) {
+        if(!weather_own_clock) {
+            weather_own_clock = true;
+            weather_hour = session_drawn ? session_hour : level.GetScriptParams().GetFloat("Hour");
+        }
+    } else if(weather_own_clock) {
+        weather_own_clock = false;
+        weather_hour_cfg = -1.0f;
+    }
+
     float hour = max(0.0f, min(24.0f, CfgFloat("ow_hour", 12.0f)));
 
-    if(abs(hour - weather_hour_cfg) > 0.0001f) {  // set in the window (or a new level)
+    if(!weather_own_clock && abs(hour - weather_hour_cfg) > 0.0001f) {  // set in the window (or a new level)
         weather_hour = hour;
         weather_hour_cfg = hour;
     }
 
     weather_time_runs = CfgBool("ow_time_runs", false);
     weather_day_minutes = max(2.0f, min(120.0f, CfgFloat("ow_day_minutes", 24.0f)));
+
+    if(weather_own_clock) {
+        weather_time_on = weather_time_runs = true;
+    }
+
     weather_kind = max(0, min(int(kWeatherNames.length()) - 1, CfgInt("ow_kind", kWeatherOwn)));
     weather_amount = max(0.2f, min(2.0f, CfgFloat("ow_amount", 1.0f)));
+    front_changes = CfgBool("ow_changes", true);
+    YearReadSettings();
 }
 
 void WeatherNetSync() {
     if(MPHost() && the_time >= weather_net_next) {
         weather_net_next = the_time + 2.0f;
         MPToClients("weather " + (weather_time_on ? 1 : 0) + " " + weather_hour + " " + (weather_time_runs ? 1 : 0) + " " +
-            weather_day_minutes + " " + weather_kind + " " + weather_amount);
+            weather_day_minutes + " " + weather_kind + " " + weather_amount + " " + (front_changes ? 1 : 0) + " " + front_minutes + " " + (front_winter ? 1 : 0) + YearWords() + " " + moon_age);
     }
 }
 
@@ -132,6 +160,17 @@ void WeatherReceive(const string &in message) {
     weather_kind = max(0, min(int(kWeatherNames.length()) - 1, atoi(t[6])));
     weather_amount = max(0.2f, min(2.0f, atof(t[7])));
 
+    if(t.length() >= 10) {
+        front_changes = atoi(t[8]) != 0;
+        front_host_at = atof(t[9]);
+    }
+
+    YearReceive(t, 11);
+
+    if(t.length() > 15) {
+        moon_age = max(0.0f, min(1.0f, atof(t[15])));
+    }
+
     // Our clock runs too: take the host's only when it drifted
     if(!weather_time_runs || min(apart, 24.0f - apart) > 0.05f) {
         weather_hour = hour;
@@ -149,6 +188,8 @@ void WeatherUpdate(int is_paused) {
         weather_base_tint = GetBaseSkyTint();
         WeatherSetClouds("own");  // (answered where they are)
         weather_began = the_time;
+        MoonBegin();
+        SessionBegin();
     }
 
     if(the_time >= weather_read_next || is_paused != 0 || menu_open) {
@@ -161,8 +202,16 @@ void WeatherUpdate(int is_paused) {
         weather_kind = weather_kind == kWeatherTowers || weather_kind == kWeatherOvercast ? kWeatherCloudy : kWeatherOwn;
     }
 
+    YearUpdate(is_paused);
+
+    if(weather_live_sky) {
+        weather_kind = WeatherInSeason(weather_kind, front_winter);
+    }
+
+    WeatherTurn();
     WeatherEase(is_paused);
-    bool active = (weather_time_on || weather_kind != kWeatherOwn || !WeatherSettled()) && !EditorModeActive();
+    WeatherTellFall();
+    bool active = (weather_time_on || weather_time_in > 0.0f || weather_kind != kWeatherOwn || FrontsRun() || !WeatherSettled()) && !EditorModeActive();
 
     if(!active) {
         if(weather_applied) {
@@ -184,15 +233,17 @@ void WeatherUpdate(int is_paused) {
 
     if(is_paused == 0 && weather_time_on && weather_time_runs) {
         weather_hour += time_step * 24.0f / (weather_day_minutes * 60.0f);
+        MoonPass(time_step / (weather_day_minutes * 60.0f));
 
         if(weather_hour >= 24.0f) {
             weather_hour -= 24.0f;
         }
 
         // The window shows it, and the next level goes on from it
-        if(!MPClient() && the_time >= weather_save_next) {
+        if(!MPClient() && !weather_own_clock && the_time >= weather_save_next) {
             weather_save_next = the_time + 1.0f;
             SetConfigValueFloat("ow_hour", weather_hour);
+            SetConfigValueFloat("ow_moon", moon_age);
             weather_hour_cfg = weather_hour;
         }
     }
@@ -205,6 +256,59 @@ void WeatherUpdate(int is_paused) {
 
     float gain = weather_falling == kWeatherStorm ? 0.55f : 0.35f;
     WeatherRainSound(gain * weather_amount * weather_wet);
+}
+
+// The hour seen goes to the hour set, the shorter way round, without a start or a stop (also while the window is open)
+void WeatherTurn() {
+    if(!weather_live_sky || the_time < weather_began + 4.0f) {
+        weather_hour_seen = weather_hour;
+        weather_hour_speed = 0.0f;
+        weather_time_in = weather_time_on ? 1.0f : 0.0f;
+        return;
+    }
+
+    if(!weather_time_on && weather_time_in <= 0.0f) {
+        weather_hour_seen = 12.0f;  // (the level's own sun: about noon's)
+        weather_hour_speed = 0.0f;
+        return;
+    }
+
+    float to = weather_time_on ? weather_hour : 12.0f;
+    float apart = to - weather_hour_seen;
+    apart -= floor(apart / 24.0f + 0.5f) * 24.0f;
+    float runs = weather_time_on && weather_time_runs ? 24.0f / (weather_day_minutes * 60.0f) : 0.0f;
+    const float kQuick = 2.4f, kMost = 5.0f;  // 1 / seconds; hours a second
+    float want = max(-kMost, min(kMost, apart * kQuick * 0.5f)) + runs;
+    weather_hour_speed += (want - weather_hour_speed) * min(1.0f, time_step * kQuick * 2.0f);
+
+    if(abs(apart) < 0.0005f && abs(weather_hour_speed - runs) < 0.002f) {
+        weather_hour_seen = to;  // (there: it stands still, or goes on with the clock)
+        weather_hour_speed = runs;
+    } else {
+        weather_hour_seen += weather_hour_speed * time_step;
+        weather_hour_seen -= floor(weather_hour_seen / 24.0f) * 24.0f;
+    }
+
+    // (back to the level's own once it is near noon)
+    if(weather_time_on || abs(weather_hour_seen - 12.0f) < 3.0f) {
+        weather_time_in = WeatherToward(weather_time_in, weather_time_on ? 1.0f : 0.0f, 1.5f);
+    }
+}
+
+void WeatherTellFall() {
+    if(!weather_live_sky) {
+        return;
+    }
+
+    float rain = float(int(weather_wet * weather_amount * 50.0f + 0.5f)) / 50.0f;
+    float snow = float(int(weather_white * weather_amount * (weather_falling == kWeatherBlizzard ? 80.0f : 40.0f) + 0.5f)) / 50.0f;
+    string tell = "oo_fall " + rain + " " + (weather_falling == kWeatherStorm ? 1 : 0) + " " + (weather_kind == kWeatherMist ? 1.0f : SeasonMist()) + " " + snow + " " + (front_winter ? 1 : 0) + " " + float(int(YearNow() * 500.0f)) / 500.0f;
+
+    if(tell != weather_fall_told || the_time >= weather_fall_next) {  // (again now and then: a sky made anew forgets it)
+        weather_fall_told = tell;
+        weather_fall_next = the_time + 2.0f;
+        level.SendMessage(tell);
+    }
 }
 
 bool WeatherWet(int kind) {
@@ -223,6 +327,11 @@ float WeatherToward(float v, float to, float seconds) {
 
 // The light goes with the clouds; rain and snow wait for them to gather, and end before they are gone
 void WeatherEase(int is_paused) {
+    if(FrontsRun()) {
+        FrontsEase(is_paused);
+        return;
+    }
+
     float sun_left = 1.0f;
     WeatherClouds(sun_left);
     bool wet = WeatherWet(weather_kind), white = WeatherWhite(weather_kind);
@@ -258,8 +367,14 @@ void WeatherRestore() {
 
 // The sun (or the moon, 12 hours on) at `hour`: an arc from one side at 6:00
 // to the other at 18:00, through the level's own noon direction, 65 degrees
-// up at noon
+// up at noon. Under a live sky as at 45 degrees from the equator: the time of year moves
+// it, high and long in summer, low and short in winter
 vec3 WeatherArc(float hour) {
+    return SkyArc(hour, weather_live_sky ? SunNorth(year_seen) : 0.0f);
+}
+
+// ... and of anything in the sky that stands as far `north` of its equator, highest at the hour 12
+vec3 SkyArc(float hour, float north) {
     vec3 noon = weather_base_sun_pos;
     noon.y = 0.0f;
 
@@ -269,9 +384,10 @@ vec3 WeatherArc(float hour) {
 
     noon = normalize(noon);
     vec3 side = normalize(cross(vec3(0.0f, 1.0f, 0.0f), noon));
-    vec3 high = noon * cos(1.134f) + vec3(0.0f, 1.0f, 0.0f) * sin(1.134f);
+    float up = weather_live_sky ? 0.7854f : 1.134f;
+    vec3 high = noon * cos(up) + vec3(0.0f, 1.0f, 0.0f) * sin(up), pole = vec3(0.0f, 1.0f, 0.0f) * cos(up) - noon * sin(up);
     float t = (hour - 6.0f) / 12.0f * 3.14159265f;
-    return normalize(side * -cos(t) + high * sin(t));
+    return normalize((side * -cos(t) + high * sin(t)) * cos(north) + pole * sin(north));
 }
 
 // How much of each colour of the sun comes down through the air from a sine of `up` above the horizon (natural_sky.glsl's
@@ -355,7 +471,10 @@ void WeatherSetDome(const string &in dome) {
 void WeatherSkyReceive(const string &in message) {
     if(message == "oo_clouds_set") {
         weather_live_sky = true;
+        StorageSetInt32("weather_live", 1);
     }
+
+    FrontsReceive(message);
 
     if(message.length() > 11 && message.substr(0, 11) == "oo_sky_set ") {
         weather_sky_swaps = true;
@@ -384,6 +503,7 @@ string WeatherClouds(float &out sun_left) {
         case kWeatherHeaps: return "0.34 0.48 1300 0 0.4 9";
         case kWeatherTowers: return "0.42 0.76 1100 0.15 0.4 11";
         case kWeatherOvercast: sun_left = 0.20f; return "0.96 0.20 900 0.35 0 9";
+        case kWeatherMist: return "0.20 0.42 1000 0 0.5 3";
     }
 
     return "own";
@@ -416,27 +536,37 @@ void WeatherSky(int is_paused) {
         // comes from it. The last number says whose light this is: 1 the sun's, 0.05 the moon's
         float sun_left = 1.0f, bright = 1.0f;
 
-        if(weather_time_on) {
-            float high = WeatherArc(weather_hour).y;
+        ambient = weather_base_ambient;
+        sun_pos = weather_base_sun_pos;
+        sun_col = weather_base_sun_col;
+
+        if(weather_time_in > 0.0f) {
+            vec3 sun = WeatherArc(weather_hour_seen);
+            float high = sun.y, part = WSmooth(0.0f, 1.0f, weather_time_in);
             bright = high >= 0.0f ? 1.0f : 0.05f;
-            ambient = weather_base_ambient;
             // (both are dark where they change places)
-            sun_col = high >= 0.0f ? WeatherSunlight(high) :
-                vec3(0.34f, 0.40f, 0.50f) * 0.045f * max(0.9f, WLuma(weather_base_sun_col)) * WSmooth(0.03f, 0.25f, -high);
+            vec3 hour_col = high >= 0.0f ? WeatherSunlight(high) : NightLight(weather_hour_seen, high);
+            vec3 moon = MoonAt(weather_hour_seen);
+
+            sun_col = mix(weather_base_sun_col, hour_col, part);
+            sun_pos = high >= 0.0f ? normalize(mix(normalize(weather_base_sun_pos), sun, part)) : NightFrom(weather_hour_seen, high);
+            MoonTell(high >= 0.0f ? sun_pos : sun, moon);
         }
 
-        WeatherSetClouds(WeatherClouds(sun_left) + " " + bright);
+        if(FrontsRun()) {
+            FrontsAsk(bright);
+        } else {
+            WeatherSetClouds(WeatherClouds(sun_left) + " " + bright);
+        }
+
         sun_col *= weather_sun_shown;
 
-        if(weather_kind == kWeatherStorm && weather_wet > 0.5f) {
-            tint = weather_base_tint;
-            WeatherLightning(is_paused, sun_pos, sun_col, tint, ambient);
-        }
+        // (its lightning and thunder: Source/Weather/storm.h)
 
         SetSunPosition(sun_pos);
         SetSunColor(sun_col);
         SetSunAmbient(ambient);
-        SetSkyTint(weather_kind == kWeatherStorm ? tint : weather_base_tint);
+        SetSkyTint(weather_base_tint);
         weather_applied = true;
         return;
     }
@@ -506,6 +636,7 @@ void WeatherLightning(int is_paused, vec3 &inout sun_pos, vec3 &inout sun_col, v
         weather_thunder_at = -1.0f;
         PlaySoundGroup(weather_lightning_far < 0.3f ? "Data/Sounds/weather/thunder_strike_mike_koenig.xml" :
             "Data/Sounds/weather/tapio/thunder.xml");
+        if(UsingController()) ControllerVibrate(0, 0.5f * (1.0f - weather_lightning_far), 0.0f, 1.2f);
     }
 
     float since = the_time - weather_lightning_at;
@@ -558,18 +689,22 @@ void WeatherFall() {
     vec3 wind = weather_falling == kWeatherBlizzard ? vec3(5.0f, 0.0f, 2.0f) :
         (weather_falling == kWeatherStorm ? vec3(2.5f, 0.0f, 1.0f) : vec3(0.8f, 0.0f, 0.3f));
 
+    if(FrontsRun()) {
+        wind = front_wind;
+    }
+
     // Mostly in front of the camera, where it is seen
     vec3 ahead = camera.GetFacing();
     ahead.y = 0.0f;
     ahead = length(ahead) > 0.01f ? normalize(ahead) * 5.0f : vec3(0.0f);
 
-    if(weather_wet > 0.0f) {
+    if(weather_wet > 0.0f && !weather_live_sky) {
         float rate = (weather_falling == kWeatherStorm ? 1400.0f : 900.0f) * weather_amount * weather_wet;
         WeatherSpawn("Data/Particles/weather/rain.xml", WeatherDue(weather_rain_debt, rate), cam + ahead + cam_vel * 0.3f, 8.0f,
             1.0f, 8.0f, wind + vec3(0.0f, -15.0f, 0.0f));
     }
 
-    if(weather_white > 0.0f) {
+    if(weather_white > 0.0f && !weather_live_sky) {  // (under the live sky the engine's: Source/Weather/falling.h)
         float rate = (weather_falling == kWeatherBlizzard ? 700.0f : 300.0f) * weather_amount * weather_white;
         WeatherSpawn("Data/Particles/weather/snow.xml", WeatherDue(weather_snow_debt, rate), cam + ahead + cam_vel, 9.0f, -5.0f,
             9.0f, wind * 0.6f + vec3(0.0f, -0.6f, 0.0f));

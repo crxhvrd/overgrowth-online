@@ -138,8 +138,16 @@ struct IMUIRenderable {
     void disableClipping();
 };
 
+// Overgrowth Online: menus laid out without a GPU (Testing/script_check.cpp): no textures are made, a
+// frame's texts and pictures are written down here, a JSON object a line, in the order they'd be drawn
+struct IMUIPaper {
+    static bool on;
+    static std::vector<std::string> lines;
+};
+
 struct IMUIImage : public IMUIRenderable {
     TextureAssetRef textureRef; /**< Texture associated with this image (if any) */
+    std::string paper_file;     // (Overgrowth Online: with IMUIPaper::on, its file)
 
     vec2 renderSize;        /**< what size in screen pixels should we be rendering at */
     vec2 textureSize;       /**< what size is the texture as loaded */
@@ -170,6 +178,7 @@ struct IMUIImage : public IMUIRenderable {
      */
     IMUIImage(const IMUIImage& other) : IMUIRenderable((IMUIRenderable)other),
                                         textureRef(other.textureRef),
+                                        paper_file(other.paper_file),
                                         renderSize(other.renderSize),
                                         textureSize(other.textureSize),
                                         textureOffset(other.textureOffset),

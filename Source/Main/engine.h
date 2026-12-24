@@ -136,6 +136,7 @@ class Engine : public ModLoadingCallback {
     void Dispose();
 
     static Engine* Instance();
+    static void UseInstance(Engine* engine) { instance_ = engine; }  // (Overgrowth Online: never started, Testing/script_check.cpp)
 
     ThreadedSound* GetSound();
     AssetManager* GetAssetManager();
@@ -200,6 +201,7 @@ class Engine : public ModLoadingCallback {
     float view_override_fov_ = 0.0f;
     bool view_override_gui_ = false;  // the level's GUI drawn too
     bool menu_paused;
+    bool sky_runs_paused = false;  // Overgrowth Online: the clock, the weather and the particles go on (the Weather page)
     bool slow_motion;
     bool check_save_level_changes_dialog_is_showing;
     bool check_save_level_changes_dialog_quit_if_not_cancelled;
@@ -319,6 +321,7 @@ class Engine : public ModLoadingCallback {
 
     void LoadScreenLoop(bool loading_in_progress);
     void DrawLoadScreen(bool loading_in_progress);
+    void MakeShaders();  // Overgrowth Online: at the start, on a screen of its own
 
     void LoadConfigFile();
 

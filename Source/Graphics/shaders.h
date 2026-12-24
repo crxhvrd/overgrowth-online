@@ -252,7 +252,7 @@ class Shaders {
     // then only take them. What it was asked for is gone after StopPreparing (files or mods
     // changed); anything not prepared is made as ever
     typedef std::vector<std::pair<std::string, uint32_t> > ProgramList;
-    void StartPreparing(const ProgramList& list);
+    void StartPreparing(const ProgramList& list, bool all_threads = false);  // (all: nothing else is going on)
     void StopPreparing();
     enum PreparedState { kNotPrepared,  // (make it as ever)
                          kPreparing,

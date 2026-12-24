@@ -27,6 +27,8 @@ struct View {
     }
 };
 
+constexpr float kRayWhole2 = (48.0f * 48.0f) / (70.0f * 70.0f);  // (EnvObject::kRayWhole to kRaySmall, squared)
+
 struct Entry {
     vec3 center;
     float radius, near2, far2, ray2;
@@ -94,7 +96,8 @@ struct Area {
             }
             if (separate_ray_eye && distance_squared(e.center, v.eye) >= e.ray2) continue;
             if (check_planes && !v.Inside(e.center, e.radius)) continue;
-            mask[v.rays ? e.index : e.batch_order] = 1;
+            // (2: it is on its way out of the rays' scene, EnvObject::RayShare: another size each frame)
+            mask[v.rays ? e.index : e.batch_order] = v.rays && distance_squared(e.center, v.eye) > e.ray2 * kRayWhole2 ? 2 : 1;
         }
     }
 };

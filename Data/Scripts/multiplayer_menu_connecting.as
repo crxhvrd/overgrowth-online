@@ -108,7 +108,7 @@ void BuildUI() {
         camp_password.default_text = "Password";
         camp_password.masked = true;
         camp_password.max_length = 18;
-        camp_password.text_font = FontSetup("Cella", 30, HexColor("#EEEEEE"), true);
+        camp_password.text_font = FontSetup("Lato-Regular", 30, HexColor("#E9E1D2"), true);
         camp_password.on_enter_message = "Join";
         AddTextInput(row, camp_password, "focus_password");
         AddButton("Join", row, "null");

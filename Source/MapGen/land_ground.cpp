@@ -1,5 +1,5 @@
-// The ground as the game draws it. One sample per metre is 2 million triangles; the game thins them to 70,000, which moves the surface by up
-// to a quarter of a metre (more under cliffs). Everything is set down on the thinned surface, and the same mesh goes to the game (<heightmap>.ground).
+// The ground as the game draws it. One sample per metre is 2 million triangles; they are thinned to 300,000, which moves the surface by some
+// centimetres (more under cliffs). Everything is set down on the thinned surface, and the same mesh goes to the game (<heightmap>.ground).
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -87,6 +87,11 @@ void thin(Land& l) {
             p.y = (int(l.cell(i - H, j - H).y * 160 + 22400.5f) - 22400) / 160.;  // (as the PNG holds it)
             p.z = j - H;
             float edge, bed;
+            const auto& c = l.cell(i - H, j - H);
+            if (c.bank > -1.6f && c.bank < (l.sea ? 4.5f : 1.8f) && c.water > -80) {  // so does a beach: a straight edge in it is a straight edge of the water
+                S.vertices[i * N + j].keep = true;
+                ++kept;
+            }
             if (l.stream(float(i - H), float(j - H), &edge, &bed) && edge < 2.3f) {  // the ground by a brook stays whole
                 S.vertices[i * N + j].keep = true;
                 p.y = bankHeight(l, float(i - H), float(j - H));
@@ -104,7 +109,8 @@ void thin(Land& l) {
                 S.triangles.push_back(t);
             }
         }
-    S.simplify_mesh(70000 + 2 * kept);
+    // (with 70,000 it was five centimetres off where one walks, as much as all its bumps: they were gone. Two now)
+    S.simplify_mesh(300000 + 2 * kept);
     l.meshVerts.clear();
     l.meshFaces.clear();
     for (auto& v : S.vertices)
@@ -150,6 +156,7 @@ float Land::ground(float x, float z) const {
 // Everything was planned on the one-metre samples: set it down on the drawn surface, at the same depth, and lower what would
 // still stand clear on one side (a trunk across a slope, a stone on a hump).
 void settle(Land& l) {
+    uneven(l);
     thin(l);
     auto lowest = [&](float x, float z, float radius) {
         float y = l.ground(x, z);
@@ -158,7 +165,7 @@ void settle(Land& l) {
     };
     for (auto& o : l.objects) {
         if (o.kind != Tree && o.kind != Shrub) {  // rocks: deep in the ground already, never less deep
-            o.foot.y += min(0.f, l.ground(o.foot.x, o.foot.z) - l.height(o.foot.x, o.foot.z));
+            o.foot.y += min(0.f, l.ground(o.foot.x, o.foot.z) - l.planned(o.foot.x, o.foot.z));
             continue;
         }
         const bool tree = o.kind == Tree && l.baked;
@@ -181,7 +188,7 @@ void settle(Land& l) {
             p.centre.y -= max(0.f, max(gap(p.local(-.41f, -.5f, 0)), gap(p.local(.41f, -.5f, 0))) + .1f * h);
         } else {
             const Point v = p.local(p.mesh->contactX, -.5f, p.mesh->contactZ);
-            p.centre.y += l.ground(v.x, v.z) - l.height(v.x, v.z);
+            p.centre.y += l.ground(v.x, v.z) - l.planned(v.x, v.z);
             p.centre.y -= max(0.f, gap(p.local(p.mesh->contactX, -.5f, p.mesh->contactZ)) + min(.03f, .15f * h));
             float lifted = 0;
             for (float a : {-.3f, .3f})

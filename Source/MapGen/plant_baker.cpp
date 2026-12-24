@@ -132,6 +132,87 @@ bool bake_plants(const std::string& game, const std::string& out, std::string* p
             return false;
         }
     }
+    // The first campaign's thick grass (its beach and its watchtower) is blades, not cards. That mesh is made four to seven times larger there,
+    // and its blades are of loose pieces a millimetre wide, so here they are grown anew: some two hundred to a piece, in
+    // tufts, each of its own height and bowing its own way. And the game's cattails, which hardly any level has, for the shores
+    {
+        std::minstd_rand rng(24681357);
+        auto roll = [&](double a, double b) { return a + (b - a) * double(rng() - 1) / 2147483645.0; };
+        Out o;
+        for (int tuft = 0; tuft < 24; ++tuft) {
+            const double round = tuft * 2.399963 + roll(-.4, .4), far = .62 * std::sqrt((tuft + .5) / 24), high = roll(.62, 1.12) * (1.08 - .3 * far);
+            const double tx = far * std::cos(round), tz = far * std::sin(round);
+            const int blades = 6 + int(roll(0, 6));
+            for (int k = 0; k < blades; ++k) {
+                // (out of the tuft's middle, the outer ones bowing more)
+                const double way = k * 2.399963 + roll(-.6, .6), out_by = std::sqrt((k + .4) / blades), x0 = tx + .075 * out_by * std::cos(way), z0 = tz + .075 * out_by * std::sin(way);
+                const double tall = .46 * high * roll(.55, 1.08), bow = tall * (.10 + .55 * out_by * roll(.3, 1)), wide = roll(.0034, .0060), face = way + roll(-1.1, 1.1);
+                const double dx = std::cos(way), dz = std::sin(way), ax = -std::sin(face), az = std::cos(face), strip = std::floor(roll(0, 7.999)) / 8;
+                V at[4][2], light[4][2];
+                const int parts = tall > .24 ? 3 : 2;  // (a short one is nearly straight)
+                for (int h = 0; h <= parts; ++h) {
+                    const double u = double(h) / parts, broad = wide * (h == 0 ? .8 : h == parts ? 0 : u < .6 ? 1 : .72), along = bow * u * u, up = tall * (u - .22 * u * u * bow / tall) - .02;
+                    for (int side = 0; side < 2; ++side) {
+                        const double w = side ? 1 : -1;
+                        at[h][side] = {x0 + dx * along + ax * broad * w, up, z0 + dz * along + az * broad * w};
+                        light[h][side] = {ax * w * .5 + dx * .35 * u, .75, az * w * .5 + dz * .35 * u};
+                    }
+                }
+                auto corner = [&](int h, int side) { o.corner(at[h][side], {strip + (h == parts ? .0625 : side ? .121 : .004), .004 + .992 * h / parts, 0}, light[h][side]); };
+                for (int h = 0; h < parts; ++h) {
+                    corner(h, 0), corner(h, 1), corner(h + 1, 1);
+                    if (h < parts - 1) corner(h, 0), corner(h + 1, 1), corner(h + 1, 0);
+                }
+            }
+        }
+        // Eight blades side by side, root at the bottom, as green as the cards' (theirs is one plain colour): a pale rib, fibres along it, the
+        // foot bleached, some with a dry tip
+        const int W = 128, T = 256, strip = W / 8;
+        std::string tga("\0\0\2\0\0\0\0\0\0\0\0\0", 12);
+        for (int v : {W, T}) tga += char(v & 255), tga += char(v >> 8);
+        tga += char(32), tga += char(8);
+        double tone[8], yellow[8], dry[8], fibre[W];
+        for (int k = 0; k < 8; ++k) tone[k] = roll(.82, 1.2), yellow[k] = roll(-.05, .13), dry[k] = k % 3 == 1 ? roll(.55, .75) : roll(.86, .97);
+        for (double& f : fibre) f = roll(-.10, .10);
+        for (int y = 0; y < T; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int k = x / strip;
+                const double u = (y + .5) / T, across = std::abs((x % strip + .5) / strip * 2 - 1);
+                const double rib = across < .14 ? .22 : 0, tip = std::min(1.0, std::max(0.0, (u - dry[k]) / .14)), pale = std::max(0.0, 1 - u / .16);
+                const double lit = tone[k] * (1 + rib + fibre[x] + .10 * across + roll(-.03, .03)) * (.80 + .38 * u);
+                double c[3] = {71 * (1 + yellow[k]), 94, 53 * (1 - yellow[k])};
+                const double straw[3] = {142, 124, 76}, bleached[3] = {104, 108, 74};
+                for (int i = 0; i < 3; ++i) c[i] += (straw[i] - c[i]) * .85 * tip, c[i] += (bleached[i] - c[i]) * .6 * pale;
+                for (int i : {2, 1, 0}) tga += char(int(std::min(255.0, c[i] * lit)));
+                tga += char(255);
+            }
+        std::ofstream picture(fs::u8path(out + "Data/Models/Forest/blades_color.tga"), std::ios::binary);
+        picture << tga;
+        const std::string xml = "<ColorMap>Data/Models/Forest/blades_color.tga</ColorMap><NormalMap>Data/Textures/diffusebump.tga</NormalMap>";
+        if (!picture || !o.write(out + "Data/Models/Forest/blades.obj") || !object("blades", xml, "r=\"72\" g=\"92\" b=\"54\"")) {
+            if (problem) *problem = "no blades of grass";
+            return false;
+        }
+    }
+    {
+        const std::string xml = read(game + "Data/GrassTest/cattail_square.xml");
+        Mesh m;
+        if (xml.empty() || !load(game + tag(xml, "Model"), &m)) {
+            if (problem) *problem = "no cattails";
+            return false;
+        }
+        double foot = 1e9, cx = 0, cz = 0;
+        for (const V& p : m.v) foot = std::min(foot, p.y), cx += p.x / m.v.size(), cz += p.z / m.v.size();
+        Out o;
+        for (size_t i = 0; i < m.f.size(); i += 3) {  // (as they stand, but narrow and as high as a man)
+            const V p = m.v[m.f[i]], d = m.f[i + 2] >= 0 && m.f[i + 2] < int(m.vn.size()) ? m.vn[m.f[i + 2]] : V{0, 1, 0};
+            o.corner({(p.x - cx) * 3.4, (p.y - foot) * 6.6 - .06, (p.z - cz) * 3.4}, m.vt[m.f[i + 1]], {d.x * .55, std::abs(d.y) * .55 + .45, d.z * .55});
+        }
+        if (!o.write(out + "Data/Models/Forest/cattails.obj") || !object("cattails", xml, "r=\"85\" g=\"90\" b=\"67\"")) {
+            if (problem) *problem = "could not write cattails";
+            return false;
+        }
+    }
     // Fallen leaves: small sprays off the game's young tree, lying every which way, some with an edge up
     const std::string xml = read(game + "Data/Objects/Plants/Trees/temperate/deciduous_sapling.xml");
     std::minstd_rand rng(7654321);

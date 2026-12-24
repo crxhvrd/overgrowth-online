@@ -49,6 +49,12 @@ THE INSANE DIFFICULTY, THE HUD, THE CAMERA, CHEATS, WEATHER
   have their own pages in Settings. Cheats and Weather are in the pause
   menu. Online the host decides who may cheat, and with what.
 
+CONTROLLERS
+  Xbox and PlayStation controllers work in the game and in all menus; see
+  Settings > Gamepad. Start (Options) opens the menu. If a DualSense shows
+  Xbox buttons, or its triggers do nothing, turn Steam Input off in
+  Overgrowth's controller settings in Steam and restart the game.
+
 VULKAN
   Settings > Screen > Renderer switches between OpenGL (the default) and
   Vulkan (restart the game after changing it). Vulkan needs a graphics

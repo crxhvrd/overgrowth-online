@@ -46,7 +46,8 @@ for f in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
     shutil.copy2(f"{crt}/{f}", online)
 
 # Our Data overlay: scripts, shaders and the small files at the top
-for d in ["Scripts", "GLSL", "Levels/OvergrowthOnline", "Objects/spawn", "Items/arena", "Particles/weather", "Textures/OvergrowthOnline"]:  # (Levels/OvergrowthOnline: the lobby's camp level)
+for d in ["Scripts", "Fonts", "GLSL", "Levels/OvergrowthOnline", "Objects/spawn", "Items/arena", "Particles/weather", "Textures/OvergrowthOnline",
+          "Textures/Terrain/OvergrowthOnline", "Models/OvergrowthOnline", "Objects/OvergrowthOnline"]:  # (Levels/OvergrowthOnline and the last three: the lobby's camp)
     shutil.copytree(f"{ROOT}/Data/{d}", f"{online}/Data/{d}", ignore=shutil.ignore_patterns("*.bytecode"))
 for f in os.listdir(ROOT + "/Data"):
     if os.path.isfile(f"{ROOT}/Data/{f}"):
@@ -80,6 +81,8 @@ shutil.copy2(seed, f"{online}/Data/VulkanShaders/pipelines.txt")
 # Licences: the engine (Apache-2.0), the libraries shipped as DLLs and the ones compiled in
 os.makedirs(online + "/licenses")
 shutil.copy2(ROOT + "/LICENSE", online + "/LICENSE.txt")
+for f in ["PolyForm-Strict-1.0.0.md", "Additional-Permissions.md"]:  # (the parts of ours that aren't Apache-2.0: LICENSES/README.md)
+    shutil.copy2(f"{ROOT}/LICENSES/{f}", online + "/licenses")
 for lib, src in [("SDL2", "SDL2-2.0.20/COPYING.txt"), ("SDL2_net", "SDL2_net-2.0.1/COPYING.txt"),
                  ("OpenAL-soft", "openal-soft-1.18.2-bin/COPYING"), ("libogg", "libogg-1.3.3/COPYING"),
                  ("libvorbis", "libvorbis-1.3.6/COPYING"), ("openvr", "openvr-master/LICENSE"),

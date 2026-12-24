@@ -32,7 +32,7 @@ struct Settings {
 };
 
 // PCG32. One stream per purpose (Random(s, kStreamPaths)), so a change in one step leaves the others' rolls alone
-enum Stream : uint32_t { kStreamShape = 1, kStreamPaths, kStreamHeights, kStreamCover, kStreamStarts, kStreamLand, kStreamDress, kStreamColour, kStreamLook, kStreamPlaces };
+enum Stream : uint32_t { kStreamShape = 1, kStreamPaths, kStreamHeights, kStreamCover, kStreamStarts, kStreamLand, kStreamDress, kStreamColour, kStreamLook, kStreamPlaces, kStreamSand };
 class Random {
 public:
     Random(const Settings& s, uint32_t stream);
@@ -63,6 +63,7 @@ struct Layout {
     std::vector<int32_t> rim;        // 72 points, the border every 5 degrees: distance from the middle, cm
     std::vector<Solid> solids;
     std::vector<Start> starts;       // 8 to 12, any two >= 1150 cm apart if at all possible
+    std::vector<Start> inner;        // (a field:) more of them anywhere on it, nearer each other: online_arena.as draws from all
     Start duel[2];                   // a fair pair 15 to 17 m apart, always there
     int centre_x = 0, centre_y = 0, centre_z = 0;  // where the sword in the middle lies
     std::string shape;               // which template, for the report

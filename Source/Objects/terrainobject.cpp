@@ -33,6 +33,7 @@
 
 #include <Physics/bulletworld.h>
 #include <Physics/bulletobject.h>
+#include <btBulletDynamicsCommon.h>
 
 #include <Internal/common.h>
 #include <Internal/datemodified.h>
@@ -143,12 +144,24 @@ void TerrainObject::Draw() {
         return;
     }
     DrawTerrain();
+    if (scenegraph_->sky->snow.Lies() && !preview_mode && !terrain_info_.minimal) {
+        DrawTerrain(1);
+        DrawTerrain(2);
+    }
+    if (scenegraph_->sky->sand.Lies() && !preview_mode && !terrain_info_.minimal) {
+        DrawTerrain(3);
+    }
+    if (scenegraph_->sky->rough.Lies() && !preview_mode && !terrain_info_.minimal) {
+        DrawTerrain(4);
+    }
 
     if (!terrain_info_.minimal) {
         static const mat4 identity;
+        DetailObjectSurface::WriteMotion(true);
         for (auto& detail_object_surface : terrain_.detail_object_surfaces) {
             detail_object_surface->Draw(identity, DetailObjectSurface::TERRAIN, vec3(1.0f), scenegraph_->sky->GetSpecularCubeMapTexture(), &scenegraph_->light_probe_collection, scenegraph_);
         }
+        DetailObjectSurface::WriteMotion(false);
     }
 }
 
@@ -218,6 +231,12 @@ void TerrainObject::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_
         FormatString(shader_str[1], kShaderStrSize, "%s #SHADOW_CASCADE", shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
+    // Overgrowth Online: where the sand is pressed in, its own mesh is drawn
+    const bool sand_cut = draw_type == kDrawDepthOnly && scenegraph_->sky->sand.Lies();
+    if (sand_cut) {
+        FormatString(shader_str[1], kShaderStrSize, "%s #SAND_CUT", shader_str[0]);
+        std::swap(shader_str[0], shader_str[1]);
+    }
     if (use_tesselation) {
         FormatString(shader_str[1], kShaderStrSize, "%s #FRACTAL_DISPLACE", shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
@@ -228,6 +247,9 @@ void TerrainObject::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_
     shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
     shaders->SetUniformFloat("time", game_timer.GetRenderTime());
     shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
+    if (sand_cut) {
+        scenegraph_->sky->sand.SetCut();
+    }
     const vec3 translation = GetTranslation();
 
     // Overgrowth Online (GL 4.6 stage 2.4): positions only
@@ -253,6 +275,37 @@ void TerrainObject::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_
     graphics->EndVertexLayout();
     graphics->ResetVertexAttribArrays();
 
+    // Overgrowth Online: the snow about the camera
+    if (draw_type == kDrawDepthOnly && scenegraph_->sky->snow.Lies()) {
+        for (bool wide : {false, true}) {
+            const int snow_shader = shaders->returnProgram(wide ? "envobject #TERRAIN #DEPTH_ONLY #SNOW_SHELL #SNOW_FAR" : "envobject #TERRAIN #DEPTH_ONLY #SNOW_SHELL");
+            shaders->setProgram(snow_shader);
+            shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
+            shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
+            scenegraph_->sky->snow.DrawShell(snow_shader, wide);
+        }
+    }
+    // ... and the sand, where it is pressed in
+    if (sand_cut) {
+        shaders->setProgram(shaders->returnProgram("envobject #TERRAIN #DEPTH_ONLY #SAND_SHELL"));
+        shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
+        shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
+        shaders->SetUniformVec4("rough_at", scenegraph_->sky->rough.Map());
+        scenegraph_->sky->sand.DrawShell();
+    }
+    // ... and the lumps on the rest of it
+    if (draw_type == kDrawDepthOnly && scenegraph_->sky->rough.Lies()) {
+        shaders->setProgram(shaders->returnProgram(sand_cut ? "envobject #TERRAIN #DEPTH_ONLY #ROUGH_SHELL #SAND_CUT" : "envobject #TERRAIN #DEPTH_ONLY #ROUGH_SHELL"));
+        shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
+        shaders->SetUniformVec3("cam_pos", ActiveCameras::Get()->GetPos());
+        if (sand_cut) {
+            scenegraph_->sky->sand.SetCut();
+        }
+        for (bool distant : {false, true}) {
+            scenegraph_->sky->rough.DrawShell(ActiveCameras::Get(), distant);
+        }
+    }
+
     // Overgrowth Online (RT): its grass in the depth prepass too, where it's ray traced (the
     // rays then start from the blades, not the ground under them)
     if (draw_type == kDrawDepthOnly && Raytrace::GrassInPrepass()) {
@@ -277,6 +330,23 @@ void TerrainObject::GetShaderNames(std::map<std::string, int>& preload_shaders) 
     FormatString(shader_str[0], kShaderStrSize, "envobject #TERRAIN #DETAILMAP4 %s", shader_extra.c_str());
     preload_shaders[shader_str[0]] = SceneGraph::kPreloadTypeAll;
     preload_shaders["envobject #TERRAIN #DEPTH_ONLY"] = 0;
+    if (shader_extra.find("#NATURAL") != std::string::npos) {  // (Overgrowth Online: snow, before it falls)
+        const std::string land = shader_str[0];
+        preload_shaders[land + " #SNOW_SHELL"] = SceneGraph::kPreloadTypeAll;
+        preload_shaders[land + " #SNOW_SHELL #SNOW_FAR"] = SceneGraph::kPreloadTypeAll;
+        if (terrain_.detail_maps_info.size() > 3 && terrain_.detail_maps_info[3].materialpath.find("/sand.xml") != std::string::npos) {
+            preload_shaders[land + " #SAND_SHELL"] = SceneGraph::kPreloadTypeAll;
+            preload_shaders[land + " #SAND_CUT"] = SceneGraph::kPreloadTypeAll;
+            preload_shaders[land + " #ROUGH_SHELL #SAND_CUT"] = SceneGraph::kPreloadTypeAll;
+            preload_shaders["envobject #TERRAIN #DEPTH_ONLY #ROUGH_SHELL #SAND_CUT"] = 0;
+            preload_shaders["envobject #TERRAIN #DEPTH_ONLY #SAND_SHELL"] = 0;
+            preload_shaders["envobject #TERRAIN #DEPTH_ONLY #SAND_CUT"] = 0;
+        }
+        preload_shaders["envobject #TERRAIN #DEPTH_ONLY #SNOW_SHELL"] = 0;
+        preload_shaders[land + " #ROUGH_SHELL"] = SceneGraph::kPreloadTypeAll;
+        preload_shaders["envobject #TERRAIN #DEPTH_ONLY #ROUGH_SHELL"] = 0;
+        preload_shaders["envobject #TERRAIN #DEPTH_ONLY #SNOW_SHELL #SNOW_FAR"] = 0;
+    }
     preload_shaders["envobject #TERRAIN #DEPTH_ONLY #SHADOW_CASCADE"] = 0;
 
     terrain_.GetShaderNames(preload_shaders);
@@ -315,6 +385,25 @@ TerrainObject::TerrainObject(const TerrainInfo& _terrain_info) : bullet_object_(
 TerrainObject::~TerrainObject() {
     if (added_to_physics_scene_)
         scenegraph_->bullet_world_->RemoveStaticObject(&bullet_object_);
+    if (item_ground_ != NULL) {
+        scenegraph_->bullet_world_->RemoveStaticObject(&item_ground_);
+    }
+}
+
+void TerrainObject::SinkGround(const std::vector<float>& down) {
+    const Model& model = terrain_.GetModel();
+    if (ground_ == NULL || bullet_object_ == NULL || down.size() * 3 != ground_->vertices.size() || down.size() * 3 != model.vertices.size()) {
+        return;
+    }
+    btVector3 lo(1e18f, 1e18f, 1e18f), hi(-1e18f, -1e18f, -1e18f);
+    for (size_t i = 0; i < down.size(); ++i) {
+        ground_->vertices[i * 3 + 1] = model.vertices[i * 3 + 1] - down[i];
+        const btVector3 at(model.vertices[i * 3], model.vertices[i * 3 + 1], model.vertices[i * 3 + 2]);
+        lo.setMin(at - btVector3(0.0f, 0.5f, 0.0f));
+        hi.setMax(at);
+    }
+    ((btBvhTriangleMeshShape*)bullet_object_->shape.get())->refitTree(lo, hi);
+    scenegraph_->bullet_world_->UpdateSingleAABB(bullet_object_);
 }
 
 void TerrainObject::PreparePhysicsMesh() {
@@ -344,7 +433,19 @@ void TerrainObject::PreparePhysicsMesh() {
             bullet_object_ = obj;
         } else {
             PROFILER_ZONE(g_profiler_ctx, "Creating new static mesh");
-            bullet_object_ = scenegraph_->bullet_world_->CreateStaticMesh(&terrain_.GetModel(), -1, BW_NO_FLAGS);
+            const Model* model = &terrain_.GetModel();
+            // Overgrowth Online: bodies sink into sand, things lie on it
+            const std::vector<DetailMapInfo>& layers = terrain_.detail_maps_info;
+            if (!terrain_info_.minimal && layers.size() > 3 && layers[3].materialpath.find("/sand.xml") != std::string::npos) {
+                ground_.reset(new Model());
+                ground_->vertices = model->vertices;
+                ground_->faces = model->faces;
+                item_ground_ = scenegraph_->bullet_world_->CreateStaticMesh(model, -1, BW_NO_FLAGS);
+                item_ground_->owner_object = this;
+                scenegraph_->bullet_world_->SetFilter(item_ground_, ItemGroundFilter, ItemGroundFilter);
+                model = ground_.get();
+            }
+            bullet_object_ = scenegraph_->bullet_world_->CreateStaticMesh(model, -1, BW_NO_FLAGS);
 
             if (kCachePhysicsShape) {
                 /*PROFILER_ZONE(g_profiler_ctx, "Serializing cached mesh to disk");
@@ -413,7 +514,7 @@ MaterialRef TerrainObject::GetMaterial(const vec3& pos, int* tri) {
     return terrain_.GetMaterialAtPoint(pos, tri);
 }
 
-void TerrainObject::DrawTerrain() {
+void TerrainObject::DrawTerrain(int layer) {
     if (g_debug_runtime_disable_terrain_object_draw_terrain) {
         return;
     }
@@ -443,6 +544,13 @@ void TerrainObject::DrawTerrain() {
     }
     if (use_tesselation) {
         FormatString(shader_str[1], kShaderStrSize, "%s #FRACTAL_DISPLACE", shader_str[0]);
+        std::swap(shader_str[0], shader_str[1]);
+    }
+    // Overgrowth Online: the snow about the camera, lit as the land is (Weather/snow.h); the sand that is pressed in, and the land without it
+    const bool cut = (layer == 0 || layer == 4) && scenegraph_->sky->sand.Lies() && !preview_mode && !terrain_info_.minimal;
+    if (layer || cut) {
+        static const char* const kLayers[6] = {"%s #SAND_CUT", "%s #SNOW_SHELL", "%s #SNOW_SHELL #SNOW_FAR", "%s #SAND_SHELL", "%s #ROUGH_SHELL", "%s #ROUGH_SHELL #SAND_CUT"};
+        FormatString(shader_str[1], kShaderStrSize, kLayers[layer == 4 && cut ? 5 : layer], shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
     int shader = shaders->returnProgram(shader_str[0], use_tesselation ? Shaders::kTesselation : Shaders::kNone);
@@ -541,6 +649,27 @@ void TerrainObject::DrawTerrain() {
     scenegraph_->BindDecals(shader);
     scenegraph_->BindLights(shader);
     shaders->SetUniformMat4Array("shadow_matrix", shadow_matrix);
+    if (cut) {
+        scenegraph_->sky->sand.SetCut();
+    }
+    if (layer == 3) {
+        PROFILER_GPU_ZONE(g_profiler_ctx, "Draw sand");
+        shaders->SetUniformVec4("rough_at", scenegraph_->sky->rough.Map());
+        scenegraph_->sky->sand.DrawShell();
+        return;
+    }
+    if (layer == 4) {
+        PROFILER_GPU_ZONE(g_profiler_ctx, "Draw rough ground");
+        for (bool distant : {false, true}) {
+            scenegraph_->sky->rough.DrawShell(cam, distant);
+        }
+        return;
+    }
+    if (layer) {
+        PROFILER_GPU_ZONE(g_profiler_ctx, "Draw snow");
+        scenegraph_->sky->snow.DrawShell(shader, layer == 2);
+        return;
+    }
     const vec3 translation = GetTranslation();
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw opaque terrain patches");

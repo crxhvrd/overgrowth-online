@@ -42,6 +42,21 @@ struct Surface {
     // through `tint_mask`'s alpha (its normal map's, as the draw has it; 0: the whole of it)
     float tint[3] = {1.0f, 1.0f, 1.0f};
     GLuint tint_mask = 0;
+    bool loose = false;         // grass that the depth prepass leaves out (blades, tall plants, what is far off): instance mask 0x80. It shadows and is reflected; no pixel is ever taken for it
+    // What reflections shade it by (rt_hit.glsl), as its draw does
+    enum Kind { kThing, kLeaves, kGrass, kLand, kLayered, kBody, kMade };
+    enum NormalMap { kNoNormals, kObjectNormals, kTangentNormals, kWorldNormals };
+    Kind kind = kThing;
+    NormalMap normals = kNoNormals;
+    GLuint normal_map = 0;
+    GLuint weights = 0;         // how much of each layer; leaves: what light comes through; grass: the land's colour; else roughness and metalness
+    struct {
+        GLuint array = 0;
+        int slice = -1;
+    } layers[4];
+    float material[4] = {0.8f, 0.0f, 0.04f, 0.0f};  // roughness, metalness, reflectance; leaves: the turn (a quaternion) not in their transform; grass: height, how much brighter, 1 a plant
+    float more[4] = {0.0f, 0.0f, 0.0f, 0.0f};       // layers: their sizes; leaves: their season; grass: its average colour, how much of the ground's it takes
+    float land = 0.0f;                              // grass: 1 / how wide the land is
 };
 
 // The scene to trace, gathered again for each scene drawn: a mesh in object space (the
@@ -69,10 +84,23 @@ struct PlantPose {
     float translation[3] = {};
     float time = 0.0f;
     float shake = 0.0f;
+    float eye[3] = {};       // the camera's place
+    float lean[3] = {};      // how far the wind leans it: x, z a metre of height; its foot's height (in `transform` already)
     float scroll = 0.0f;     // (as AddMesh's)
     bool waterfall = false;  // envobject #WATERFALL: the wind's shake at a fixed 0.1, not by the stability, not turned
 };
 void AddPlant(const void* owner, const Model& model, const PlantPose& pose, const Surface& surface, bool deform);
+// The same as AddMesh for many meshes of a few kinds, written by several threads: a kind is made ready once a scene (Prepare, the main thread;
+// ok false: its texture or model isn't there yet), rows are made for all (Reserve), each written by whoever has it (Put; one not ok: nothing is there)
+struct alignas(16) Prepared {
+    unsigned char instance[64], material[112];
+    const bool* built = nullptr;
+    bool ok = false;
+};
+void Prepare(const Model& model, const Surface& surface, Prepared* out);
+size_t Reserve(size_t count);
+void Put(size_t row, const Prepared& kind, const float transform[16], const float* tint, const float* more);  // (tint 3, more 4 floats; NULL: the kind's)
+int CompareRows(size_t first, size_t count, size_t second);  // (tests: how many of them aren't the same as those from `second` on, which are taken away)
 int SceneInstances();  // (diagnostics: the meshes added since BeginScene)
 
 struct LightingPass {
@@ -85,6 +113,8 @@ struct LightingPass {
     // light that gets there, 1 not traced); what sizes the penumbras (RG16F: the sun's
     // blocker distance, the lights' penumbra width)
     GLuint raw = 0, raw_prev = 0, history_prev = 0, history = 0, mask = 0, extra = 0;
+    GLuint full_depth_prev = 0;    // last frame's depth as its colour pass left it (0: none): the plants the prepass leaves out
+    float to_prev[16] = {};        // world to last frame's clip space, as drawn (full_depth_prev)
     uint32_t width = 0, height = 0;
     float inv_view_proj[16] = {};  // clip space (depth 0..1) to world, column-major, as drawn (jitter and all)
     float reprojection[16] = {};   // this frame's clip space to last frame's (has_history)
@@ -97,6 +127,7 @@ struct LightingPass {
     float cone = 0.0f;             // the sun's angular radius, radians (0: hard)
     int sun_rays = 1;              // per pixel (0: the sun isn't traced)
     int ao_rays = 0;               // per pixel (0: no ambient occlusion)
+    bool sand = false;             // sand is pressed in near the camera: the drawn land lies lower there than the traced one
     float ao_range = 1.5f;         // how far the AO's rays look, world units
     uint32_t frame = 0;            // the sequence the rays are spread over
     float bias = 0.0f;             // the ray's start off the surface per unit of its distance
@@ -126,6 +157,7 @@ struct LightingPass {
     // pixel traced, not denoised, written as SH into gi_raw and gi_dir (the colour pass reads
     // those)
     bool gi_rr = false;
+    float snow = 0.0f;  // how much of the land it covers
     uint32_t gi_debug = 0;
     float sun_color[3] = {};
     bool gi_cache_reset = false;

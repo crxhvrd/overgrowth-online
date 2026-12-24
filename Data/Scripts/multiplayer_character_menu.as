@@ -6,6 +6,7 @@
 
 MusicLoad ml("Data/Music/menu.xml");
 IMGUI@ imGUI;
+const bool menu_fits = MenuFits(1.1f);  // (its page, down to Save)
 TextBox player_name;
 bool name_rejected = false;
 
@@ -23,7 +24,7 @@ void Initialize() {
     player_name.input_text = ConfigHasKey("playername") ? GetConfigValueString("playername") : "";
     player_name.default_text = "Steam name";
     player_name.max_length = 24;
-    player_name.text_font = FontSetup("Lato-Regular", 36, HexColor("#E6E6E6"), true);
+    player_name.text_font = FontSetup("Lato-Regular", 36, HexColor("#E9E1D2"), true);
     player_name.on_enter_message = "Save";
     character_picker.Load();
     BuildUI();

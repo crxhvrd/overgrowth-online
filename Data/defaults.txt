@@ -42,6 +42,7 @@ rt_grass:               1
 clouds:                 2
 colour_preset:          0
 rt_grass_range:         25
+rt_grass_seen:          45
 rt_grass_max:           40000
 rt_light_shadows:       0
 rt_light_rays:          2
@@ -223,13 +224,19 @@ gamepad[attack]:         righttrigger
 gamepad[grab]:           lefttrigger
 gamepad[item]:           a
 gamepad[drop]:           x
-gamepad[quit]:           back
-gamepad[skip_dialogue]:  start
+gamepad[scoreboard]:     back
+gamepad[view]:           rightstick
+gamepad[quit]:           start
+gamepad[skip_dialogue]:  b
 gamepad[menu_up]:        dpup
 gamepad[menu_down]:      dpdown
 gamepad[menu_left]:      dpleft
 gamepad[menu_right]:     dpright
 gamepad[menu_return]:    a
+gamepad[menu_back]:      b
+gamepad[menu_extra]:     y
+gamepad[menu_prev]:      leftshoulder
+gamepad[menu_next]:      rightshoulder
 
 // Used to keep track of which player's gamepad value is currently being edited.
 // Automatically reset at launch
@@ -239,6 +246,13 @@ menu_player_config:     0
 // Deadzone tested with my cheap wired X360 controller
 gamepad_deadzone: 0.075
 gamepad_look_sensitivity: 1.25
+gamepad_invert_look: false
+// Vibration's strength (0 to 1.5), the triggers' resistance and the light bar (DualSense),
+// the buttons shown: auto, xbox or playstation
+gamepad_vibration: 1
+gamepad_triggers: true
+gamepad_light: true
+gamepad_icons: auto
 controller[movex]:  axis1
 controller[movey]:  axis2
 controller[lookx]:  axis3

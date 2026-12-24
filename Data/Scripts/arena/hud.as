@@ -9,13 +9,31 @@ bool arena_tab = false;
 int arena_watch = -1;  // local object, read after character cameras in CoopSpectateUpdate
 int arena_self = -1;
 int arena_label = 0;
-const vec4 arena_ink(0.045f, 0.04f, 0.038f, 0.88f);
-const vec4 arena_paper = HexColor("#FFF4DA");
-const vec4 arena_gold = HexColor("#FFD370");
+const vec4 arena_ink = InkAlpha(kInkDark, 0.82f);
+const vec4 arena_paper = kInkBone;
+const vec4 arena_gold = kInkValue;
 #include "arena/side_colors.as"
 
+// In the HUD's size (Settings, HUD): its space is as much smaller
+void HudSpace(bool on) {
+    screenMetrics.SetMenuSize(on && ConfigHasKey("ohud_scale") ? max(0.6f, min(1.4f, GetConfigValueFloat("ohud_scale"))) : 1.0f);
+}
+
+// A stroke of ink under a line
+void Stroke(const vec2 &in at, const vec2 &in size, float alpha) {
+    IMImage stroke(kInkBrush);
+    stroke.setSize(size);
+    stroke.setColor(InkAlpha(kInkDark, alpha * 0.85f));
+    stroke.setClip(false);
+    root.addFloatingElement(stroke, "stroke" + at.x + "_" + at.y, at, 1);
+}
+
+float arena_size = 1.0f;
+
 void SetWindowDimensions(int w, int h) {
+    HudSpace(true);
     imGUI.doScreenResize();
+    HudSpace(false);
     arena_dirty = true;
 }
 
@@ -26,6 +44,7 @@ void ArenaCanvas() {
     imGUI.setup();
     IMContainer canvas(screenMetrics.GUISpace.x, screenMetrics.GUISpace.y);
     @root = canvas;
+    imGUI.getMain().setAlignment(CALeft, CATop);  // (the panel is 2560 wide whatever the HUD size)
     imGUI.getMain().setElement(canvas);
     arena_label = 0;
 }
@@ -33,7 +52,7 @@ void ArenaCanvas() {
 void Label(const string &in value, float x, float y, float width, int px,
            const vec4 &in tint, bool head = false, bool left = false) {
     if(value == "") return;
-    FontSetup font = NameFont(value, FontSetup(head ? "edosz" : "Cella", px, tint, true));
+    FontSetup font = NameFont(value, FontSetup(head ? "edosz" : "Lato-Regular", px, tint, true));
     // IMText only acquires dimensions once attached to an IMGUI owner.
     // Use its exact atlas and flags to fit, then let the container align it.
     string path = "Data/Fonts/" + font.fontName + ".ttf";
@@ -116,7 +135,7 @@ void DuelStrip(JSONValue rows, float cx, float width) {
         Label("" + row["points"].asInt(), x+block-36, 128, 60, 46, tint, true);
         int wins = row["streak"].asInt();
         if(wins >= 2) {
-            Brush(vec2(x, 162), vec2(block, 58), 0.94f);
+            Stroke(vec2(x, 162), vec2(block, 58), 0.94f);
             Label(wins + " win streak", x+block/2, 190, block-20, 37, arena_gold, true);
         }
     }
@@ -131,7 +150,7 @@ void DuelStrip(JSONValue rows, float cx, float width) {
               center, 276, line-30, 36, arena_paper, true);
     }
     if(mine > 0) {
-        Brush(vec2(center-230, 308), vec2(460, 64), 0.94f);
+        Stroke(vec2(center-230, 308), vec2(460, 64), 0.94f);
         Label(QueuePrompt(mine), center, 339, 430, 40, arena_gold, true);
     }
 }
@@ -142,7 +161,7 @@ void RoundStrip(JSONValue s, float cx, float width) {
     string goal = Objective(s);
     bool horn = s["phase"].asInt() == int(kFighting) && s["seconds"].asInt() <= 10;
     if(horn) goal += "    " + s["seconds"].asInt() + "s";
-    Brush(vec2(cx - width/2, 8), vec2(width, 84), 0.93f);
+    Stroke(vec2(cx - width/2, 8), vec2(width, 84), 0.93f);
     Label(goal, cx, 48, width - 60, 50, horn ? HexColor("#FFAC79") : arena_paper, true);
     if(LadderSnapshot()) {
         DuelStrip(rows, cx, width);
@@ -199,7 +218,7 @@ void DrawScoreboard(JSONValue s, float cx, float cy, float w) {
         y = min(252.0f, cy * 1.22f - height);
     }
     Panel(vec2(x, y), vec2(w, height), vec4(0.04f, 0.035f, 0.03f, 0.95f));
-    Brush(vec2(x, y), vec2(w, 90), 0.9f);
+    Stroke(vec2(x, y), vec2(w, 90), 0.9f);
     Label("Fighters", x+36, y+42, w*0.45f, 52, arena_gold, true, true);
     Label("State", x+w*0.65f, y+42, w*0.12f, 40, arena_paper, true);
     Label("Points", x+w*0.80f, y+42, w*0.14f, 40, arena_paper, true);
@@ -239,7 +258,7 @@ void RebuildArena() {
         float board = LadderSnapshot() ? min(cx * 0.72f, 960.0f) : min(cx * 1.25f, 1056.0f);
         DrawScoreboard(arena_state, cx, cy, board);
     } else if(shown_text != "") {
-        Brush(vec2(cx-width*0.5f, cy-83), vec2(width, 166), 0.92f);
+        Stroke(vec2(cx-width*0.5f, cy-83), vec2(width, 166), 0.92f);
         Label(shown_text, cx, cy, width-90, 95, arena_paper, true);
     }
     int at = arena_ids.find(arena_watch);
@@ -250,7 +269,7 @@ void RebuildArena() {
         float x = cx;
         if(LadderSnapshot())
             x = max(cx, min(310.0f / screenMetrics.GUItoScreenXScale + width*0.55f, cx*2 - width*0.55f));
-        Brush(vec2(x-width*0.55f, cy*2-130), vec2(width*1.1f, 100), 0.95f);
+        Stroke(vec2(x-width*0.55f, cy*2-130), vec2(width*1.1f, 100), 0.95f);
         Label(prompt + "Watching " + name + ": attack for next", x, cy*2-82, width, 48, arena_gold, true);
     }
 }
@@ -271,7 +290,12 @@ int WatchTarget(int me) {
 }
 
 void UpdateArenaHUD() {
-    bool tab = GetInputDown(0, "tab");
+    HudSpace(true);
+    if(arena_size != screenMetrics.GUISpace.x) {
+        arena_size = screenMetrics.GUISpace.x;
+        arena_dirty = true;
+    }
+    bool tab = GetInputDown(0, "tab") || GetInputDown(0, "scoreboard");
     int me = ArenaSelf();
     int target = WatchTarget(me);
     if(arena_dirty || tab != arena_tab || target != arena_watch || me != arena_self) {
@@ -282,8 +306,11 @@ void UpdateArenaHUD() {
         arena_dirty = false;
     }
     imGUI.update();
+    HudSpace(false);
 }
 
 void DrawGUI() {
+    HudSpace(true);
     imGUI.render();
+    HudSpace(false);
 }

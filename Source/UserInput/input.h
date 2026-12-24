@@ -26,6 +26,7 @@
 #include <UserInput/keyboard.h>
 #include <UserInput/mouse.h>
 #include <UserInput/joystick.h>
+#include <UserInput/gamepad.h>
 
 #include <Editors/editor_utilities.h>
 #include <Internal/referencecounter.h>
@@ -76,6 +77,18 @@ class Input {
     void UpdateGamepadDeadzone();
     void ClearQuitRequested();
     int PlayerOpenedMenu();
+    // Overgrowth Online: the controller in use was pulled out or ran empty (once)
+    bool TakeControllerLost();
+    // Overgrowth Online: the player holds a controller now, not the mouse or the keyboard
+    bool UsingController() const;
+    static bool pretend_controller;  // (menus drawn without the game: Testing/script_check.cpp)
+    int last_joystick = -1;
+    // Overgrowth Online: something open in a menu script (a list, a question) closes with the back button itself
+    int back_taken = 0;
+    // Overgrowth Online: the buttons held now count for nothing until they are let go (a menu closed)
+    void SwallowController();
+    void UpgradeGamepadLayout();  // once, when the config is read
+    std::set<std::string> swallowed;
     void AllowControllerInput(bool allow);
 
     int AllocateRemotePlayerInput();
@@ -107,6 +120,7 @@ class Input {
         std::vector<SDL_GameControllerButtonBind> gamepad_bind;
         Joystick joystick;
         int player_input;
+        Gamepad::Pad pad;
     };
     typedef ReferenceCounter<JoystickStruct> RC_JoystickStruct;
     typedef std::map<int, RC_JoystickStruct> JoystickMap;
@@ -146,6 +160,10 @@ class Input {
 
    private:
     void ApplyInjectedInput(PlayerInput& control);
+    void MouseMoved(const SDL_Event& event);
+    bool controller_lost_ = false;
+    float mouse_moved_ = 0.0f;
+    uint32_t mouse_moved_at_ = 0;
 
     unsigned num_players_;
     BindMap bindings_;
@@ -162,6 +180,7 @@ class Input {
     bool grab_mouse_;
     bool invert_x_mouse_look_;
     bool invert_y_mouse_look_;
+    bool invert_y_gamepad_look_ = false;
     float mouse_sensitivity_;
 
     bool use_raw_input;

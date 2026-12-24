@@ -8,6 +8,7 @@ repo's test folder are ever stopped. The user's own game (Overgrowth.exe from
 Steam) is never touched.
 """
 
+import glob
 import os
 import re
 import shutil
@@ -57,7 +58,7 @@ DEFAULT_KEYS = {
 
 def _powershell(*args):
     return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"] + list(args),
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace")
 
 
 def our_processes():
@@ -83,6 +84,41 @@ def stop_all():
         subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL, capture_output=True)
         stopped.append(pid)
     return stopped
+
+
+KEEP_DAYS = 3
+_swept = False
+
+
+def _remove_tree(path):
+    """A folder of ours, and of the links in it only the links (a linked mod's own files stay)."""
+    for d, dirs, _ in os.walk(path):
+        for n in [n for n in dirs if os.path.isjunction(f"{d}/{n}") or os.path.islink(f"{d}/{n}")]:
+            os.rmdir(f"{d}/{n}")
+            dirs.remove(n)
+    shutil.rmtree(path)
+
+
+def sweep(days=KEEP_DAYS, seconds=20.0):
+    """Clears what old tests left: their write dirs, and the shader checks' compiled shaders (not reports or screenshots).
+    (12-24: 511 write dirs, 69 GB, as each test used a name of its own.) Never fails a test; what is left over waits for the next one."""
+    end, before, gone = time.time() + seconds, time.time() - days * 86400, []
+    old = [(p, (p, p + "/writedir", p + "/writedir/logfile.txt", p + "/session.json")) for p in glob.glob(RUN_DIR + "/*")]
+    old += [(p, (p,)) for p in glob.glob(RESULTS + "/*/shader_spirv")]
+    try:
+        commands = " ".join(str(c) for _, c in our_processes()).replace("\\", "/")
+        for path, signs in old:
+            path = path.replace("\\", "/")
+            if time.time() > end:
+                break
+            if not os.path.isdir(path) or os.path.isjunction(path) or path + "/" in commands:
+                continue
+            if max(os.path.getmtime(s) for s in signs if os.path.exists(s)) < before:
+                _remove_tree(path)
+                gone.append(path)
+    except OSError as e:
+        print("sweep:", e)
+    return gone
 
 
 def user_game_running():
@@ -131,6 +167,10 @@ class Instance:
     # Set-up ---------------------------------------------------------------------------
 
     def prepare(self):
+        global _swept
+        if not _swept:
+            _swept = True
+            sweep()
         if os.path.isdir(self.dir):
             mods = self.writedir + "Data/Mods"
             for m in os.listdir(mods) if os.path.isdir(mods) else []:
@@ -156,7 +196,7 @@ class Instance:
 
         for mod in self.mods:
             dest = self.writedir + "Data/Mods/" + os.path.basename(mod.rstrip("/"))
-            if self.link_mods:
+            if self.link_mods or os.path.basename(mod.rstrip("/")) == "gen_mod":  # (the generated maps: 1.5 GB a copy)
                 import _winapi
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 _winapi.CreateJunction(os.path.abspath(mod), os.path.abspath(dest))

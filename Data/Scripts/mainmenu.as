@@ -68,12 +68,11 @@ void BuildUI(){
     logo_holder_holder.append(logo_holder);
     left_panel.append(logo_holder);
 
-    left_panel.append(IMSpacer(DOVertical, 100));
+    left_panel.append(IMSpacer(DOVertical, 60));
     IMDivider horizontal_buttons_holder(DOHorizontal);
-    horizontal_buttons_holder.append(IMSpacer(DOHorizontal, 75));
+    horizontal_buttons_holder.append(IMSpacer(DOHorizontal, kInkLeft - kInkIndent));
     IMDivider buttons_holder("buttons_holder", DOVertical);
-    buttons_holder.append(IMSpacer(DOHorizontal, 200));
-    buttons_holder.setAlignment(CACenter, CACenter);
+    buttons_holder.setAlignment(CALeft, CACenter);
     horizontal_buttons_holder.append(buttons_holder);
     left_panel.append(horizontal_buttons_holder);
 

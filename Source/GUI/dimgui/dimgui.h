@@ -33,6 +33,8 @@
 // Overgrowth Online: player nicknames over characters, drawn with the game's font in
 // the overlay pass (queued while the scene draws; MovementObject::DrawNametag)
 void QueueGameNametag(int id, const vec3& pos, const std::string& text, float opacity);
+// The HUD shows the players' names itself, with their health (gameplay/hud.as, every frame it does)
+void NametagsByHud();
 extern bool g_test_open_chat;  // test bridge "chat_open": the chat opens as Enter opens it
 
 class ImGuiTextEditCallbackData;

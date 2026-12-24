@@ -22,7 +22,7 @@ const vec3 kFireTint = vec3(2.8f, 1.3f, 0.42f);
 const float kStandHeight = 0.453f;  // (a pose's ground is the standing character's feet)
 const string kPose = "Data/Animations/r_dialogue_handhips.anm";
 const vec4 kPanel = vec4(0.06f, 0.06f, 0.07f, 0.84f);
-FontSetup room_head_font("edosz", 70, HexColor("#F2C759"), true);
+FontSetup room_head_font("edosz", 70, HexColor("#E3B45A"), true);
 
 vec3 fire_pos;
 bool have_fire = false;
@@ -43,15 +43,17 @@ float next_pose = 0.0f;
 
 void Init(string level_name) {
     @imGUI = CreateIMGUI();
+    BoardSpace(true);
     imGUI.clear();
     imGUI.setHeaderHeight(0);
     imGUI.setFooterHeight(0);
     imGUI.setup();
+    BoardSpace(false);
     ReadMarkers();
     player_name.input_text = ConfigHasKey("playername") ? GetConfigValueString("playername") : "";
     player_name.default_text = "Steam name";
     player_name.max_length = 24;
-    player_name.text_font = FontSetup("Lato-Regular", 36, HexColor("#E6E6E6"), true);
+    player_name.text_font = FontSetup("Lato-Regular", 36, HexColor("#E9E1D2"), true);
     player_name.on_enter_message = "save";
     character_picker.Load();
 }
@@ -68,7 +70,9 @@ void ReceiveMessage(string msg) {
 }
 
 void SetWindowDimensions(int w, int h) {
+    BoardSpace(true);
     imGUI.doScreenResize();
+    BoardSpace(false);
     ui_dirty = true;
 }
 
@@ -237,6 +241,7 @@ void BuildUI() {
     IMContainer container(screenMetrics.GUISpace.x, screenMetrics.GUISpace.y);
     @root = container;
     imGUI.getMain().setElement(container);
+    controller_items.resize(0);
     float W = screenMetrics.GUISpace.x;
     vec2 at(W - 1560.0f, 95.0f);
     Panel(at, vec2(1520.0f, 1250.0f), kPanel);
@@ -253,7 +258,19 @@ void BuildUI() {
     Button("Back", "back", at + vec2(790.0f, 1110.0f), 400.0f);
 }
 
+float board_space = 0.0f;
+
 void Update() {
+    BoardSpace(true);
+    if(board_space != screenMetrics.GUISpace.x) {
+        board_space = screenMetrics.GUISpace.x;
+        ui_dirty = true;
+    }
+    RoomUpdate();
+    BoardSpace(false);
+}
+
+void RoomUpdate() {
     MakeScene();
     UpdateLook();
     Pose();
@@ -291,11 +308,15 @@ void Update() {
         }
     }
     imGUI.update();
+    if(GetInputPressed(0, "menu_back")) imGUI.receiveMessage(IMMessage("back"));
+    if(!player_name.active) UpdateController();
 }
 
 void DrawGUI() {
     if(GetMenuPaused()) return;
+    BoardSpace(true);
     imGUI.render();
+    BoardSpace(false);
 }
 
 void Draw() {

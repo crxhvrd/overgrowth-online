@@ -16,7 +16,9 @@
 
 #if defined(CUBE)
 
-uniform sampler2D tex0;  // the map
+uniform sampler2D tex0;  // the two maps
+uniform sampler2D tex1;
+uniform float live_blend;
 in vec3 direction;
 
 #pragma bind_out_color
@@ -24,7 +26,8 @@ out vec4 out_color;
 
 void main() {
     vec3 d = normalize(direction);
-    out_color = vec4(texture(tex0, dome_uv(normalize(vec3(d.x, max(d.y, 0.01), d.z)))).rgb, 1.0);
+    vec2 at = dome_uv(normalize(vec3(d.x, max(d.y, 0.01), d.z)));
+    out_color = vec4(mix(textureLod(tex0, at, 0.0).rgb, textureLod(tex1, at, 0.0).rgb, live_blend), 1.0);
 }
 
 #elif defined(GATHER)
@@ -92,6 +95,18 @@ uniform vec3 tint;       // the sky's
 uniform vec4 lay;        // the scene's size, its jitter (of the picture's width and height)
 uniform float view_near;
 uniform int among;        // 0: nothing of the scene is drawn yet
+uniform vec4 flash_one;   // lightning in them (Source/Weather/storm.h): from the camera, how bright
+uniform vec4 flash_two;
+uniform float flash_day;  // by night they are dark: it needs less
+uniform vec3 star;        // toward the sun
+
+// A flash lights the cloud around it from inside: most of it nearby, a little of the whole
+float flash_in(vec4 flash, vec3 at) {
+    if (flash.w <= 0.0) return 0.0;
+    vec3 off = at - flash.xyz;
+    float d = dot(off, off);
+    return flash.w * (1.0 / (1.0 + d / (650.0 * 650.0)) + 0.16 / (1.0 + d / (2600.0 * 2600.0)));
+}
 
 #pragma bind_out_color
 out vec4 out_color;
@@ -108,9 +123,30 @@ void main() {
         if (over <= 0.0) discard;
         c = mix(vec4(0.0, 0.0, 0.0, 1.0), c, over);
     }
+    // (the march ends with a hundredth still seen through, and the sun's disc behind is sixty times white: it stood sharp before the
+    // thickest clouds, user 12-24. The last of it goes, and the disc fades as the cloud over it thickens; its glow stays, put back here)
+    c.a = max(0.0, c.a - 0.02) * (1.0 / 0.98);
+    float off_star = acos(clamp(dot(normalize(view_ray(uv)), star), -1.0, 1.0));
+    if (off_star < 0.032) {
+        float left = c.a * mix(1.0, smoothstep(0.08, 0.75, c.a), smoothstep(0.032, 0.015, off_star));
+        float low = smoothstep(-0.01, 0.35, star.y);
+        c.rgb += (c.a - left) * (0.55 + 1.7 * exp(-off_star * 42.0)) * mix(vec3(1.0, 0.55, 0.26), vec3(1.0, 0.93, 0.80), low) * smoothstep(-0.13, 0.03, star.y);
+        c.a = left;
+    }
     // (their sunlit sides a little whiter than computed, for the eye)
     float bright = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)), sunny = smoothstep(0.46, 0.88, bright / cloud);
     out_color = vec4(mix(c.rgb, vec3(1.03, 1.0, 0.965) * bright, 0.3 * sunny) * tint, c.a);
+    if (flash_one.w > 0.0) {
+        vec3 at = normalize(view_ray(uv)) * textureLod(tex1, uv, 0.0).r * 1000.0;
+        // (thicker parts stay darker: their own light, beside that around them, has the shape of the cloud)
+        float around = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            vec4 n = textureLod(tex0, uv + vec2((i & 1) * 2 - 1, (i & 2) - 1) * 0.035, 0.0);
+            around += dot(n.rgb, vec3(0.2126, 0.7152, 0.0722)) / max(1.0 - n.a, 0.05) * 0.25;
+        }
+        float shape = clamp(1.0 + 1.8 * ((bright / cloud + 0.03) / (around + 0.03) - 1.0), 0.45, 1.8);
+        out_color.rgb += vec3(0.80, 0.88, 1.0) * ((flash_in(flash_one, at) + flash_in(flash_two, at)) * cloud * shape * mix(0.10, 0.85, flash_day));
+    }
 }
 
 #else
@@ -123,9 +159,12 @@ uniform vec4 cloud_one;    // cover, kind, foot, how far dissolved
 uniform vec4 cloud_other;  // ... the new weather's, while it changes
 uniform vec4 cloud_shape;  // between the two: cover, kind, foot, dark
 uniform vec4 cloud_wind;   // drift, lean
+uniform vec4 cloud_front;  // weather_front.glsl's
+uniform vec2 cloud_darks;  // the one's, the other's
 uniform vec4 cloud_more;   // streaks, growth, the map's size in pixels, steps
 uniform vec3 star;         // toward the sun, under the horizon too
-uniform vec2 star_power;   // CloudSky's by_sun, by_moon
+uniform vec3 moon;         // toward the moon
+uniform vec4 star_power;   // CloudSky's power
 uniform float turn;        // another grain every time round
 
 #include "natural_sky.glsl"
@@ -133,6 +172,7 @@ uniform float turn;        // another grain every time round
 #define OUT(T) out T
 #define CLOUD_VOLUME(p, lod) textureLod(tex0, p, lod)
 #define CLOUD_WEATHER(p, lod) textureLod(tex1, p, lod)
+#include "weather_front.glsl"
 #include "clouds.glsl"
 
 flat in vec3 sun_light;
@@ -142,6 +182,7 @@ flat in vec3 sky_light;
 out vec4 out_color;
 #if defined(SHADE)
 uniform vec4 shade_map;  // its middle (as the wind has moved the clouds), a pixel's size, all of it, metres
+uniform vec4 shade_from; // where the shadows are kept beside the sun's beams, the mean light, how much of that alone
 #endif
 #if defined(MARCH)
 uniform vec4 gather;  // the whole picture's size, this frame's pixel of each four
@@ -162,14 +203,16 @@ void main() {
     c.streaks = cloud_more.x;
     c.growth = cloud_more.y;
     c.eye = eye;
+    c.front = cloud_front;
+    c.darks = cloud_darks;
     c.star = normalize(star);
-    c.by_sun = star_power.x;
-    c.by_moon = star_power.y;
+    c.moon = moon;
+    c.power = star_power;
 #if defined(SHADE)
     // (the map goes with the clouds and repeats: each of its places is the one nearest the camera)
     vec2 at = gl_FragCoord.xy * shade_map.z;
     at += round((shade_map.xy - at) / shade_map.w) * shade_map.w + c.drift;
-    out_color = vec4(cloud_shade(c, at, sun_dir), 0.0, 0.0, 1.0);
+    out_color = vec4(mix(cloud_shade(c, at + shade_from.xy, sun_dir), shade_from.z, shade_from.w), 0.0, 0.0, 1.0);
     return;
 #endif
     // (interleaved gradient noise: neighbours start their steps evenly apart)

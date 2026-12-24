@@ -31,6 +31,9 @@
 
 #include <Internal/levelxml.h>
 
+#include <memory>
+#include <vector>
+
 //-----------------------------------------------------------------------------
 // Class Definition
 //-----------------------------------------------------------------------------
@@ -64,7 +67,11 @@ class TerrainObject : public Object {
 
     void PreparePhysicsMesh();
     const Model* GetModel() const;
-    void DrawTerrain();
+    // (1 the snow near by, 2 far off, 3 the sand where it is pressed in)
+    void DrawTerrain(int layer = 0);
+    // Overgrowth Online: how much lower than the land one sees each of its corners is for what stands on it (SandGround::Sink)
+    void SinkGround(const std::vector<float>& down);
+    bool HasItemGround() const { return item_ground_ != NULL; }
 
     bool preview_mode;
 
@@ -77,6 +84,8 @@ class TerrainObject : public Object {
     void SetTerrainDetailTextures(const std::vector<DetailMapInfo>& detail_map_info);
 
    private:
+    std::unique_ptr<Model> ground_;    // where there is sand: what bullet_object_ is made of (it reads these corners)
+    BulletObject* item_ground_ = NULL;  // ... and the land itself, for items
     GLState gl_state_;
     GLState edge_gl_state_;
     int bullet_entry_;

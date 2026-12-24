@@ -122,6 +122,8 @@ bool IsCompressedGLFormat(GLenum format) {
         case GL_RGBA:
         case GL_SRGB8:
         case GL_SRGB8_ALPHA8:
+        case GL_RGBA16F:
+        case GL_RGBA32F:
             return false;
         default:
             LOG_ASSERT(false);
@@ -979,6 +981,13 @@ TextureRef Textures::GetMipView(const TextureRef& tex_ref, int level, int num_le
     view.gl_sampler = 0;
     found->parent_gl = parent_gl;
     return found->view;
+}
+
+void Textures::UpdatePart(const TextureRef& texture_ref, int x, int y, int width, int height, const float* data) {
+    if (texture_ref.valid()) {
+        EnsureInVRAM(texture_ref);
+        GLVK(TextureSubImage2D)(textures[texture_ref.id].gl_texture_id, 0, x, y, width, height, GL_RGBA, GL_FLOAT, data);
+    }
 }
 
 void Textures::subImage(const TextureRef& tex_ref, void* data) {

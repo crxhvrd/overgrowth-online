@@ -101,6 +101,7 @@ class ItemObject : public Object {
 
     void SetPosition(const vec3& pos);
     vec3 GetPhysicsPosition();
+    BulletObject* FreeBody() { return IsHeld() || IsConstrained() || IsStuckInCharacter() ? NULL : bullet_object_; }  // Overgrowth Online (Water::Tick)
     void SetPhysicsTransform(const mat4& transform);
     bool IsThrownStraight() const { return thrown_ == kThrownStraight; }  // Overgrowth Online
     double net_released_ms = -1e9;  // Overgrowth Online: when a network throw or drop let go of it

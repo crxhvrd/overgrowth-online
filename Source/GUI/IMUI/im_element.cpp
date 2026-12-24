@@ -1032,7 +1032,7 @@ void IMElement::update(uint64_t delta, vec2 drawOffset, GUIState& guistate) {
 
     // Mouse overs
 
-    if ((scriptMouseOver || (pointInElement(drawOffset, guistate.mousePosition) || guistate.inheritedMouseOver)) && !pauseBehaviors) {
+    if ((scriptMouseOver || ((!guistate.hoverOff && pointInElement(drawOffset, guistate.mousePosition)) || guistate.inheritedMouseOver)) && !pauseBehaviors) {
         if (mouseOverForChildren) {
             guistate.inheritedMouseOver = true;
         }

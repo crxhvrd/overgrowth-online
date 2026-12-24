@@ -16,7 +16,7 @@ import time
 from .instance import log_errors
 from .scenarios import wait_loaded, join
 
-CAMP = "Data/Levels/OvergrowthOnline/camp_ruins.xml"
+CAMP = "Data/Levels/OvergrowthOnline/camp_lake.xml"
 ARENA_CARD = {"mode": "arena", "campaign": "com-wolfire-arena", "level": "Data/Levels/arenas/waterfall_arena.xml",
               "level_id": "", "title": "Arena: Waterfall Cave", "thumb": "UI/mainmenu/images/waterfall_arena.png",
               "bots": 0, "random": False}

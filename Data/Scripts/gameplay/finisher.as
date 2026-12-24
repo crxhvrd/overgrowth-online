@@ -131,7 +131,8 @@ float camera_note_until = 0.0f;
 void FirstPersonKey() {
     int key = CfgInt("ocam_fp_key", 1);
 
-    if(menu_open || key <= 0 || key >= int(kFirstPersonKeys.length()) || !GetInputPressed(0, kFirstPersonKeys[key])) {
+    bool pressed = key > 0 && key < int(kFirstPersonKeys.length()) && GetInputPressed(0, kFirstPersonKeys[key]);
+    if(menu_open || (!pressed && !GetInputPressed(0, "view"))) {  // ("view": the controller's right stick, pressed)
         return;
     }
 

@@ -36,7 +36,7 @@ void GameCursor::Draw() {
         return;
     }
 
-    if (!visible || !m_texture_ref.valid()) return;
+    if (!visible || !m_texture_ref.valid() || Input::Instance()->UsingController()) return;  // (Overgrowth Online: a menu moved through with a controller has no pointer)
 
     CHECK_GL_ERROR();
     int* mouse_pos = Input::Instance()->getMouse().pos_;

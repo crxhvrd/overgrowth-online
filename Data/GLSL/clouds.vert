@@ -25,7 +25,8 @@ void main() {
 
 uniform vec3 sun_dir;
 uniform vec3 star;
-uniform vec2 star_power;
+uniform vec3 moon;
+uniform vec4 star_power;
 #include "natural_sky.glsl"
 
 in vec2 vert_attrib;
@@ -36,8 +37,8 @@ void main() {
     gl_Position = vec4(vert_attrib * 2.0 - 1.0, 0.5, 1.0);
     // (cloud_lights, clouds.glsl)
     vec3 through;
-    sun_light = sky_beam(normalize(sun_dir), normalize(star), star_power.x, star_power.y);
-    sky_light = sky_both(vec3(0.0, 1.0, 0.0), normalize(star), star_power.x, star_power.y, 1e9, through);
+    sun_light = sky_beam(normalize(sun_dir), normalize(star), star_power);
+    sky_light = sky_both(vec3(0.0, 1.0, 0.0), normalize(star), moon, star_power, 1e9, through);
 }
 
 #endif

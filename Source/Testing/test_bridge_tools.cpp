@@ -21,6 +21,7 @@
 #include <Internal/config.h>
 #include <Internal/timer.h>
 #include <Objects/movementobject.h>
+#include <Graphics/Vulkan/vk_backend.h>
 #include <Physics/bulletobject.h>
 #include <Physics/bulletworld.h>
 #include <Scripting/angelscript/ascontext.h>
@@ -423,6 +424,48 @@ bool TestBridge::DispatchTools(const std::string& cmd, const Json::Value& req, J
         e.key.state = SDL_RELEASED;
         m.events.push_back({frames, e});
         answer_when(TestWait::kFrames, drawn_ + frames + 6);
+    } else if (cmd == "pad") {
+        // A controller that isn't there: {"plug": true} | {"button": n, "frames": n} (SDL's order: 0 A, 1 B, 2 X, 3 Y, 4 back, 6 start,
+        // 9 LB, 10 RB, 11 up, 12 down, 13 left, 14 right) | {"axis": n, "value": -1..1} | {"unplug": true}
+        static int which = -1;
+        static SDL_Joystick* pad = NULL;
+        if (req.get("plug", false).asBool() && which < 0) {
+            which = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
+            if (which < 0) throw std::runtime_error(SDL_GetError());
+            pad = SDL_JoystickOpen(which);
+            SDL_JoystickSetVirtualAxis(pad, 4, -32768);
+            SDL_JoystickSetVirtualAxis(pad, 5, -32768);
+        } else if (req.get("unplug", false).asBool() && which >= 0) {
+            SDL_JoystickClose(pad);
+            SDL_JoystickDetachVirtual(which);
+            which = -1;
+            pad = NULL;
+        } else if (!pad) {
+            throw std::runtime_error("no pad: plug it first");
+        }
+        SDL_Event e;
+        SDL_zero(e);
+        if (pad && req.isMember("axis")) {
+            e.type = SDL_JOYAXISMOTION;
+            e.jaxis.which = SDL_JoystickInstanceID(pad);
+            e.jaxis.axis = (Uint8)req["axis"].asInt();
+            e.jaxis.value = (Sint16)(std::max(-1.0f, std::min(1.0f, req.get("value", 0.0).asFloat())) * 32767.0f);
+            m.events.push_back({0, e});
+        }
+        if (pad && req.isMember("button")) {
+            const int frames = std::min(600, std::max(1, req.get("frames", 4).asInt()));
+            e.type = SDL_JOYBUTTONDOWN;
+            e.jbutton.which = SDL_JoystickInstanceID(pad);
+            e.jbutton.button = (Uint8)req["button"].asInt();
+            e.jbutton.state = SDL_PRESSED;
+            m.events.push_back({0, e});
+            e.type = SDL_JOYBUTTONUP;
+            e.jbutton.state = SDL_RELEASED;
+            m.events.push_back({frames, e});
+            answer_when(TestWait::kFrames, drawn_ + frames + 6);
+        }
+        out["using"] = Input::Instance()->UsingController();
+        out["kind"] = (int)Gamepad::KindOf(-1);
     } else if (cmd == "mouse") {
         // {"pos": [x, y] in the window, from the top left; "click": 1 left, 2 middle, 3 right; "wheel": n} | {"off": true}
         if (req.get("off", false).asBool()) {
@@ -553,6 +596,15 @@ bool TestBridge::DispatchTools(const std::string& cmd, const Json::Value& req, J
         for (const Json::Value& key : req["get"]) {
             std::string name = key.asString();
             out["values"][name] = config.HasKey(name) ? Json::Value(config[name].str()) : Json::Value();
+        }
+    } else if (cmd == "gpu_memory") {
+        // {"path": file}: every block of graphics memory (Vulkan), as VMA's JSON
+        const std::string text = UseVulkan() ? VkBackend::MemoryBlocks() : std::string();
+        out["summary"] = UseVulkan() ? VkBackend::MemoryDescription() : std::string();
+        out["bytes"] = (Json::UInt64)text.size();
+        if (FILE* f = fopen(req.get("path", "").asString().c_str(), "wb")) {
+            fwrite(text.data(), 1, text.size(), f);
+            fclose(f);
         }
     } else if (cmd == "reload") {
         // {"what": "shaders" | "scripts"}: the files changed since they were read ("force": every shader)

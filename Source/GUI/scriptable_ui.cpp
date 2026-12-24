@@ -24,6 +24,7 @@
 #include "scriptable_ui.h"
 
 #include <GUI/IMUI/imui.h>
+#include <GUI/IMUI/im_support.h>
 #include <GUI/IMUI/imui_script.h>
 
 #include <Scripting/angelscript/asfuncs.h>
@@ -46,14 +47,27 @@
 
 #include <cassert>
 
-namespace {
+// (Overgrowth Online: not in an anonymous namespace: Testing/script_check.cpp gives it too)
 void AttachScriptableUI(ASContext* as_context, ScriptableUI* sui) {
     as_context->RegisterObjectType("ScriptableUI", 0, asOBJ_REF | asOBJ_NOHANDLE);
     as_context->RegisterObjectMethod("ScriptableUI", "void SendCallback(const string &in)", asMETHOD(ScriptableUI, SendCallback), asCALL_THISCALL);
     as_context->DocsCloseBrace();
     as_context->RegisterGlobalProperty("ScriptableUI this_ui", sui);
 }
-}  // Anonymous namespace
+
+// What the script wants (1: a mod's menu that doesn't know of it)
+float ScriptableUI::AskMenuSize() {
+    if (!as_context->HasFunction(as_funcs.menu_size)) {
+        return 1.0f;
+    }
+    float size = 1.0f;
+    ASArg ret;
+    ret.type = _as_float;
+    ret.data = &size;
+    ASArglist args;
+    as_context->CallScriptFunction(as_funcs.menu_size, &args, &ret);
+    return size;
+}
 
 void ScriptableUI::Initialize(const Path& script_path, const ASData& as_data, bool debug_break) {
     mod_activation_change_ = false;
@@ -96,6 +110,8 @@ void ScriptableUI::Initialize(const Path& script_path, const ASData& as_data, bo
 
     as_funcs.queue_basic_popup = as_context->RegisterExpectedFunction("void QueueBasicPopup(string title, string body)", false);
 
+    as_funcs.menu_size = as_context->RegisterExpectedFunction("float MenuSize()", false);
+
     // Get screen dimensions so we can detect when things change
     currentWindowDims[0] = Graphics::Instance()->window_dims[0];
     currentWindowDims[1] = Graphics::Instance()->window_dims[1];
@@ -108,6 +124,8 @@ void ScriptableUI::Initialize(const Path& script_path, const ASData& as_data, bo
 
     // Load script and run init function
     as_context->LoadScript(script_path);
+    menu_size_ = AskMenuSize();
+    MenuSizeScope menu_size(menu_size_);
     as_context->CallScriptFunction(as_funcs.initialize);
 
     ModLoading::Instance().RegisterCallback(this);
@@ -128,6 +146,7 @@ bool ScriptableUI::CanGoBack() {
 void ScriptableUI::Dispose() {
     ModLoading::Instance().DeRegisterCallback(this);
 
+    MenuSizeScope menu_size(menu_size_);
     as_context->CallScriptFunction(as_funcs.dispose);
 
     delete as_context;
@@ -135,7 +154,10 @@ void ScriptableUI::Dispose() {
 }
 
 void ScriptableUI::Draw() {
-    as_context->CallScriptFunction(as_funcs.draw_gui);
+    {
+        MenuSizeScope menu_size(menu_size_);
+        as_context->CallScriptFunction(as_funcs.draw_gui);
+    }
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "hud_images->Draw()");
         hud_images->Draw();
@@ -143,6 +165,7 @@ void ScriptableUI::Draw() {
 }
 
 void ScriptableUI::Update() {
+    MenuSizeScope menu_size(menu_size_);
     if (mod_activation_change_) {
         LOGI << "ModActivation: ModActivationReload() called" << std::endl;
         as_context->CallScriptFunction(as_funcs.mod_activation_reload);
@@ -158,10 +181,21 @@ void ScriptableUI::Update() {
     }
 
     as_context->CallScriptFunction(as_funcs.update);
+
+    // (chosen just now, in the settings: laid out again in it)
+    const float wanted = AskMenuSize();
+    if (wanted != menu_size_) {
+        menu_size_ = wanted;
+        screenMetrics.SetMenuSize(menu_size_);
+        if (as_context->HasFunction(as_funcs.script_reloaded)) {
+            as_context->CallScriptFunction(as_funcs.script_reloaded);
+        }
+    }
 }
 
 void ScriptableUI::QueueBasicPopup(const std::string& title, const std::string& body) {
     if (as_context->HasFunction(as_funcs.queue_basic_popup)) {
+        MenuSizeScope menu_size(menu_size_);
         ASArglist args;
         args.AddString(&const_cast<std::string&>(title));
         args.AddString(&const_cast<std::string&>(body));
@@ -178,6 +212,7 @@ void ScriptableUI::SendCallback(const std::string& message) {
 }
 
 void ScriptableUI::Reload(bool force) {
+    MenuSizeScope menu_size(menu_size_);
     if (as_context && as_context->Reload()) {
         as_context->CallScriptFunction(as_funcs.script_reloaded);
     } else if (force) {

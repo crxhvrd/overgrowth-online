@@ -25,6 +25,8 @@
 #include "menu_common.as"
 #include "music_load.as"
 
+const bool menu_fits = MenuFits(1.09f);  // (its cards, side by side)
+
 MusicLoad ml("Data/Music/menu.xml");
 
 IMGUI@ imGUI;
@@ -65,10 +67,10 @@ array<bool> ledge_grab_preset_values = {
     true
 };
 
-FontSetup description_font("Cella", 36 , HexColor("#CCCCCC"), true);
-FontSetup subtitle_font("Cella", 36 , HexColor("#CCCCCC"), true);
+FontSetup description_font("Lato-Regular", 32 , HexColor("#B9AD98"), true);
+FontSetup subtitle_font("Lato-Regular", 32 , HexColor("#B9AD98"), true);
 
-float button_width = 400.0f;
+float button_width = 300.0f;
 
 IMDivider@ description_divider;
 IMDivider@ right_panel;
@@ -156,10 +158,12 @@ void BuildMain() {
 
     IMDivider checkbox_container("checkbox_container", DOHorizontal);
     if(current_difficulty != -1) {
-        AddCheckBox("Automatic Ledge Grab", checkbox_container, "");
+        // (Overgrowth Online: side by side, ink_menu.as)
+        AddCheckBox("Automatic Ledge Grab", checkbox_container, "", 0.0f);
         if(!ledge_grab)
             gui_elements[gui_elements.length() - 1].SwitchOption("");
-        AddCheckBox("Tutorials", checkbox_container, "");
+        checkbox_container.appendSpacer(60.0f);
+        AddCheckBox("Tutorials", checkbox_container, "", 0.0f);
         if(!tutorials)
             gui_elements[gui_elements.length() - 1].SwitchOption("");
     } else {
@@ -177,14 +181,12 @@ void BuildMain() {
 }
 
 void BuildFooter() {
-    float button_trailing_space = 100.0f;
-    
     IMDivider holder("bottom_holder", DOHorizontal);
 
     IMDivider left_panel("left_panel", DOHorizontal);
     left_panel.setBorderColor(vec4(0,1,0,1));
     left_panel.setAlignment(CALeft, CABottom);
-    left_panel.append(IMSpacer(DOHorizontal, button_trailing_space));
+    left_panel.append(IMSpacer(DOHorizontal, kInkLeft - kInkIndent));
 
     AddButton("Back", left_panel, arrow_icon, button_back, false, button_width);
 
@@ -243,7 +245,7 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     IMContainer level_container(level_item_width, level_item_height);
     level_divider.sendMouseOverToChildren(true);
     level_divider.append(level_container);
-    IMImage background( white_background );
+    IMImage background( kInkPlate );
     if(kAnimateMenu){
         background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
@@ -251,7 +253,7 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     if(number == current_difficulty)
         background.setColor(difficulty_colors[number]);
     else
-        background.setColor(button_background_color);
+        background.setColor(InkAlpha(kInkDark, 0.85f));
     //Calculate the middle of the container so that elements added to it can calculate when to be as floating elements.
     float middle_y = level_container.getSizeY() / 2.0f;
     float middle_x = level_container.getSizeX() / 2.0f;
@@ -287,21 +289,18 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     on_hover_leave.addInt(number);
     level_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick(on_click), "" );
     level_divider.addMouseOverBehavior(IMFixedMessageOnMouseOver(on_hover_enter, nil_message, on_hover_leave), "");
-    background.addMouseOverBehavior(mouseover_scale_background, "");
+    background.addMouseOverBehavior(ink_plate_solid, "");
     if(kAnimateMenu){
         level_preview.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
-    // (its own: a shared one gave a picture the size of the last one under the mouse, and
-    // Insane's icon isn't the others' size)
-    level_preview.addMouseOverBehavior(IMMouseOverScale(move_time, 50.0f, inQuartTween), "");
-
     //This is the background for the level name.
-    IMImage title_background( button_background_diamond );        
+    IMImage title_background( kInkPlate );
+    title_background.setColor(InkAlpha(kInkDark, 0.88f));
     if(kAnimateMenu){
         title_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
-    title_background.setSize(vec2(level_item_width, text_holder_height));
-    level_container.addFloatingElement(title_background, "title_background", vec2(middle_x - (title_background.getSizeX() / 2.0f), level_container.getSizeY() - title_background.getSizeY()), 4);
+    title_background.setSize(vec2(level_item_width - preview_size_offset, text_holder_height));
+    level_container.addFloatingElement(title_background, "title_background", vec2(middle_x - (title_background.getSizeX() / 2.0f), level_container.getSizeY() - preview_size_offset * 0.5f - title_background.getSizeY()), 4);
 
     //This is the text used to show the level name.
     IMText level_text(level.name, menu_item_font);
@@ -315,7 +314,7 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     text_holder_holder.append(text_holder);
     text_holder.append(level_text);
     level_text.setZOrdering(7);
-    level_container.addFloatingElement(text_holder_holder, "title_text", vec2(middle_x - (text_holder.getSizeX() / 2.0f), level_container.getSizeY() - text_holder.getSizeY()), 4);
+    level_container.addFloatingElement(text_holder_holder, "title_text", vec2(middle_x - (text_holder.getSizeX() / 2.0f), level_container.getSizeY() - preview_size_offset * 0.5f - text_holder.getSizeY()), 4);
 
     ControllerItem new_controller_item();
     @new_controller_item.message = on_click;
@@ -417,6 +416,7 @@ void Resize() {
 
 void ScriptReloaded() {
     gui_elements.resize(0);
+    ink_row_lights.resize(0);
     // Clear the old GUI
     imGUI.clear();
     // Rebuild it

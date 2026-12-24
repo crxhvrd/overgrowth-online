@@ -40,6 +40,9 @@
 #include <Graphics/shaders.h>
 #include <Graphics/camera.h>
 #include <Graphics/raytrace.h>
+#include <Graphics/temporal.h>
+#include <Weather/air.h>
+#include <Weather/meadow.h>
 
 #include <Math/vec2math.h>
 #include <Math/vec3math.h>
@@ -292,6 +295,8 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
     ofr = Engine::Instance()->GetAssetManager()->LoadSync<ObjectFile>(path);
     double_sided = ofr->double_sided;
     is_plant = ofr->shader_name.find("plant") != std::string::npos || ofr->shader_name.find("PLANT") != std::string::npos;
+    grows = Weather::GrowsAs(path);
+    leafy = Weather::Leafy(path);
     if (Graphics::Instance()->config_.detail_object_lowres()) {
         std::string model_name = ofr->model_name.substr(0, ofr->model_name.rfind('.')) + "_low" + ofr->model_name.substr(ofr->model_name.rfind('.'));
         if (FindFilePath(model_name, kAnyPath, false).isValid())
@@ -300,7 +305,10 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
             detail_model_id = Models::Instance()->loadModel(ofr->model_name);
     } else
         detail_model_id = Models::Instance()->loadModel(ofr->model_name);
-    merged_patch = IsBladePatch(Models::Instance()->GetModel(detail_model_id));
+    // (a fern or a fallen bough is as wide as that too, but one plant: as a patch it was lit as thin blades are, striped by the grass about it,
+    // and stretched with distance, user 12-24)
+    merged_patch = path.find("/Plants/Trees/") == std::string::npos && IsBladePatch(Models::Instance()->GetModel(detail_model_id));
+    baked_patch = path.find("/Forest/blades.") != std::string::npos;
     // (a plant over 1.5 m across, a fern or a fallen bough: its leaves sway far off the still copy the rays meet,
     // so it shadowed itself somewhere else each frame, flickering with RT shadows and GI, user 12-21)
     const Model& model = Models::Instance()->GetModel(detail_model_id);
@@ -311,7 +319,7 @@ void DetailObjectSurface::LoadDetailModel(const std::string& path) {
     }
     // (the generated maps' filler: thousands of tufts and leaves a hand high. No shadow of theirs is missed, and in the RT
     // scene they cost 5 to 12 ms a frame)
-    const bool filler = path.find("/fallen_leaves.") != std::string::npos || path.find("/sprig.") != std::string::npos;
+    filler = path.find("/fallen_leaves.") != std::string::npos || path.find("/sprig.") != std::string::npos;
     big_plant = is_plant && (filler || max(hi[0] - lo[0], hi[2] - lo[2]) > 1.5f);
 }
 
@@ -598,9 +606,15 @@ void DetailObjectSurface::DrawDistances(float& near_dist, float& far_dist) const
     const float fov_scale = cam ? min(3.0f, 90.0f / cam->GetFOV()) : 1.0f;
     near_dist = view_dist * fov_scale;
     far_dist = is_plant ? near_dist * GrassDistanceMult() : near_dist;
-    if (is_plant && merged_patch) {
+    if (is_plant && merged_patch && !baked_patch) {
         far_dist = max(far_dist, kPatchFar * fov_scale * GrassDistanceMult() / 3.0f);
     }
+}
+
+float DetailObjectSurface::GoneDistance() const {
+    float near_dist, far_dist;
+    DrawDistances(near_dist, far_dist);
+    return max(0.01f, far_dist);
 }
 
 float DetailObjectSurface::SinkDistanceLimit() const {
@@ -611,7 +625,7 @@ float DetailObjectSurface::SinkDistanceLimit() const {
 
 float DetailObjectSurface::DistanceSink(float d) const {
     const float limit = SinkDistanceLimit();
-    return limit ? d / limit : 0.0f;  // plants dissolve in place
+    return limit ? SinkAt(d / limit) : 0.0f;  // plants dissolve in place
 }
 
 static bool GrassJobsEnabled(const char* name) {
@@ -719,7 +733,7 @@ struct DetailObjectSurface::Work {
 };
 
 void DetailObjectSurface::PreDrawLayers(const std::vector<DetailObjectSurface*>& layers, const mat4& transform) {
-    if (layers.empty()) return;
+    if (layers.empty() || Graphics::Instance()->drawing_shadow) return;  // (no shadow map draws grass: it was picked for their view too, up to a millisecond a frame)
     PROFILER_ZONE(g_profiler_ctx, "Calculate visible detail instances");
     static thread_local Work scratch;
     Work& work = scratch;
@@ -981,7 +995,13 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
         g_detail_objects_reduced_dirty = false;
     }
 
+    // (ten times a second, not every frame: a third of a millisecond)
     float cur_time = game_timer.game_time;
+    if (cur_time >= evicted_time && cur_time < evicted_time + 0.1f) {
+        return;
+    }
+    // (each layer in its own frame)
+    evicted_time = evicted_time < 0.0f ? cur_time - 0.1f * (float)(((uintptr_t)this >> 6) % 16) / 16.0f : cur_time;
     PROFILER_ZONE(g_profiler_ctx, "Grass eviction");
     CalculatedPatchesSet::iterator cpi;
     for (cpi = calculated_patches.begin(); cpi != calculated_patches.end();) {
@@ -1003,32 +1023,17 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
     }
 }
 
-// Overgrowth Online (user 12-16): characters part the grass. The 8 nearest the camera, each
-// where it stands (a little below its middle) and how far it reaches; the shader leans and
-// flattens the blades around them (envobject.vert, grass_pushers)
-static const int kGrassPushers = 8;
-static void GrassPushers(SceneGraph* sg, const vec3& cam_pos, std::vector<vec4>& pushers) {
-    pushers.clear();
-    if (!sg) {
+bool DetailObjectSurface::writes_motion = false;
+
+void DetailObjectSurface::WriteMotion(bool on) {
+    Graphics* graphics = Graphics::Instance();
+    const int most = graphics->CurrentRenderTarget().num_color;
+    if (on ? !(Temporal::InScene() && most >= 3) : !writes_motion) {
         return;
     }
-    std::vector<std::pair<float, vec4> > found;
-    for (Object* obj : sg->movement_objects_) {
-        if (!obj) {
-            continue;
-        }
-        const vec3& at = static_cast<MovementObject*>(obj)->position;  // (where it is now: the translation is where it was placed)
-        float d2 = distance_squared(at, cam_pos);
-        if (d2 > 60.0f * 60.0f) {
-            continue;
-        }
-        float reach = 0.65f * max(0.5f, min(2.0f, obj->GetScale()[1]));
-        found.push_back(std::make_pair(d2, vec4(at[0], at[1] - 0.5f, at[2], reach)));
-    }
-    std::sort(found.begin(), found.end(), [](const std::pair<float, vec4>& a, const std::pair<float, vec4>& b) { return a.first < b.first; });
-    for (size_t i = 0; i < found.size() && i < (size_t)kGrassPushers; ++i) {
-        pushers.push_back(found[i].second);
-    }
+    const int usual = Temporal::RayReconstruction() && most >= 6 ? 6 : 1;  // (SceneGraph::Draw's opaque_draw_count)
+    graphics->SetDrawBuffers(on ? std::max(usual, 3) : usual);
+    writes_motion = on;
 }
 
 void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType shader_type, vec3 color_tint, const TextureRef& light_cube, LightProbeCollection* light_probe_collection, SceneGraph* scenegraph_, bool depth_only) {
@@ -1038,7 +1043,9 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     if (depth_only && RtLeftOut()) {
         // (the RT prepass: these thin blades sway off the still ones the rays meet, their pixels
         // were lit as noisy ground, a quarter darker than past rt_grass_range, user 12-19. Out of
-        // the prepass and the RT scene they take their ground's light, near as far)
+        // the prepass they take their ground's light, near as far; the rays meet them all the
+        // same, for their shadow on the ground and in reflections, but as things apart that no
+        // pixel is taken for: VkRt::Surface::loose)
         return;
     }
 
@@ -1070,6 +1077,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     batch.AddUniformVec3("color_tint", color_tint);
     batch.AddUniformFloat("haze_mult", scenegraph_->haze_mult);
     batch.AddUniformFloat("tint_weight", tint_weight);
+    batch.AddUniformFloat("leafy", leafy ? 1.0f : 0.0f);
 
     const int kShaderStrSize = 1024;
     char buf[2][kShaderStrSize];
@@ -1108,7 +1116,8 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         std::swap(shader_str[0], shader_str[1]);
     }
 
-    FormatString(shader_str[1], kShaderStrSize, "%s %s", shader_str[0], global_shader_suffix);
+    const bool motion = writes_motion && !depth_only;
+    FormatString(shader_str[1], kShaderStrSize, "%s %s", shader_str[0], motion ? Temporal::MotionSuffix(global_shader_suffix).c_str() : global_shader_suffix);
     std::swap(shader_str[0], shader_str[1]);
     if (depth_only) {
         FormatString(shader_str[1], kShaderStrSize, "%s #DEPTH_ONLY", shader_str[0]);
@@ -1193,14 +1202,18 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     }
     shaders->SetUniformMat4("projection_view_mat", cam->GetProjMatrix() * cam->GetViewMatrix());
     shaders->SetUniformMat4Array("shadow_matrix", shadow_matrix);
+    if (motion) {
+        shaders->SetUniformMat4("taa_view_proj", Temporal::ViewProj());
+        shaders->SetUniformMat4("taa_prev_view_proj", Temporal::PrevViewProj());
+        Weather::SetWindBefore(shaders);
+    }
     {
-        static std::vector<vec4> pushers;
-        GrassPushers(scenegraph_, cam->GetPos(), pushers);
-        shaders->SetUniformInt("grass_pusher_count", (int)pushers.size());
-        if (!pushers.empty()) {
-            pushers.resize(kGrassPushers, vec4(0.0f));
-            shaders->SetUniformVec4Array("grass_pushers", pushers);
-        }
+        shaders->SetUniformVec4("grass_meadow", Weather::Meadow());
+        const SnowGround& snow = scenegraph_->sky->snow;
+        const float buried = grows == Weather::kReeds ? 0.3f : 1.0f;  // (what stands as high as a man isn't under the snow)
+        shaders->SetUniformVec2("grass_winter", vec2(Weather::Now().look * buried, snow.Lies() ? Weather::Now().deep * buried : 0.0f));
+        shaders->SetUniformFloat("grass_stands", Stands());
+        shaders->SetUniformVec4("snow_grass", vec4(snow.Map()[2], snow.Lies() ? snow.Now()[1] * buried : 0.0f, cam->GetPos()[0], cam->GetPos()[2]));
     }
 
     static const int kNumAttribs = 6;
@@ -1348,6 +1361,10 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
 
     batch.SetEndState();
     CHECK_GL_ERROR();
+}
+
+vec4 DetailObjectSurface::AverageColor() const {
+    return vec4(ofr->avg_color_srgb[0] / 255.0f, ofr->avg_color_srgb[1] / 255.0f, ofr->avg_color_srgb[2] / 255.0f, tint_weight);
 }
 
 TextureRef DetailObjectSurface::ColorTexture() const {
@@ -1816,6 +1833,7 @@ void BatchModel::Create(const Model& detail_model) {
         vert_bounds[1] = max(vert_bounds[1], detail_model.vertices[j + 1]);
     }
     height = vert_bounds[1] - vert_bounds[0];
+    floor = vert_bounds[0];
 
     for (unsigned i = 0; i < 1; ++i) {
         start_faces = num_vertices;

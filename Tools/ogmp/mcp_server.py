@@ -53,7 +53,7 @@ MAPS_MOD = ROOT + "/test/gen_mod"
 PORTS = og.BASE_PORT + 40  # (the test scripts' own games are below)
 STEPS = 120  # a second of the game
 LOADING = 150.0  # s: the bridge may not answer while a level loads
-WEATHER = ("own", "cloudy", "rain", "storm", "snow", "blizzard", "clear", "fair", "towering", "overcast")  # cheat_lists.as
+WEATHER = ("own", "cloudy", "rain", "storm", "snow", "blizzard", "clear", "fair", "towering", "overcast", "mist")  # cheat_lists.as
 GRAPHICS = ("rt_", "dlss", "taa", "upscal", "grass", "bloom", "ssao", "texture_", "anisotropy", "detail", "fsr", "aa_", "multisample",
             "motion", "clouds", "shadow", "simple_", "tet_mesh", "particle", "decal", "tonemap", "brightness", "gamma", "vk_", "render_")
 
@@ -599,13 +599,17 @@ def raycast(pixel: list[int] | None = None, ground: list[float] | None = None, s
 
 @_tool
 def weather(kind: str = "", hour: float | None = None, amount: float | None = None, settle: bool = True, name: str = "main") -> dict:
-    """The dynamic weather: own cloudy rain storm snow blizzard clear fair towering overcast; hour 0-24 (-1: the level's own time);
+    """The dynamic weather: own cloudy rain storm snow blizzard (sets winter) clear fair towering overcast mist; hour 0-24 (-1: the level's own time);
     amount 0.2-2. settle: wait until the change is over (32-45 s of the game; faster with the clock held: stepped through)."""
     change = {}
     if kind:
         if kind not in WEATHER:
             raise RuntimeError("kind: " + " ".join(WEATHER))
         change["ow_kind"] = str(WEATHER.index(kind))
+        if kind in ("snow", "blizzard"):  # (on generated maps snow falls in winter only, and no rain then)
+            change.update(ow_year_on="true", ow_year="3.5")
+        elif kind in ("rain", "storm"):
+            change.update(ow_year_on="false")
     if hour is not None:
         change["ow_time_on"] = "true" if hour >= 0 else "false"
         if hour >= 0:

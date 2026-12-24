@@ -1019,10 +1019,19 @@ vec2 Terrain::GetUVAtPoint(const vec3 &point, int *tri) const {
     return uv;
 }
 
+vec4 Terrain::MapColor(const ImageSamplerRef& map, float u, float v) {
+    if (!map->Turned()) {
+        return map->GetInterpolatedColorUV(u, v);
+    }
+    // (less the shift that GetInterpolatedColorUV adds, and half a pixel: their middles)
+    const float side = (float)map->GetWidth();
+    return map->GetInterpolatedColorUV(v - 1.0f / side, u - 1.5f / side);
+}
+
 vec4 Terrain::SampleWeightMapAtPoint(vec3 point, int *tri) {
     vec2 uv = GetUVAtPoint(point, tri);
 
-    vec3 color = weight_bitmap->GetInterpolatedColorUV(uv[0], uv[1]).xyz();
+    vec3 color = MapColor(weight_bitmap, uv[0], uv[1]).xyz();
 
     // DebugDraw::Instance()->AddWireSphere(point, 0.2f, vec4(color, 1.0f), _fade);
 
@@ -1033,7 +1042,7 @@ vec4 Terrain::SampleWeightMapAtPoint(vec3 point, int *tri) {
 
 vec3 Terrain::SampleColorMapAtPoint(vec3 point, int *tri) {
     vec2 uv = GetUVAtPoint(point, tri);
-    vec3 color = color_bitmap->GetInterpolatedColorUV(uv[0], uv[1]).xyz();
+    vec3 color = MapColor(color_bitmap, uv[0], uv[1]).xyz();
     for (int i = 0; i < 3; ++i) {
         color[i] = pow(color[i], 2.2f);
     }
@@ -1104,6 +1113,9 @@ void Terrain::SetDetailObjectLayers(const std::vector<DetailObjectLayer> &_detai
         dos.LoadWeightMap(detail_object_layers[counter].weight_path);
         dos.SetDensity(detail_object_layers[counter].density);
         dos.tint_weight = (detail_object_layers[counter].tint_weight);
+        if (dos.IsLeafy()) {  // (half in the ground's brown, a fern stood beside green ones like another plant, user 12-24)
+            dos.tint_weight = std::min(dos.tint_weight, 0.12f);
+        }
         dos.SetNormalConform(detail_object_layers[counter].normal_conform);
         dos.SetMinEmbed(detail_object_layers[counter].min_embed);
         dos.SetMaxEmbed(detail_object_layers[counter].max_embed);

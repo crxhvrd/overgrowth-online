@@ -2207,6 +2207,15 @@ void BulletWorld::ClearBoneConstraints() {
     fixed_constraints_.clear();
 }
 
+void BulletWorld::SetFilter(BulletObject *bullet_object, short group, short flags) {
+    bullet_object->collision_group = group;
+    bullet_object->collision_flags = flags;
+    if (bullet_object->body->getBroadphaseHandle() != nullptr) {
+        dynamics_world_->removeRigidBody(bullet_object->body);
+        dynamics_world_->addRigidBody(bullet_object->body, group, flags);
+    }
+}
+
 void BulletWorld::UpdateSingleAABB(BulletObject *bullet_object) {
     dynamics_world_->updateSingleAabb(bullet_object->body);
 }

@@ -655,7 +655,7 @@ static void StopPreparingPrograms() {
 
 }  // namespace
 
-void Shaders::StartPreparing(const ProgramList &list) {
+void Shaders::StartPreparing(const ProgramList &list, bool all_threads) {
     StopPreparing();
     // (shader_vulkan_glsl, diagnostics: the programs come from elsewhere)
     if (!UseVulkan() || list.empty() || config["shader_vulkan_glsl"].str() != "" || !VkCompile::Prepare()) {
@@ -673,7 +673,8 @@ void Shaders::StartPreparing(const ProgramList &list) {
     g_prepare.files.reset(new SourceFiles());
     g_prepare.next = 0;
     g_prepare.stop = false;
-    const unsigned threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency() / 2));
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned threads = all_threads ? std::max(1u, std::min(24u, cores > 2 ? cores - 2 : 1u)) : std::max(1u, std::min(4u, cores / 2));
     for (unsigned t = 0; t < threads; ++t) {
         g_prepare.threads->emplace_back(&PrepareWorker);
     }
@@ -1240,7 +1241,7 @@ void Shaders::createProgram(int which_program) {
         } else if (vulkan_dir.empty()) {
             LOGE << "Vulkan: no SPIR-V build of " << program.name << " (flags " << program.optional_shaders << "): config shader_vulkan_glsl" << std::endl;
             compile_failures.push_back("no SPIR-V build of " + program.name);
-            program.tex_uniform.assign(32, -1);
+            program.tex_uniform.assign(PhoenixTextures::_texture_units, -1);
             program.sampler_units.clear();
             program.attrib_address_cache.clear();
             ReflectShadowBlock(program);
@@ -1325,7 +1326,7 @@ void Shaders::createProgram(int which_program) {
 
     CHECK_GL_ERROR();
 
-    program.tex_uniform.resize(32);
+    program.tex_uniform.resize(PhoenixTextures::_texture_units);
     program.tex_uniform[0] = glGetUniformLocation(program.gl_program, "tex0");
     program.tex_uniform[1] = glGetUniformLocation(program.gl_program, "tex1");
     program.tex_uniform[2] = glGetUniformLocation(program.gl_program, "tex2");
@@ -1358,10 +1359,22 @@ void Shaders::createProgram(int which_program) {
     program.tex_uniform[29] = glGetUniformLocation(program.gl_program, "tex29");
     program.tex_uniform[30] = glGetUniformLocation(program.gl_program, "tex30");
     program.tex_uniform[31] = glGetUniformLocation(program.gl_program, "tex31");
+    program.tex_uniform[32] = glGetUniformLocation(program.gl_program, "tex32");
+    program.tex_uniform[33] = glGetUniformLocation(program.gl_program, "tex33");
+    program.tex_uniform[34] = glGetUniformLocation(program.gl_program, "tex34");
+    program.tex_uniform[35] = glGetUniformLocation(program.gl_program, "tex35");
+    program.tex_uniform[36] = glGetUniformLocation(program.gl_program, "tex36");
+    program.tex_uniform[37] = glGetUniformLocation(program.gl_program, "tex37");
+    program.tex_uniform[38] = glGetUniformLocation(program.gl_program, "tex38");
+    program.tex_uniform[39] = glGetUniformLocation(program.gl_program, "tex39");
+    program.tex_uniform[40] = glGetUniformLocation(program.gl_program, "tex40");
+    program.tex_uniform[41] = glGetUniformLocation(program.gl_program, "tex41");
+    program.tex_uniform[42] = glGetUniformLocation(program.gl_program, "tex42");
+    program.tex_uniform[43] = glGetUniformLocation(program.gl_program, "tex43");
     // Overgrowth Online (GL 4.6 stage 2.1): sampler "texN" reads texture unit N,
     // set once here (Textures::bindTexture set it on every bind before)
     program.sampler_units.clear();
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < (int)PhoenixTextures::_texture_units; ++i) {
         if (program.tex_uniform[i] != -1) {
             glProgramUniform1i(program.gl_program, program.tex_uniform[i], i);
             program.sampler_units.push_back(i);
@@ -1374,7 +1387,7 @@ void Shaders::createProgram(int which_program) {
 
     program.commonShaderUniforms.resize(MAX_COMMON_UNIFORMS);
 
-    for (unsigned i = 0; i < 32; ++i) {
+    for (unsigned i = 0; i < PhoenixTextures::_texture_units; ++i) {
         if (program.tex_uniform[i] > 1000) {
             std::ostringstream oss;
             oss << "Program \"" << program.name << "\" tex uniform " << i << " is set to " << program.tex_uniform[i] << " which is outside"

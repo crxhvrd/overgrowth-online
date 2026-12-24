@@ -41,6 +41,34 @@ bool Inside(ivec2 q) {
     return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(pc.info.xy)));
 }
 
+// The sun's share without the plants that aren't in the prepass or are thin (grass, ferns), beside the lamps' in one channel:
+// 2 * its 255ths + the lamps' (0 to 1)
+float PackLights(float light, float world_sun) {
+    return clamp(light, 0.0, 1.0) + 2.0 * floor(clamp(world_sun, 0.0, 1.0) * 255.0 + 0.5);
+}
+
+float LightsOf(float a) {
+    return a - 2.0 * floor(a * 0.5);
+}
+
+float WorldSunOf(float a) {
+    return floor(a * 0.5) * (1.0 / 255.0);
+}
+
+// The AO, and what plants that cast no traced shadow leave of the sun and of the ambient light (screen space), 255ths of each in one channel
+float PackDim(float ao, vec2 plants) {
+    vec3 v = floor(clamp(vec3(ao, plants), 0.0, 1.0) * 255.0 + 0.5);
+    return v.x + 256.0 * v.y + 65536.0 * v.z;
+}
+
+float AoOf(float b) {
+    return mod(b, 256.0) * (1.0 / 255.0);
+}
+
+vec2 PlantsOf(float b) {
+    return vec2(mod(floor(b * (1.0 / 256.0)), 256.0), floor(b * (1.0 / 65536.0))) * (1.0 / 255.0);
+}
+
 #if defined(TEMPORAL)
 
 void main() {
@@ -49,6 +77,8 @@ void main() {
         return;
     }
     vec4 cur = imageLoad(raw, p);
+    cur.a = LightsOf(cur.a);
+    cur.b = AoOf(cur.b);
     float depth = cur.g;
     bool traced_sun = cur.r >= 0.0;
     if (depth <= 0.0 || (pc.info.w & kDenoise) == 0u) {
@@ -64,6 +94,8 @@ void main() {
             ivec2 q = p + ivec2(x, y);
             if (Inside(q)) {
                 vec4 r = imageLoad(raw, q);
+                r.a = LightsOf(r.a);
+                r.b = AoOf(r.b);
                 if (r.g > 0.0) {
                     lo = min(lo, r.rba);
                     hi = max(hi, r.rba);
@@ -148,6 +180,20 @@ float Blur(ivec2 p, float depth, float center, int c, float radius, float turn) 
     return sum / weights;
 }
 
+// The same of this frame's sun without the plants (no history of its own)
+float BlurWorldSun(ivec2 p, float depth, float center, float radius, float turn) {
+    float sum = center, weights = 1.0;
+    for (int i = 0; i < 8; ++i) {
+        float r = radius * sqrt((float(i) + 0.5) / 8.0), a = float(i) * 2.39996323 + turn;
+        ivec2 q = p + ivec2(round(vec2(cos(a), sin(a)) * r));
+        vec4 there = Inside(q) ? imageLoad(raw, q) : vec4(0.0);
+        float w = there.g > 0.0 ? exp(-abs(there.g - depth) / (0.01 * depth)) : 0.0;
+        sum += WorldSunOf(there.a) * w;
+        weights += w;
+    }
+    return sum / weights;
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (!Inside(p)) {
@@ -157,7 +203,7 @@ void main() {
     float depth = cur.g;
     vec4 h = imageLoad(history, p);
     if (depth <= 0.0 || (pc.info.w & kDenoise) == 0u) {
-        imageStore(mask, p, vec4(h.r, depth, h.g, h.a));
+        imageStore(mask, p, vec4(h.r, depth, PackDim(h.g, PlantsOf(cur.b)), PackLights(h.a, WorldSunOf(cur.a))));
         return;
     }
     vec2 penumbras = imageLoad(extra, p).rg;
@@ -166,16 +212,28 @@ void main() {
     // (less blur the more frames the history holds)
     float settle = inversesqrt(max(h.b, 1.0));
     float turn = float(Hash(uint(p.x) * 7919u + uint(p.y) * 104729u + pc.info.z * 13u) & 1023u) * (6.28318531 / 1024.0);
-    float sun = h.r;
+    float sun = h.r, world_sun = WorldSunOf(cur.a);
     if (sun >= 0.0) {
         float penumbra = penumbras.r * pc.extra.x;  // (world units across)
-        sun = Blur(p, depth, sun, 0, clamp(penumbra / pixel * 0.5, 0.0, 12.0) * settle, turn);
+        float radius = clamp(penumbra / pixel * 0.5, 0.0, 12.0);
+        sun = Blur(p, depth, sun, 0, radius * settle, turn);
+        world_sun = BlurWorldSun(p, depth, world_sun, max(radius, 2.0), turn);
     }
     float ao = Blur(p, depth, h.g, 1, clamp(pc.extra.y / pixel * 0.15, 1.0, 10.0) * settle, turn);
     // (the lights': partly lit, at least a little: which lights a pixel's rays went to
     // varies, a shadowed one's share with it)
     float light = Blur(p, depth, h.a, 3, clamp(penumbras.g / pixel * 0.5, h.a < 0.999 ? 2.0 : 0.0, 12.0) * settle, turn);
-    imageStore(mask, p, vec4(sun, depth, ao, light));
+    vec2 plants = vec2(0.0);
+    float weights = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        ivec2 q = p + ivec2(i & 3, i >> 2) - 2;
+        vec4 there = Inside(q) ? imageLoad(raw, q) : vec4(0.0);
+        if (abs(there.g - depth) <= 0.02 * depth) {
+            plants += PlantsOf(there.b);
+            weights += 1.0;
+        }
+    }
+    imageStore(mask, p, vec4(sun, depth, PackDim(ao, plants / max(weights, 1.0)), PackLights(light, world_sun)));
 }
 
 #endif

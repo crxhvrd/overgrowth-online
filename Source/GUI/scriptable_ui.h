@@ -64,7 +64,11 @@ class ScriptableUI : public ModLoadingCallback {
         ASFunctionHandle script_reloaded;
 
         ASFunctionHandle queue_basic_popup;
+        ASFunctionHandle menu_size;
     } as_funcs;
+
+    float menu_size_ = 1.0f;  // (Overgrowth Online: the menus' own size, menu_common.as MenuSize)
+    float AskMenuSize();
 
    public:
     ASContext* as_context;

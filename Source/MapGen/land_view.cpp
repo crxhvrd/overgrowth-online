@@ -253,7 +253,7 @@ void view(const Land& l, const std::string& file) {
             }
         return dest;
     };
-    bool wet = l.form == 0 || l.form == 1 || l.form == 6 || l.form == 7 || l.sea;
+    bool wet = true;
     auto a = walk(0), b = walk(r.high);
     auto c = walk(r.fords.empty() ? count / 2 : max(0, r.fords[0].at - 16));
     toward(0, a, feature(a, wet), l.form == 3 ? .65f : .44f);

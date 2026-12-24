@@ -16,6 +16,7 @@
 #include <Logging/logdata.h>
 #include <Internal/config.h>
 #include <Internal/profiler.h>
+#include <Graphics/frame_timers.h>
 #include <Internal/error.h>
 #include <Testing/sampler.h>
 #include <Threading/thread_name.h>
@@ -305,6 +306,15 @@ void Wait() {
     else stream.stats.barrier_ms += Ms(Clock::now() - start);
     // (the frame-end wait is normal backpressure when the GPU sets the pace: only a long one)
     if (!stream.async || Ms(Clock::now() - start) > 20.0) LogLongWait(stream.async ? "frame wait" : "sync wait", caller, start);
+    if (stream.async && Ms(Clock::now() - start) > 20.0) {  // (what the other thread did meanwhile)
+        static int lines = 0;
+        const VkBackend::FrameDiag d = VkBackend::LastFrameDiag();
+        if (++lines <= 60) {
+            LOGW << "Render thread: that frame: " << stream.stats.async_ms << " ms of commands; of these the GPU's slot " << d.slot_wait_ms << ", last present "
+                 << d.present_wait_ms << ", acquire " << d.acquire_ms << ", submit " << d.submit_ms << ", present " << d.queue_present_ms << ", memory "
+                 << d.memory_calls << " calls, " << d.memory_mb << " MB" << std::endl;
+        }
+    }
     if (stream.present) {
         FrameRing::CompleteFrame(stream.present_serial);
         last = stream.stats;
@@ -1619,6 +1629,22 @@ VkCommandBuffer TransferCommands() {
     return Commands();
 }
 
+GpuPart::GpuPart(const char* name) {
+    if (FrameTimers::g_on) {
+        zone = new FrameTimerZone("%s", name);
+        VkFrame::Sync();  // (its time written here)
+        TransferCommands();
+    }
+}
+
+GpuPart::~GpuPart() {
+    if (zone != nullptr) {
+        delete (FrameTimerZone*)zone;
+        VkFrame::Sync();
+        TransferCommands();
+    }
+}
+
 void SetBeforeTransfer(std::function<void()> before_transfer) {
     s.before_transfer = std::move(before_transfer);
 }
@@ -1784,6 +1810,18 @@ void InsertLabel(const char* name) {
         label.pLabelName = name;
         vkCmdInsertDebugUtilsLabelEXT(InlineCommands(), &label);
     }
+}
+
+std::string MemoryBlocks() {
+    VkFrame::Wait();
+    if (s.allocator == VK_NULL_HANDLE) {
+        return std::string();
+    }
+    char* text = NULL;
+    vmaBuildStatsString(s.allocator, &text, VK_TRUE);
+    const std::string out = text ? text : "";
+    vmaFreeStatsString(s.allocator, text);
+    return out;
 }
 
 std::string MemoryDescription() {

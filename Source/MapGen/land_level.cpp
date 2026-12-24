@@ -52,24 +52,27 @@ struct LayerSpec {
     int distance;
     float tint;  // how much of the ground's colour it takes: grass some; flowers and seed heads none (they went cyan)
 };
+// (the flowers as dense as in spring: a third of them stand in summer, Weather::Stands)
 static const LayerSpec layers[Layers] = {
     {"grass", "Forest/turf.xml", 2.5f, .62f, 1.2f, .8f, 28, .6f},
     {"tall", "Forest/tall_turf.xml", 1.5f, .7f, 1.25f, .6f, 30, .6f},
-    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 3.2f, .55f, 1.05f, .32f, 28, 0},
+    {"flowers", "Plants/Groundcover/wildflowers/blue_wildflower.xml", 6.0f, .55f, 1.05f, .32f, 28, 0},
     {"seed", "Plants/Groundcover/GrassSeed.xml", .5f, .4f, .72f, .3f, 30, .5f},
     {"ferns", "Plants/Trees/temperate/low_fern_.xml", 1.4f, .26f, .58f, .5f, 30, .5f},
     {"gravel", "Environment/Rocks/lichen_rock_e.xml", 2.8f, .07f, .3f, 1, 30, .9f},
     {"litter", "Plants/Trees/temperate/dead_bough.xml", .28f, .08f, .36f, 1, 28, .3f},
-    {"yellow", "Forest/flower_yellow.xml", 4.0f, .5f, 1.0f, .32f, 28, 0},
-    {"white", "Forest/flower_white.xml", 3.6f, .5f, 1.0f, .32f, 28, 0},
-    {"pink", "Forest/flower_pink.xml", 3.2f, .55f, 1.05f, .32f, 28, 0},
+    {"yellow", "Forest/flower_yellow.xml", 7.6f, .5f, 1.0f, .32f, 28, 0},
+    {"white", "Forest/flower_white.xml", 7.0f, .5f, 1.0f, .32f, 28, 0},
+    {"pink", "Forest/flower_pink.xml", 6.0f, .55f, 1.05f, .32f, 28, 0},
     {"brush", "Forest/wisps.xml", 1.9f, .7f, 1.4f, .5f, 30, .65f},
     {"tufts", "Forest/straw.xml", 1.7f, .65f, 1.25f, .6f, 30, .8f},
     {"herbs", "Forest/creeper.xml", 1.5f, .6f, 1.25f, 1, 26, .5f},
     {"leaves", "Forest/fallen_leaves.xml", 2.8f, .7f, 1.2f, 1, 13, 0},
     {"bushes", "Plants/Groundcover/HoneySuckle.xml", .6f, .32f, .78f, .3f, 34, .5f},
     {"weeds", "Plants/Groundcover/ForkedWeed.xml", .3f, .4f, .8f, .4f, 26, .5f},
-    {"sprigs", "Forest/sprig.xml", 3.6f, .4f, .9f, .6f, 18, .6f}};  // (small tufts: they close the turf and fray its edges)
+    {"sprigs", "Forest/sprig.xml", 3.6f, .4f, .9f, .6f, 18, .6f},  // (small tufts: they close the turf and fray its edges)
+    {"blades", "Forest/blades.xml", 1.6f, .7f, 1.3f, .8f, 7, .6f},  // (real blades, near by; farther off the cards do)
+    {"cattails", "Forest/cattails.xml", .9f, .62f, 1.12f, .05f, 45, .1f}};
 
 static string header(const string& name, const Land& l) {
     string t = "Data/Textures/Terrain/_gen/" + name;
@@ -85,7 +88,10 @@ static string header(const string& name, const Land& l) {
     detail("grass.tga", "grass_normal.png", "grass");
     detail("chipped_rock.tga", "chipped_rock_normal.tga", "rock");
     detail("dead_leaves_c.tga", "dead_leaves_n.tga", "dirt");
-    detail("dirt_rubble.tga", "dirt_rubble_normal.tga", "gravel");
+    if (l.sand > 0 || l.blown > 0)
+        detail("pebbly_sand.tga", "pebbly_sand_normal.tga", "sand");
+    else
+        detail("dirt_rubble.tga", "dirt_rubble_normal.tga", "gravel");
     s += "    </DetailMaps>\n    <DetailObjects>\n";
     for (auto a : layers) {
         if (!l.baked && string(a.file).find("Forest/") == 0) continue;
@@ -102,6 +108,7 @@ static string header(const string& name, const Land& l) {
 <Script></Script>
 <LevelScriptParameters>
     <parameter name="Fog amount" type="float" val=")" + fmt("%.2f", l.look.fog) + R"(" />
+    <parameter name="Season" type="float" val=")" + fmt("%.2f", l.look.season) + R"(" />
     <parameter name="Custom Shader" type="string" val="#NATURAL #PBR #TERRAIN_NO_EDGE_FADE" />
 </LevelScriptParameters>
 <NavMeshParameters generate="true" cell_size="0.4" cell_height="0.2" agent_height="1.7" agent_radius="0.4" agent_max_climb="1.5" agent_max_slope="50" />

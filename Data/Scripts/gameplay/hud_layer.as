@@ -8,20 +8,20 @@
 //
 //                 Each frame: HudLayerBegin(), then HudText()/HudBrush() for what
 //                 is shown, then HudLayerEnd() (hides the rest, lays out, draws).
-//                 A label whose text or font changed waits one frame hidden: its
+//                 A label that is new or in another font waits one frame hidden: its
 //                 size is known only after the layout (no jump into place).
 //-----------------------------------------------------------------------------
 
 const int kHudFontHead = 0;   // edosz small caps: headings ("Objective"), damage numbers
-const int kHudFontText = 1;   // Cella: names, lines
-const int kHudFontSmall = 2;  // Cella, smaller: distances, styles, the tally
+const int kHudFontText = 1;   // Lato: names, lines
+const int kHudFontSmall = 2;  // Lato, smaller: distances, styles, the tally
 const int kHudFontNumber = 3; // edosz, big: damage numbers
 
 const int kHudLeft = 0;
 const int kHudCentre = 1;
 const int kHudRight = 2;
 
-const string kHudBrush = "Textures/ui/menus/main/brushStroke.png";
+const string kHudBrush = "Textures/OvergrowthOnline/ui/brush.png";  // (white: tinted)
 
 class HudItem {
     IMText@ text;
@@ -31,6 +31,7 @@ class HudItem {
     string font_name;
     int font_size = 0;
     bool used = false;
+    bool was_used = false; // in the frame before
     bool fresh = true;     // text or font changed: hidden until measured
 }
 
@@ -44,17 +45,22 @@ float hud_layer_scale = -1.0f;
 
 // What the game draws a screen pixel as in GUI space (2560 wide)
 vec2 HudToGui(const vec2 &in screen) {
-    return vec2(screen.x / screenMetrics.GUItoScreenXScale, screen.y / screenMetrics.GUItoScreenYScale);
+    // (its middle 16:9 on a wider screen)
+    float side = (float(GetScreenWidth()) - screenMetrics.screenSize.x) * 0.5f;
+    return vec2((screen.x - side) / screenMetrics.GUItoScreenXScale, screen.y / screenMetrics.GUItoScreenYScale);
 }
 
 float HudGuiToScreen() {
     return screenMetrics.GUItoScreenXScale;
 }
 
-// The fonts' sizes in GUI units (a 1440 p screen's pixels); the HUD's own scale on top
+float hud_text_size = 1.0f;
+
+// The fonts' sizes: a 1440 high screen's pixels, times the player's sizes (Settings, HUD)
 int HudFontSize(int font) {
-    float base = font == kHudFontHead ? 34.0f : font == kHudFontText ? 32.0f : font == kHudFontSmall ? 26.0f : 54.0f;
-    return int(base * hud_scale + 0.5f);
+    float base = font == kHudFontHead ? 34.0f : font == kHudFontText ? 28.0f : font == kHudFontSmall ? 24.0f : 52.0f;
+    float gui = float(GetScreenHeight()) / 1440.0f / max(0.01f, screenMetrics.GUItoScreenYScale);
+    return max(8, int(base * hud_scale * hud_part * hud_text_size * gui + 0.5f));
 }
 
 // Game fonts have Latin letters only: other text (a Cyrillic nickname) in Lato,
@@ -72,7 +78,7 @@ string HudFontName(int font, const string &in text) {
     if(!HudPlainText(text)) {
         return "Lato-Regular";
     }
-    return (font == kHudFontHead || font == kHudFontNumber) ? "edosz" : "Cella";
+    return (font == kHudFontHead || font == kHudFontNumber) ? "edosz" : "Lato-Regular";
 }
 
 void HudLayerSetUp() {
@@ -117,7 +123,7 @@ HudItem@ HudItemFor(const string &in key, bool image) {
         @item.image = brush;
         hud_root.addFloatingElement(brush, item.name, vec2(0.0f), 1);
     } else {
-        IMText text("", FontSetup("Cella", 32, vec4(1.0f), true));
+        IMText text("", FontSetup("Lato-Regular", 28, vec4(1.0f), true));
         @item.text = text;
         hud_root.addFloatingElement(text, item.name, vec2(0.0f), 3);
     }
@@ -131,13 +137,14 @@ void HudLayerBegin() {
     HudLayerSetUp();
 
     for(uint i = 0; i < hud_items.length(); ++i) {
+        hud_items[i].was_used = hud_items[i].used;
         hud_items[i].used = false;
     }
 }
 
 // A line of text this frame. at: in screen pixels, the top of the text; its left
 // edge, middle or right edge by align. Returns its size in screen pixels (zero the
-// frame it first shows or changes).
+// frame it first shows).
 vec2 HudText(const string &in key, const string &in text, int font, const vec2 &in at, int align, const vec4 &in color) {
     if(text == "") {
         return vec2(0.0f);
@@ -156,8 +163,9 @@ vec2 HudText(const string &in key, const string &in text, int font, const vec2 &
 
     if(text != item.shown) {
         item.text.setText(text);
+        // (a number that counts stays in sight, placed by its last size for this frame)
+        if(item.shown == "" || !item.was_used) item.fresh = true;
         item.shown = text;
-        item.fresh = true;
     }
 
     item.used = true;

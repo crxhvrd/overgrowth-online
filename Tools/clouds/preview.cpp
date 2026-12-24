@@ -121,9 +121,10 @@ int main(int argc, char** argv) {
     std::vector<Preset> list;
     for (const Preset& p : kPresets)
         if (argc < 5 ? p.eye < 100.0f && std::string(p.name).compare(0, 4, "dusk") != 0 : std::string(argv[4]) == p.name || (std::string(argv[4]) == "flight" && p.eye > 100.0f) || (std::string(argv[4]) == "dusk" && std::string(p.name).compare(0, 4, "dusk") == 0)) list.push_back(p);
-    // ("fair:rain": eight moments of that change)
+    // ("fair:rain": eight moments of that change; "fair>rain": of a front, from 12 km off to right overhead, seen as it comes)
     const std::string asked = argc > 4 ? argv[4] : "";
-    const size_t colon = asked.find(':');
+    const size_t colon = asked.find_first_of(":>");
+    const bool sweeps = colon != std::string::npos && asked[colon] == '>';
     std::vector<Preset> ends;
     if (colon != std::string::npos) {
         for (const std::string& name : {asked.substr(0, colon), asked.substr(colon + 1)})
@@ -142,8 +143,9 @@ int main(int argc, char** argv) {
         // (LiveSky::Lights)
         auto ease = [](float from, float to, float x) { x = std::max(0.0f, std::min(1.0f, (x - from) / (to - from))); return x * x * (3.0f - 2.0f * x); };
         c.star = star;
-        c.by_sun = star.y > -0.32f ? std::exp(3.9f * ease(0.03f, -0.17f, star.y)) : 0.0f;
-        c.by_moon = 0.15f * ease(0.02f, -0.15f, star.y);
+        c.power.x = star.y > -0.32f ? std::exp(3.9f * ease(0.03f, -0.17f, star.y)) : 0.0f;
+        c.moon = vec3(0.0f) - star;
+        c.power.y = c.power.w = 0.15f * ease(0.02f, -0.15f, star.y);
         const vec3 sun = star.y > -0.05f ? star : -star;
         c.cover = s.cover; c.kind = s.kind; c.base = s.base; c.dark = s.dark; c.streaks = s.streaks;
         c.one = vec4(s.cover, s.kind, s.base, 0.0f);
@@ -155,6 +157,15 @@ int main(int argc, char** argv) {
             c.other = vec4(to.cover, to.kind, to.base, 1.0f - smoothstep(0.0f, 0.9f, x));
             c.cover = mix(s.cover, to.cover, k); c.kind = mix(s.kind, to.kind, k); c.base = mix(s.base, to.base, k);
             c.dark = mix(s.dark, to.dark, k); c.streaks = mix(s.streaks, to.streaks, k);
+        }
+        c.front = vec4(0.0f);
+        c.darks = vec2(s.dark, ends.empty() ? s.dark : ends[1].dark);
+        if (sweeps) {
+            const float line = -12000.0f + 15000.0f * n / 7.0f, k = clamp(line / 4500.0f + 0.5f, 0.0f, 1.0f);
+            c.front = vec4(0.0f, 1.0f, line, 1.0f / 4500.0f);
+            c.one.w = c.other.w = 0.0f;
+            c.cover = mix(s.cover, ends[1].cover, k); c.kind = mix(s.kind, ends[1].kind, k); c.base = mix(s.base, ends[1].base, k);
+            c.dark = mix(s.dark, ends[1].dark, k); c.streaks = mix(s.streaks, ends[1].streaks, k);
         }
         c.drift = vec2(3100.0f, 900.0f); c.growth = 0.0f; c.lean = vec2(0.96f, 0.28f); c.eye = vec3(0.0f, s.eye, 0.0f);
         vec3 sun_light, sky_light;

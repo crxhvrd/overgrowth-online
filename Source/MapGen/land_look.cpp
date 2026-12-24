@@ -25,7 +25,7 @@ void dress(Land& l) {
         {"fir wood", .85f, .12f, .03f, .3f, .13f, .45f, 1.5f, 0, {.92f, .97f, 1}, {.95f, 1, .95f}, {.92f, .97f, .96f}},
         {"broadleaf wood", -.9f, .3f, 0, .3f, .03f, 1.5f, 1.2f, 0, {1.02f, 1.04f, .95f}, {1.06f, 1.07f, .9f}, {1, 1, 1}},
         {"pine heath", .9f, .86f, .04f, .15f, -.16f, .6f, .5f, .55f, {1.2f, 1.02f, .95f}, {1.05f, 1, .85f}, {1.04f, 1.02f, .95f}},
-        {"autumn wood", -.35f, .35f, .01f, .27f, 0, .35f, .7f, .5f, {1.25f, 1.02f, .85f}, {1.75f, 1.02f, .42f}, {1, .98f, .9f}},
+        {"autumn wood", -.35f, .35f, .01f, .27f, 0, .9f, .7f, .3f, {1.04f, 1.01f, .95f}, {1.03f, 1.02f, .92f}, {1, .98f, .9f}},
         {"old wood", .2f, .3f, .22f, .42f, .08f, .5f, 1.6f, .1f, {.95f, .98f, 1}, {.92f, .97f, .9f}, {.92f, .95f, .92f}},
     };
     int odds[] = {20, 18, 18, 14, 16, 14};
@@ -43,16 +43,16 @@ void dress(Land& l) {
     o.dead = w.dead + (fen ? .08f : 0);
     o.old = near(w.old, .3f);
     o.thick = w.thick + roll(r, -.07f, .07f) + (woods ? .34f : is(l, "ountain") || is(l, "owls") ? .12f : coast || fen ? -.04f : 0);
-    o.flowers = near(w.flowers, .4f);
+    o.flowers = 1.3f * near(w.flowers, .4f);
     o.ferns = near(w.ferns, .2f);
     o.dry = w.dry + (coast || dry ? .25f : 0);
     const float tone = roll(r, .95f, 1.05f), warm = roll(r, -.05f, .05f);
     o.meadow = {w.meadow.x * tone * (1 + warm), w.meadow.y * tone, w.meadow.z * tone * (1 - warm)};
     o.leaf = w.leaf;
-    if (pick == 4) {  // (gold to copper)
-        const float red = roll(r);
-        o.leaf = {mix(1.65f, 1.85f, red), mix(1.15f, .78f, red), mix(.42f, .4f, red)};
-    }
+    // (made in the colours of June, whatever the season: it is drawn over them, Source/Weather/season.h)
+    static const float years[] = {.62f, 1.25f, 1.6f, 1.95f, 2.5f};
+    o.season = pick == 4 ? 2.6f : years[r.range(0, 4)];
+    if (pick == 3 && o.season > 1.5f) o.season = 1.9f;  // (the heath: late summer)
     o.needle = w.needle;
     o.rims = coast || dry;
 

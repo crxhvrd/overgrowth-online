@@ -24,6 +24,7 @@
 #include "text.h"
 
 #include <Graphics/reversez.h>
+#include <GUI/IMUI/imui.h>
 #include <Graphics/textures.h>
 #include <Graphics/graphics.h>
 #include <Graphics/font_renderer.h>
@@ -57,6 +58,7 @@
 #include <map>
 #include <string>
 #include <list>
+#include <UserInput/gamepad.h>
 
 TextAtlas g_text_atlas[kNumTextAtlas];
 TextAtlasRenderer g_text_atlas_renderer;
@@ -804,6 +806,16 @@ void TextAtlas::Create(const char* path, int _pixel_height, FontRenderer* font_r
 
     int font_face_id = font_renderer->GetFontFaceID(path, _pixel_height);
 
+    // Overgrowth Online: a controller's buttons too, but not in the largest titles (font_renderer.cpp)
+    if (_pixel_height <= 72) {
+        for (uint32_t i = 0xE000; Gamepad::IsIcon(i); ++i) {
+            CharacterInfo character;
+            character.codepoint = i;
+            character.lowercase = false;
+            alphabet.push_back(character);
+        }
+    }
+
     // For fonts that only have uppercase letters, we might want to use 'lowercase' letters that are just
     // the uppercase ones at a smaller size
     int lowercase_font_face_id = -1;
@@ -837,6 +849,12 @@ void TextAtlas::Create(const char* path, int _pixel_height, FontRenderer* font_r
         pixels = (unsigned char*)OG_MALLOC(atlas_dims[0] * atlas_dims[1]);
     }
 
+    pixel_height = _pixel_height;
+    if (IMUIPaper::on) {  // (Overgrowth Online: only measured)
+        OG_FREE(pixels);
+        return;
+    }
+
     // Prepare atlas to send to GPU as a texture
     unsigned char* atlas_export;
     atlas_export = (unsigned char*)OG_MALLOC(atlas_dims[0] * atlas_dims[1] * 4);
@@ -866,8 +884,6 @@ void TextAtlas::Create(const char* path, int _pixel_height, FontRenderer* font_r
 
     OG_FREE(atlas_export);
     OG_FREE(pixels);
-
-    pixel_height = _pixel_height;
 }
 
 void TextAtlas::Dispose() {
@@ -1019,9 +1035,15 @@ TextMetrics TextAtlasRenderer::GetMetrics(TextAtlas* atlas, const char* text, Fo
     metrics.bounds[2] = 0;
     metrics.bounds[3] = atlas->pixel_height;
 
+    // (Overgrowth Online: characters, as AddText draws them, not bytes)
+    std::vector<uint32_t> utf32_string;
+    try {
+        utf8::utf8to32(text, text + strlen(text), std::back_inserter(utf32_string));
+    } catch (const std::exception&) {
+    }
+
     int last_c = -1;
-    for (int i = 0, len = strlen(text); i < len; ++i) {
-        char c = text[i];
+    for (uint32_t c : utf32_string) {
         if (c == '\n') {
             metrics.bounds[2] = max(metrics.bounds[2], metrics.advance[0]);
             metrics.bounds[3] += atlas->pixel_height;

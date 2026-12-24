@@ -60,6 +60,9 @@ struct ScreenMetrics {
     float GUItoScreenXScale;  // Scaling factor between screen width and GUI space width
     float GUItoScreenYScale;  // Scaling factor between screen height and GUI space height
     vec2 screenSize;          // what physical screen resolution are these values based on
+    float menu_size = 1.0f;   // (Overgrowth Online: how big the menus are: their space is 2560 / this wide)
+
+    void SetMenuSize(float size);
 
     /*******************************************************************************************/
     /**
@@ -102,6 +105,13 @@ struct ScreenMetrics {
 };
 
 extern ScreenMetrics screenMetrics;  // Dimension and translation information for the screen
+
+// Overgrowth Online: while a menu's script works, its space is as big as the player's menu size makes it
+struct MenuSizeScope {
+    float before = screenMetrics.menu_size;  // (a menu may open another)
+    explicit MenuSizeScope(float size) { screenMetrics.SetMenuSize(size); }
+    ~MenuSizeScope() { screenMetrics.SetMenuSize(before); }
+};
 
 /*******************************************************************************************/
 /**

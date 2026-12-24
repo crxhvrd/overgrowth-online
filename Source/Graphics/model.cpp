@@ -139,6 +139,8 @@ Model &Model::operator=(const Model &copy) {
     tex_coords = copy.tex_coords;
     tex_coords2 = copy.tex_coords2;
     aux = copy.aux;
+    crown_box = copy.crown_box;
+    crown_packed = copy.crown_packed;
     faces = copy.faces;
     bone_weights = copy.bone_weights;
     bone_ids = copy.bone_ids;
@@ -1144,6 +1146,59 @@ bool Model::LoadAuxFromImage(const std::string &image_path) {
         // Nop instruction, this state is ok.
     }
     return ret;
+}
+
+void Model::ReadCrown() {
+    const size_t count = vertices.size() / 3;
+    if (crown_box[3] > 0.0f || count == 0 || tex_coords.size() < count * 2) {
+        return;
+    }
+    std::vector<int> cluster(count);
+    int clusters = 0;
+    vec3 low(vertices[0], vertices[1], vertices[2]), high = low;
+    for (size_t i = 0; i < count; ++i) {
+        cluster[i] = std::max(0, std::min(4095, (int)floorf(tex_coords[i * 2] * 0.5f + 0.001f)));
+        tex_coords[i * 2] -= 2.0f * cluster[i];
+        clusters = std::max(clusters, cluster[i] + 1);
+        for (int k = 0; k < 3; ++k) {
+            low[k] = std::min(low[k], vertices[i * 3 + k]);
+            high[k] = std::max(high[k], vertices[i * 3 + k]);
+        }
+    }
+    const float step = std::max(0.001f, std::max(high[0] - low[0], std::max(high[1] - low[1], high[2] - low[2])) / 4095.0f);
+    std::vector<vec4> middle(clusters, vec4(0.0f));  // (of its triangles' corners, as the baker grew it)
+    for (GLuint v : faces) {
+        vec4& m = middle[cluster[v]];
+        for (int k = 0; k < 3; ++k) {
+            m[k] += vertices[v * 3 + k];
+        }
+        m[3] += 1.0f;
+    }
+    crown_packed.resize(count * 2);
+    for (size_t i = 0; i < count; ++i) {
+        const vec4& m = middle[cluster[i]];
+        float at[3];
+        for (int k = 0; k < 3; ++k) {
+            at[k] = std::max(0.0f, std::min(4095.0f, floorf((m[k] / std::max(1.0f, m[3]) - low[k]) / step + 0.5f)));
+        }
+        crown_packed[i * 2] = at[0] + 4096.0f * at[1];  // (whole numbers below 2^24: exact)
+        crown_packed[i * 2 + 1] = at[2] + 4096.0f * cluster[i];
+    }
+    crown_box = vec4(low[0], low[1], low[2], step);
+}
+
+void Model::PackCrown() {
+    if (crown_packed.empty()) {
+        return;
+    }
+    if (aux.empty()) {
+        aux.resize(vertices.size(), 0.0f);
+    }
+    for (size_t i = 0; i < crown_packed.size() / 2; ++i) {
+        aux[i * 3 + 1] = crown_packed[i * 2];
+        aux[i * 3 + 2] = crown_packed[i * 2 + 1];
+    }
+    crown_packed.clear();
 }
 
 void Model::calcBoundingBox() {

@@ -62,6 +62,8 @@
 #ifdef UNIT_TESTS
 #include <UnitTests/testmain.h>
 #endif
+#include <Testing/script_check.h>
+
 #include <sstream>
 
 extern Config config;
@@ -390,6 +392,12 @@ int main(int argc, char* argv[]) {
         TCLAP::ValueArg<int> testBridgeArg("", "test-bridge", "Open the automated-test command port on 127.0.0.1:<port>.", false, 0, "port");
         cmd.add(testBridgeArg);
 
+        TCLAP::ValueArg<std::string> checkScriptsArg("", "check-scripts", "Compile these menu and level scripts and quit: no window (Testing/script_check.h).", false, "", "a.as,b.as");
+        cmd.add(checkScriptsArg);
+
+        TCLAP::ValueArg<std::string> drawMenusArg("", "draw-menus", "Lay out the menus this file lists, without a window, and quit (Testing/script_check.h).", false, "", "file");
+        cmd.add(drawMenusArg);
+
         TCLAP::ValueArg<std::string> ogdaManifest("", "ogda-manifest", "Ogda generated manifest of game assets.", false, "", "string");
         cmd.add(ogdaManifest);
 
@@ -489,6 +497,13 @@ int main(int argc, char* argv[]) {
 
         // Choose which main function to run
         int ret;
+        if (!checkScriptsArg.getValue().empty() || !drawMenusArg.getValue().empty()) {
+            config.GetRef("no_dialogues") = true;
+            LogSystem::RegisterLogHandler(LogSystem::info | LogSystem::error | LogSystem::fatal, &consoleHandler);
+            const int bad = CheckScripts(checkScriptsArg.getValue(), drawMenusArg.getValue(), argv[0], overloadedWriteDir.c_str(), overloadedWorkingDir.c_str());
+            LogSystem::Flush();
+            _Exit(bad > 0 ? 1 : 0);  // (nothing was started that would need an end)
+        }
         if (runWithDDSConvert) {
             LogSystem::RegisterLogHandler(level, &consoleHandler);
             ret = DDSConvertMain(argc, argv, overloadedWriteDir.c_str(), overloadedWorkingDir.c_str());

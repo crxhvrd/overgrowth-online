@@ -44,6 +44,8 @@
 #include <Internal/checksum.h>
 #include <Internal/profiler.h>
 #include <Graphics/frame_timers.h>
+#include <Graphics/sky.h>
+#include <Weather/onbody.h>
 
 #include <Math/vec2math.h>
 #include <Math/vec3math.h>
@@ -1629,6 +1631,16 @@ void MovementObject::HandleMovementObjectMaterialEvent(std::string the_event, ve
     }
 
     const MaterialEvent* me = scenegraph_->GetMaterialEvent(the_event, event_pos, character_script_getter.GetSoundMod());
+    // Overgrowth Online: in snow (Weather/snow.h) everything sounds of snow
+    if (scenegraph_->sky != NULL && scenegraph_->sky->snow.Deep(event_pos) > 0.03f) {
+        MaterialRef snow = Engine::Instance()->GetAssetManager()->LoadSync<Material>("Data/Materials/snow.xml");
+        if (snow.valid()) {
+            const MaterialEvent* soft = &snow->GetEvent(the_event, character_script_getter.GetSoundMod());
+            if (!soft->soundgroup.empty()) {
+                me = soft;
+            }
+        }
+    }
     if (me && !me->soundgroup.empty()) {
         // SoundGroupRef sgr = SoundGroups::Instance()->ReturnRef(me->soundgroup);
         SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(me->soundgroup);
@@ -1689,7 +1701,7 @@ void MovementObject::MaterialParticleAtBone(std::string type, std::string bone_n
     vec3 vel = rigged_object_->GetBoneLinearVel(bone);
 
     const MaterialParticle* mp = scenegraph_->GetMaterialParticle(type, pos);
-    if (!mp || mp->particle_path.empty()) {
+    if (!mp || mp->particle_path.empty() || Weather::OwnPuffs(scenegraph_, pos)) {
         return;
     }
     pos += vec3(0.0f, -0.1f, 0.0f);
@@ -1701,7 +1713,7 @@ void MovementObject::MaterialParticleAtBone(std::string type, std::string bone_n
 
 static void asMaterialParticle(MovementObject* mo, const std::string& type, const vec3& pos, const vec3& vel) {
     const MaterialParticle* mp = mo->scenegraph_->GetMaterialParticle(type, pos);
-    if (!mp || mp->particle_path.empty()) {
+    if (!mp || mp->particle_path.empty() || Weather::OwnPuffs(mo->scenegraph_, pos)) {
         return;
     }
     vec3 particle_pos = pos;

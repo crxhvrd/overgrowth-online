@@ -54,6 +54,7 @@
 const bool kSoundOcclusionEnabled = false;  // Disabled for now because of a problem with ambient triangles getting occluded (e.g. crowd on stucco arena)
 
 bool g_sound_enable_layered_soundtrack_limiter = false;
+std::atomic<float> g_ambient_triangle_gain{1.0f};
 
 //-----------------------------------------------------------------------------
 // Functions
@@ -82,7 +83,7 @@ void Sound::Update() {
     for (auto &a_t : ambient_triangles) {
         for (unsigned j = 0; j < 3; ++j) {
             a_t.vol[j] = min(1.0f, a_t.vol[j] + m_accum_game_timestep);
-            SetVolume(a_t.handles[j], a_t.vol[j]);
+            SetVolume(a_t.handles[j], a_t.vol[j] * g_ambient_triangle_gain);
         }
     }
 
@@ -368,11 +369,13 @@ const std::vector<AmbientTriangle> &Sound::GetAmbientTriangles() {
 void Sound::ClearTransient() {
     m_audio.StopAllTransient();
     ambient_triangles.clear();
+    g_ambient_triangle_gain = 1.0f;
 }
 
 void Sound::Clear() {
     m_audio.StopAll();
     ambient_triangles.clear();
+    g_ambient_triangle_gain = 1.0f;
 }
 
 /*

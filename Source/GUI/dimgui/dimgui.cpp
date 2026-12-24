@@ -1808,7 +1808,7 @@ static void ParseSpawner() {
 // accented Latin and Cyrillic merged in (the game fonts have neither: nicknames do),
 // and the menus' brushstroke texture
 namespace {
-ImFont* g_game_font_text = nullptr;  // Cella
+ImFont* g_game_font_text = nullptr;  // Lato, as the menus
 ImFont* g_game_font_head = nullptr;  // edosz
 const float kGameFontPixels = 40.0f;
 TextureAssetRef g_brush_texture;
@@ -1858,14 +1858,14 @@ ImFont* AddGameFont(const char* data_path) {
 
 void LoadGameFonts() {
     ImGui::GetIO().Fonts->AddFontDefault();  // (first: the editor and debug windows keep theirs)
-    g_game_font_text = AddGameFont("Data/Fonts/Cella.ttf");
+    g_game_font_text = AddGameFont("Data/Fonts/Lato-Regular.ttf");
     g_game_font_head = AddGameFont("Data/Fonts/edosz.ttf");
 }
 
 ImTextureID BrushTexture() {
     if (!g_brush_texture.valid()) {
         g_brush_texture = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(
-            "Data/Textures/ui/menus/main/brushStroke.png", PX_SRGB | PX_NOREDUCE | PX_NOMIPMAP, 0x0);  // (768 x 128: no mipmaps, as the menus load it, else a warning box)
+            "Data/Textures/OvergrowthOnline/ui/brush.png", PX_SRGB | PX_NOREDUCE | PX_NOMIPMAP, 0x0);  // (1024 x 160: no mipmaps, as the menus load it, else a warning box)
     }
     if (!g_brush_texture.valid()) {
         return nullptr;
@@ -1890,7 +1890,7 @@ ImVec2 GameTextSize(ImFont* font, float size, const char* begin, const char* end
 void Brush(ImDrawList* list, ImVec2 a, ImVec2 b, float alpha) {
     ImTextureID brush = BrushTexture();
     if (brush != nullptr) {
-        list->AddImage(brush, a, b, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(255 * alpha)));
+        list->AddImage(brush, a, b, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(18, 16, 14, (int)(225 * alpha)));  // (white, in the menus' ink)
     } else {
         list->AddRectFilled(a, b, IM_COL32(0, 0, 0, (int)(150 * alpha)), 4.0f);
     }
@@ -1902,17 +1902,32 @@ struct QueuedNametag {
     float opacity;
 };
 std::map<int, QueuedNametag> g_nametags;
+int g_nametags_by_hud = 0;  // (frames)
+
+// The HUD's size, which the names and the chat follow (Settings, HUD)
+float HudSize(const char* part = nullptr) {
+    float size = config.HasKey("ohud_scale") ? config["ohud_scale"].toNumber<float>() : 1.0f;
+    if (part != nullptr && config.HasKey(part)) {
+        size *= config[part].toNumber<float>();
+    }
+    return std::max(0.4f, std::min(3.0f, size));
+}
 
 // The queued nicknames, in the game's font with its shadow, over their characters
 void DrawGameNametags() {
+    if (g_nametags_by_hud > 0) {
+        --g_nametags_by_hud;
+        g_nametags.clear();
+        return;
+    }
     if (g_nametags.empty()) {
         return;
     }
     Camera* camera = ActiveCameras::Get();
     ImDrawList* list = ImGui::GetBackgroundDrawList();
     ImVec2 display = ImGui::GetIO().DisplaySize;
-    float scale = display.y / 1080.0f;
-    float size = 30.0f * scale;
+    float scale = display.y / 1080.0f * HudSize("ohud_tag_size");
+    float size = 24.0f * scale;
     ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
     for (auto& entry : g_nametags) {
         const QueuedNametag& tag = entry.second;
@@ -1928,7 +1943,7 @@ void DrawGameNametags() {
         at.x -= text_size.x * 0.5f;
         at.y -= text_size.y;
         // (an arena team's: in its colour)
-        ImU32 ink = IM_COL32(255, 236, 190, (int)(255 * tag.opacity));
+        ImU32 ink = IM_COL32(233, 225, 210, (int)(255 * tag.opacity));
         SceneGraph* sg = Engine::Instance()->GetSceneGraph();
         Object* owner = sg != nullptr ? sg->GetObjectFromID(entry.first) : nullptr;
         if (owner != nullptr && owner->GetType() == _movement_object) {
@@ -1944,10 +1959,9 @@ void DrawGameNametags() {
 
 // The chat, bottom left above the Overhaul HUD's panel: recent lines on the game's
 // brushstroke (fading after 10 s), up to 10 while typing, the name in gold
-void DrawGameChatLines(const std::vector<ChatMessage>& messages, bool typing, float bottom, float left) {
+void DrawGameChatLines(const std::vector<ChatMessage>& messages, bool typing, float bottom, float left, float scale) {
     ImDrawList* list = ImGui::GetBackgroundDrawList();
-    float scale = ImGui::GetIO().DisplaySize.y / 1080.0f;
-    float size = 26.0f * scale;
+    float size = 23.0f * scale;
     float line_h = size * 1.45f;
     ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
     const int kShownTyping = 10;
@@ -1974,7 +1988,7 @@ void DrawGameChatLines(const std::vector<ChatMessage>& messages, bool typing, fl
         ImU32 white = IM_COL32(235, 235, 235, (int)(255 * alpha));
         if (named) {
             const char* name_end = text.c_str() + colon + 1;
-            GameText(list, font, size, ImVec2(left, y), IM_COL32(242, 199, 89, (int)(255 * alpha)), text.c_str(), name_end);
+            GameText(list, font, size, ImVec2(left, y), IM_COL32(227, 180, 90, (int)(255 * alpha)), text.c_str(), name_end);
             float name_w = GameTextSize(font, size, text.c_str(), name_end).x;
             GameText(list, font, size, ImVec2(left + name_w, y), white, name_end);
         } else {
@@ -1985,6 +1999,10 @@ void DrawGameChatLines(const std::vector<ChatMessage>& messages, bool typing, fl
 }  // namespace
 
 bool g_test_open_chat = false;
+
+void NametagsByHud() {
+    g_nametags_by_hud = 2;
+}
 
 void QueueGameNametag(int id, const vec3& pos, const std::string& text, float opacity) {
     g_nametags[id] = {pos, text, opacity};
@@ -4102,31 +4120,33 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
             // Overgrowth Online: the chat in the game's look (DrawGameChatLines); two
             // minutes of it kept for the history shown while typing
             std::vector<ChatMessage> chat_messages = online->CopyChatMessages();
-            float scale = ImGui::GetIO().DisplaySize.y / 1080.0f;
-            float chat_bottom = window_y - 230.0f * scale;  // (above the Overhaul HUD's panel)
+            float scale = ImGui::GetIO().DisplaySize.y / 1080.0f * (online->InCamp() ? 1.0f : HudSize());
+            float chat_bottom = window_y - 230.0f * scale * (online->InCamp() ? 1.0f : std::max(1.0f, HudSize("ohud_panel_size") / HudSize()));  // (above the HUD's panel)
             float chat_left = 34.0f * scale;
             if (online->InCamp()) {
                 // the camp board fills both sides (its buttons sit where the chat goes in a
                 // level): the chat takes the middle, over the fire, above Ready / Start
                 // (the board is 16:9, centred on wider screens)
                 float board_left = std::max(0.0f, (ImGui::GetIO().DisplaySize.x - ImGui::GetIO().DisplaySize.y * 16.0f / 9.0f) * 0.5f);
-                chat_left = board_left + 625.0f * scale;
-                chat_bottom = window_y - 170.0f * scale;
+                // (as small as the board: camp/menu_widgets.as BoardSpace)
+                const float board = config.HasKey("menu_size") ? std::min(1.0f, std::max(70, config["menu_size"].toNumber<int>()) / 100.0f) : 1.0f;
+                chat_left = board_left + 625.0f * scale * board;
+                chat_bottom = window_y - 170.0f * scale * board;
             }
             if (!online->InCamp() || !online->camp_panel || write_to_chat)
-                DrawGameChatLines(chat_messages, write_to_chat, write_to_chat ? chat_bottom - 44.0f * scale : chat_bottom, chat_left);
+                DrawGameChatLines(chat_messages, write_to_chat, write_to_chat ? chat_bottom - 44.0f * scale : chat_bottom, chat_left, scale);
             online->RemoveOldChatMessages(120.0f);
 
             if (write_to_chat) {
                 ImFont* font = g_game_font_text != nullptr ? g_game_font_text : ImGui::GetFont();
                 ImFont* head = g_game_font_head != nullptr ? g_game_font_head : font;
-                float size = 26.0f * scale;
+                float size = 23.0f * scale;
                 float left = chat_left;
                 float width = 640.0f * scale;
                 float top = chat_bottom - size * 1.3f;
                 ImDrawList* list = ImGui::GetBackgroundDrawList();
                 Brush(list, ImVec2(left - 26.0f * scale, top - size * 0.3f), ImVec2(left + width + 30.0f * scale, top + size * 1.45f), 0.95f);
-                GameText(list, head, size * 0.95f, ImVec2(left, top + size * 0.05f), IM_COL32(242, 199, 89, 255), "SAY");
+                GameText(list, head, size * 0.95f, ImVec2(left, top + size * 0.05f), IM_COL32(227, 180, 90, 255), "SAY");
                 float say_w = GameTextSize(head, size * 0.95f, "SAY").x + 14.0f * scale;
 
                 ImGui::SetNextWindowPos(ImVec2(left + say_w, top - 2.0f * scale), ImGuiCond_Always);

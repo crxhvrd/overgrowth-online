@@ -25,6 +25,29 @@
 #include "controller.as"
 #include "levelinfo.as"
 #include "save/general.as"
+#include "ink_menu.as"
+
+// Overgrowth Online: how big the menus are (Settings, Screen). The engine asks a menu's script for it
+// (ScriptableUI); a menu inside a level sets it round its own work: the other GUIs count on 2560 x 1440
+float menu_most = 2.0f;  // a screen with no room for more: MenuFits, in its script
+
+bool MenuFits(float most) {
+    menu_most = most;
+    return true;
+}
+
+float MenuSize() {
+    return ConfigHasKey("menu_size") ? min(menu_most, max(70, min(130, GetConfigValueInt("menu_size"))) / 100.0f) : 1.0f;
+}
+
+// How much of its usual height a list can keep, where bigger menus leave less of the screen
+float MenuSqueeze() {
+    return min(1.0f, max(0.6f, (screenMetrics.GUISpace.y - 260.0f) / 1180.0f));
+}
+
+void MenuSpace(bool on, float most = 2.0f) {
+    screenMetrics.SetMenuSize(on ? min(most, MenuSize()) : 1.0f);
+}
 
 // Common items for all menus in the system
 
@@ -37,17 +60,18 @@ vec4 butterMilk = HexColor("#FEF1B5");
 vec4 button_background_color = HexColor("#000000");
 vec4 button_border_color = HexColor("#404040");
 
-FontSetup button_font("edosz", 75, HexColor("#CCCCCC"), true);
-FontSetup button_font_mouse_over("edosz", 75, HexColor("#FFFFFF"), true);
-FontSetup button_font_disabled("edosz", 75, HexColor("#595959"), true);
-FontSetup title_font("edosz", 125, HexColor("#CCCCCC"), true);
-FontSetup button_font_small("edosz", 50 , HexColor("#CCCCCC"), true);
-FontSetup button_font_extra_small("edosz", 35 , HexColor("#CCCCCC"), true);
+// (Overgrowth Online: in the ink style, ink_menu.as)
+FontSetup button_font("edosz", 56, HexColor("#CFC5B3"), true);
+FontSetup button_font_mouse_over("edosz", 56, HexColor("#FFFFFF"), true);
+FontSetup button_font_disabled("edosz", 56, HexColor("#6E665A"), true);
+FontSetup title_font("edosz", 112, HexColor("#E9E1D2"), true);
+FontSetup button_font_small("edosz", 40 , HexColor("#CFC5B3"), true);
+FontSetup button_font_extra_small("Lato-Regular", 29 , HexColor("#CFC5B3"), true);
 FontSetup button_font_small_last_played("edosz", 50 , HexColor("#000000"), true);
-FontSetup button_font_large("edosz", 60 , HexColor("#CCCCCC"), true);
+FontSetup button_font_large("edosz", 52 , HexColor("#CFC5B3"), true);
 FontSetup noteFont("OpenSans-Regular", 40, mediumYellow, false);
 FontSetup extra_small_font("OptimusPrinceps", 35, HexColor("#CCCCCC"), true);
-FontSetup small_font("arial", 45, HexColor("#CCCCCC"), true);
+FontSetup small_font("Lato-Regular", 34, HexColor("#CFC5B3"), true);
 FontSetup creditFontSmall("OptimusPrinceps", 70, white, false);
 FontSetup creditFontBig("OptimusPrinceps", 120, white, false);
 int move_time = 75;
@@ -197,40 +221,18 @@ class GUIElement{
 }
 
 class CategoryButton : GUIElement{
-    IMDivider@ parent_divider;
-    IMDivider@ restore_divider;
-    IMImage@ background_image;
-    vec4 original_color;
-    CategoryButton(string _name, IMContainer@ _restore_container, IMDivider@ _parent, IMImage@ _background_image){
-        @parent_divider = @_parent;
-        @background_image = @_background_image;
-        @restore_container = @_restore_container;
-        original_color = background_image.getColor();
+    InkLine@ line;
+    CategoryButton(string _name, InkLine@ _line){
+        @line = @_line;
+        @container = _line.box;
         name = _name;
     }
     void EnableElement(){
-        vec2 orig_size = parent_divider.getSize();
-        parent_divider.clear();
-        parent_divider.setSize(orig_size);
-        
-        parent_divider.appendSpacer(50.0f);
-        parent_divider.append(restore_container);
-        vec2 background_size = background_image.getSize();
-        background_image.setImageFile(button_background_diamond_light);
-        background_image.setColor(vec4(0.25,0.25,0.25,1.0));
-        background_image.setSize(background_size);
+        line.SetOn(true);
         element_open = true;
     }
     void DisableElement(){
-        vec2 orig_size = parent_divider.getSize();
-        parent_divider.clear();
-        parent_divider.append(restore_container);
-        parent_divider.setSize(orig_size);
-        vec2 background_size = background_image.getSize();
-        background_image.setImageFile(button_background_diamond);
-        background_image.setSize(background_size);
-        background_image.setColor(original_color);
-
+        line.SetOn(false);
         element_open = false;
     }
 }
@@ -264,24 +266,8 @@ class KeyRebind : GUIElement{
         vec2 orig_size = parent.getSize();
         parent.clear();
         parent.setSize(orig_size);
-        float button_width = 250.0f;
-        float button_height = 55.0f;
-        vec4 background_color = vec4(0.5,0.5,0.5,1.0);
-        
-        IMContainer rebind_button(button_width, button_height);
-        
         IMText current_value("Press key.", button_font_small);
-        rebind_button.setElement(current_value);
-        current_value.setZOrdering(4);
-        
-        IMImage background_image(button_background_diamond_thin);
-        background_image.setZOrdering(1);
-        background_image.setSize(vec2(button_width, button_height));
-        background_image.setClip(false);
-        
-        rebind_button.addFloatingElement(background_image, "rebind_background", vec2(0,0));
-        
-        parent.setElement(rebind_button);
+        parent.setElement(InkValue(current_value, orig_size.x, orig_size.y));
         element_open = true;        
     }
     void PutCurrentValue(){
@@ -293,7 +279,7 @@ class KeyRebind : GUIElement{
                 current_value.setText(GetStringForMouseString(binding_value));
             }
         } else if(binding_category.findFirst("gamepad_") == 0) {
-            current_value.setText(binding_value);
+            current_value.setText(GetStringDescriptionForBinding(binding_category, binding));  // (its icon)
         } else {
             current_value.setText("N/A");
         }
@@ -363,8 +349,9 @@ class ModItem : GUIElement{
 }
 
 class Checkbox : GUIElement{
-    Checkbox(string _name, IMContainer@ _parent, IMContainer@ _restore_container, string _config_name){
-        @restore_container = @_restore_container;
+    IMImage@ tick;
+    Checkbox(string _name, IMContainer@ _parent, IMImage@ _tick, string _config_name){
+        @tick = @_tick;
         @parent = @_parent;
         name = _name;
         config_name = _config_name;
@@ -395,35 +382,10 @@ class Checkbox : GUIElement{
         }
     }
     void EnableElement(){
-        vec2 orig_size = parent.getSize();
-        parent.clear();
-        parent.setSize(orig_size);
-        
-        IMImage checkbox_background(checkbox);
-        IMImage checkmark_image(checkmark);
-        checkbox_background.addMouseOverBehavior(mouseover_scale_button, "");
-        checkmark_image.scaleToSizeX(checkmark_size);
-        checkbox_background.scaleToSizeX(checkbox_size);
-        checkmark_image.setZOrdering(2);
-        checkbox_background.setZOrdering(1);
-        checkmark_image.setClip(false);
-        checkbox_background.setClip(false);
-        
-        IMContainer checkbox_holder(checkbox_size, checkbox_size);
-        IMMessage onclick("option_changed");
-        onclick.addString(name);
-        onclick.addString("false");
-        checkbox_holder.addLeftMouseClickBehavior( IMFixedMessageOnClick( onclick ), "");
-        checkbox_holder.addFloatingElement(checkbox_background, "checkbox_background", vec2(0,0));
-        checkbox_holder.addFloatingElement(checkmark_image, "checkmark_image", vec2(0,0));
-        
-        parent.setElement(checkbox_holder);
+        tick.setColor(kInkValue);
     }
     void DisableElement(){
-        vec2 orig_size = parent.getSize();
-        parent.clear();
-        parent.setSize(orig_size);
-        parent.setElement(restore_container);
+        tick.setColor(InkAlpha(kInkValue, 0.0f));
     }
     void SwitchOption(string value){
         ToggleElement();
@@ -439,7 +401,8 @@ class Checkbox : GUIElement{
 string slider_unit = "%";
 
 string SliderText(float value, const string &in unit) {
-    if(unit == "clock") {  // (the value is the hour)
+    if(unit == "clock") {  // (the value is the hour; of the day set, cheats_menu.as)
+        if(ConfigHasKey("ow_time_on") && !GetConfigValueBool("ow_time_on")) return "Not set";
         int minutes = int(value * 60.0f + 0.5f) % (24 * 60);
         return (minutes < 600 ? "0" : "") + (minutes / 60) + ":" + (minutes % 60 < 10 ? "0" : "") + (minutes % 60);
     }
@@ -449,6 +412,7 @@ string SliderText(float value, const string &in unit) {
 class Slider : GUIElement{
     string unit;
     IMImage@ slider_image;
+    IMImage@ fill;  // (Overgrowth Online: the bar's filled part, if it has one)
     IMText@ value_label;
     float slider_value = 0.0f; //slider pos between 0.0f and 1.0f
 
@@ -496,75 +460,40 @@ class Slider : GUIElement{
             slider_value = (config_value-min_value) / value_range;
         }
 
-        float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
-        value_label.setText(SliderText(new_label_value, unit));
-        
-        float new_slider_displacement = max_x_slide * slider_value;
-        slider_image.setDisplacementX( new_slider_displacement );
+        Show();
     }
 
-    void SlideX(int value){
-        float current_x_displacement = slider_image.getDisplacementX();
-        float multiplier = 5.0f;
-        float new_slider_displacement;
-        new_slider_displacement = min(max_x_slide,max(value + current_x_displacement, min_x_slide));
+    void Show(){
+        value_label.setText(SliderText(min_percentage + (max_percentage-min_percentage) * slider_value, unit));
+        slider_image.setDisplacementX( max_x_slide * slider_value );
+        if(fill !is null){
+            fill.setSizeX(max(1.0f, max_x_slide * slider_value + slider_image.getSizeX() * 0.5f));
+        }
+    }
 
-        slider_value = new_slider_displacement / max_x_slide;
-
-        float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
-
-        value_label.setText(SliderText(new_label_value, unit));
-        
-        slider_image.setDisplacementX( new_slider_displacement );
-
+    void Take(float value){
+        slider_value = max(0.0f, min(1.0f, value));
+        Show();
         if( exponential_curve ) {
             config_value = min_value + (max_value-min_value) * (slider_value*slider_value);
         } else {
             config_value = min_value + (max_value-min_value) * slider_value;
         }
-
-        //Log( info, config_name + ": " + slider_value + " " + slider_value*slider_value + " " + config_value);
         SetConfigValueFloat(config_name, config_value);
-
         RefreshAllOptions();
+    }
+
+    // Where the mouse is on the bar (Overgrowth Online: it moved as far as the mouse did, and only
+    // its handle could be taken)
+    void SlideX(int value){
+        float scaling_x = screenMetrics.GUIToScreen(vec2(1)).x;
+        float along = imGUI.guistate.mousePosition.x - parent.getScreenPosition().x / scaling_x - slider_image.getSizeX() * 0.5f;
+        Take(along / max_x_slide);
     }
 
     void SwitchOption(string value){
-        float current_x_displacement = slider_image.getDisplacementX();
-        float multiplier = 5.0f;
-        float new_slider_displacement;
-        if(value == "+"){
-            slider_value = max(0.0f, min(1.0f, slider_value + (1.0f / 100.0f) * multiplier));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        else if(value == "-"){
-            slider_value = max(0.0f, min(1.0f, slider_value - (1.0f / 100.0f) * multiplier));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        else if(value == "click_jump_value"){
-            float scaling_x = screenMetrics.GUIToScreen(vec2(1)).x;
-            float zero_pos = parent.getScreenPosition().x;
-            float mouse_pos = imGUI.guistate.mousePosition.x * scaling_x;
-            float difference = (mouse_pos - zero_pos) * (1.0f + scaling_x);
-
-            slider_value = max(0.0f,min(1.0f,difference / max_x_slide));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        float new_label_value = (min_percentage + max_percentage * slider_value);
-        value_label.setText(SliderText(new_label_value, unit));
-        
-        slider_image.setDisplacementX( new_slider_displacement );
-
-        if( exponential_curve ) {
-            config_value = min_value + (max_value-min_value) * (slider_value*slider_value);
-        } else {
-            config_value = min_value + (max_value-min_value) * slider_value;
-        }
-
-        //Log( info, config_name + ": " + slider_value + " " + slider_value*slider_value + " " + config_value);
-        SetConfigValueFloat(config_name, config_value);
-
-        RefreshAllOptions();
+        if(value == "+") Take(slider_value + 0.05f);
+        else if(value == "-") Take(slider_value - 0.05f);
     }
 }
 
@@ -603,6 +532,7 @@ class ScrollBar : GUIElement{
 
 class DropdownMenu : GUIElement{
     IMText@ button_label;
+    IMContainer@ row;  // (Overgrowth Online: the whole row, that opens it)
     DropdownConfiguration@ configuration;
     DropdownMenu(string _name, IMText@ _button_label, IMContainer@ _parent, IMContainer@ _restore_container, DropdownConfiguration@ _configuration){
         @parent = @_parent;
@@ -624,68 +554,62 @@ class DropdownMenu : GUIElement{
     void PutCurrentValue(){
         configuration.SetCurrentValue(button_label);
     }
+    void SetRowOpen(bool open){
+        // (the row's hovering isn't the list's)
+        parent.sendMouseOverToChildren(!open);
+        if(row !is null) row.sendMouseOverToChildren(!open);
+        InkRowsQuiet(open);
+    }
     void DisableElement(){
-        vec2 orig_size = parent.getSize();
-        parent.clear();
-        parent.addFloatingElement(restore_container, "main_button", vec2(0,0));
-        parent.setSize(orig_size);
-        
+        parent.removeElement("choices");
+        SetRowOpen(false);
         DisableControllerSubmenu();
     }
+    // The list, over the rows under this one; lower lines when it would go past the screen
     void EnableElement(){
         EnableControllerSubmenu();
-        
-        vec2 orig_size = parent.getSize();
-        parent.clearLeftMouseClickBehaviors();
-        parent.clear();
-        parent.setSize(orig_size);
-        IMDivider choices_divider(name, DOVertical);
-        parent.addFloatingElement(choices_divider, "choices", vec2(0,0));
-        choices_divider.setSizeX(restore_container.getSizeX());
+        SetRowOpen(true);
+
         array<string> options = configuration.GetDisplayOptions();
+        float scale = max(0.01f, screenMetrics.GUIToScreen(vec2(1.0f)).y);
+        float top = parent.getScreenPosition().y / scale + kInkRowHeight;
+        float height = max(30.0f, min(56.0f, (screenMetrics.GUISpace.y - 20.0f - top) / max(1.0f, float(options.size()))));
+        FontSetup font(button_font_small.fontName, int(height * 0.66f), kInkLine, true);
+        float width = parent.getSizeX() + 20.0f;
+
+        IMDivider choices_divider(name, DOVertical);
+        choices_divider.setZOrdering(6);
         int current_index = 0;
         for(uint i = 0; i < options.size(); i++){
-            IMContainer choice_extra("divider" + options[i], DOHorizontal);
-            choice_extra.setSizeX(restore_container.getSizeX());
-            choice_extra.setSizeY(restore_container.getSizeY());
-            IMContainer choice_holder("holder" + options[i], DOHorizontal);
-            choice_holder.sendMouseOverToChildren(true);
-            IMText choice(options[i], button_font_small);
-            if(kAnimateMenu){
-                choice.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-            }
-            choice.addMouseOverBehavior(text_color_mouse_over, "");
-            choice.setClip(false);
-            choice_holder.setElement(choice_extra);
-            choices_divider.append(choice_holder);
-            choice_holder.setSizeX(restore_container.getSizeX());
-            choice_holder.setSizeY(restore_container.getSizeY());
-            
-            choice_holder.setZOrdering(5);
-            choice_extra.setZOrdering(6);
-            choice.setZOrdering(7);
-            
+            bool chosen = i == uint(configuration.GetCurrentOptionIndex());
+            if(chosen) current_index = i;
+            IMContainer choice(width, height);
+            choice.setAlignment(CARight, CACenter);
+            IMImage background_image(kInkPlate);
+            background_image.setSize(vec2(width, height + 1.0f));
+            background_image.setColor(HexColor("#1D1916"));
+            background_image.addMouseOverBehavior(ink_plate_solid, "");
+            choice.addFloatingElement(background_image, "background", vec2(0.0f), 6);
+
+            IMDivider inside(DOHorizontal);
+            inside.setZOrdering(8);
+            IMText choice_text(options[i], InkFont(options[i], font));
+            choice_text.setColor(chosen ? kInkValue : kInkLine);
+            choice_text.setZOrdering(8);
+            choice_text.addMouseOverBehavior(ink_text_over, "");
+            inside.append(choice_text);
+            inside.appendSpacer(20.0f);
+            choice.setElement(inside);
+            choice.sendMouseOverToChildren(true);
+
             IMMessage onclick("option_changed");
             onclick.addString(name);
             onclick.addString(options[i]);
-            choice_holder.addLeftMouseClickBehavior( IMFixedMessageOnClick( onclick ), "" );
-            choice_extra.setElement(choice);
-            AddControllerItem(choice_extra, onclick);
-
-            if(i == uint(configuration.GetCurrentOptionIndex())){
-                current_index = i;
-            }
-
-            choice.updateEngineTextObject();
-
-            IMImage background_image(white_background);
-            background_image.addMouseOverBehavior(mouseover_color_background, "");
-            background_image.setSize(vec2(max(choice.getSizeX(), restore_container.getSizeX()), restore_container.getSizeY()));
-            background_image.setClip(false);
-            background_image.setColor(vec4(0,0,0,1));
-            choice_holder.addFloatingElement(background_image, "background", vec2(0,0));
+            choice.addLeftMouseClickBehavior( IMFixedMessageOnClick( onclick ), "" );
+            InkChoice(choice, onclick);
+            choices_divider.append(choice);
         }
-        choices_divider.setZOrdering(4);
+        parent.addFloatingElement(choices_divider, "choices", vec2(0.0f, kInkRowHeight), 6);
         SetCurrentControllerItem(current_index);
     }
     void SwitchOption(string value){
@@ -708,7 +632,7 @@ class ResolutionDropdownMenu : DropdownMenu{
 
             CloseAllOptionMenus();
             IMMessage message("switch_category");
-            message.addString("Graphics");
+            message.addString("Screen");  // (Overgrowth Online: the page it is on)
             imGUI.receiveMessage(message);
         }
         else {
@@ -716,7 +640,7 @@ class ResolutionDropdownMenu : DropdownMenu{
             DropdownMenu::SwitchOption(value);
 
             IMMessage message("switch_category");
-            message.addString("Graphics");
+            message.addString("Screen");  // (Overgrowth Online: the page it is on)
             imGUI.receiveMessage(message);
         }
     }
@@ -1025,15 +949,16 @@ void CreateMenu(IMDivider@ menu_holder, array<LevelInfo@>@ _levels, string _camp
     IMContainer left_arrow_container("left_arrow_container", DOHorizontal);
     left_arrow_container.setSize(vec2(arrow_width + extra, arrow_height + extra));
     if(MenuCanShift(-1)){
-        IMImage left_arrow( navigation_arrow );
+        IMImage left_arrow( kInkChevron );
         if(kAnimateMenu){
             left_arrow.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(move_in_distance * -1, 0), inQuartTween ), "");
         }
         IMMessage on_click("shift_menu", -1);
-        left_arrow_container.addFloatingElement(left_arrow, "left_arrow", vec2((extra / 2.0f), (extra / 2.0f)), 1);
-        left_arrow.scaleToSizeX(arrow_width);
+        left_arrow_container.addFloatingElement(left_arrow, "left_arrow", vec2((arrow_width + extra - 90.0f) * 0.5f, (arrow_height + extra - 90.0f) * 0.5f), 1);
+        left_arrow.setSize(vec2(90.0f));
+        left_arrow.setRotation(180);
         left_arrow.setColor(button_font.color);
-        left_arrow.addMouseOverBehavior(mouseover_scale_arrow, "");
+        left_arrow.addMouseOverBehavior(ink_text_over, "");
         left_arrow.addLeftMouseClickBehavior( IMFixedMessageOnClick(on_click), "");
         AddControllerItem(left_arrow_container, on_click);
     }
@@ -1046,18 +971,16 @@ void CreateMenu(IMDivider@ menu_holder, array<LevelInfo@>@ _levels, string _camp
     right_arrow_container.setAlignment(CACenter, CACenter);
     right_arrow_container.setSize(vec2(arrow_width + extra, arrow_height + extra));
     if(MenuCanShift(1)){
-        IMImage right_arrow( navigation_arrow );
+        IMImage right_arrow( kInkChevron );
         if(kAnimateMenu){
             right_arrow.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(move_in_distance * 1, 0), inQuartTween ), "");
         }
         IMMessage on_click("shift_menu", 1);
-        right_arrow_container.addFloatingElement(right_arrow, "right_arrow", vec2((extra / 2.0f), (extra / 2.0f)), 1);
-        right_arrow.scaleToSizeX(arrow_width);
+        right_arrow_container.addFloatingElement(right_arrow, "right_arrow", vec2((arrow_width + extra - 90.0f) * 0.5f, (arrow_height + extra - 90.0f) * 0.5f), 1);
+        right_arrow.setSize(vec2(90.0f));
         right_arrow.setColor(button_font.color);
-        right_arrow.addMouseOverBehavior(mouseover_scale_arrow, "");
+        right_arrow.addMouseOverBehavior(ink_text_over, "");
         right_arrow.addLeftMouseClickBehavior( IMFixedMessageOnClick(on_click), "");
-        //To make the right arrow point in the opposite direction, just rotate it 180 degrees.
-        right_arrow.setRotation(180);
         AddControllerItem(right_arrow_container, on_click);
     }
     menu_holder.append(right_arrow_container);
@@ -1085,18 +1008,18 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
     level_container.sendMouseOverToChildren(true);
     level_divider.sendMouseOverToChildren(true);
     level_divider.append(level_container);
-    IMImage background( white_background );
+    IMImage background( kInkPlate );
     if(kAnimateMenu){
         background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
     background.setSize(vec2(level_item_width - background_size_offset, level_item_height - background_size_offset));
 
     if( level.disabled ) {
-        background.setColor(vec4(0.2f,0.2f,0.2f,0.50f));
+        background.setColor(InkAlpha(kInkDark, 0.5f));
     } else if(last_played){
-            background.setColor(vec4(0.5f,0.5f,0.5f,1));
+            background.setColor(InkAlpha(kInkValue, 0.8f));  // (Overgrowth Online: ochre)
     } else {
-        background.setColor(button_background_color);
+        background.setColor(InkAlpha(kInkDark, 0.85f));
     }
     //Calculate the middle of the container so that elements added to it can calculate when to be as floating elements.
     float middle_y = level_container.getSizeY() / 2.0f;
@@ -1127,7 +1050,6 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
             fade_background.setSize(vec2(level_item_width - preview_size_offset, level_item_height - preview_size_offset));
             level_container.addFloatingElement(fade_background, "fade_background", vec2(middle_x - (level_preview.getSizeX() / 2.0f), middle_y - (level_preview.getSizeY() / 2.0f)), 4);
             fade_background.setColor(vec4(0.0f, 0.0f, 0.0f, 0.0f));
-            fade_background.addMouseOverBehavior(mouseover_scale, "");
             fade_background.addMouseOverBehavior(hover_fade_in_half, "");
         }
         
@@ -1153,23 +1075,23 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
             on_hover_leave.addInt(number - 1);
             level_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick(on_click), "" );
             level_divider.addMouseOverBehavior(IMFixedMessageOnMouseOver(on_hover_enter, nil_message, on_hover_leave), "");
-            background.addMouseOverBehavior(mouseover_scale_background, "");
+            background.addMouseOverBehavior(ink_plate_solid, "");  // (Overgrowth Online: its frame turns red)
             if(kAnimateMenu){
                 level_preview.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
             }
-            level_preview.addMouseOverBehavior(mouseover_scale, "");
         }
 
         //This is the background for the level name.
-        IMImage title_background( button_background_diamond );        
+        IMImage title_background( kInkPlate );
+        title_background.setColor(InkAlpha(kInkDark, 0.88f));
         if(level.disabled) {
             title_background.setColor(vec4(0.3f,0.3f,0.3f,0.50f));
         }         
         if(kAnimateMenu){
             title_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
         }
-        title_background.setSize(vec2(level_item_width, text_holder_height));
-        level_container.addFloatingElement(title_background, "title_background", vec2(middle_x - (title_background.getSizeX() / 2.0f), level_container.getSizeY() - title_background.getSizeY()), 4);
+        title_background.setSize(vec2(level_item_width - preview_size_offset, text_holder_height));
+        level_container.addFloatingElement(title_background, "title_background", vec2(middle_x - (title_background.getSizeX() / 2.0f), level_container.getSizeY() - preview_size_offset * 0.5f - title_background.getSizeY()), 4);
 
         //This is the text used to show the level name.
         string level_name = GetLocalizedLevelName(GetConfigValueString("language"), level.file);
@@ -1188,14 +1110,15 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
         text_holder_holder.append(text_holder);
         text_holder.append(level_text);
         level_text.setZOrdering(7);
-        level_container.addFloatingElement(text_holder_holder, "title_text", vec2(middle_x - (text_holder.getSizeX() / 2.0f), level_container.getSizeY() - text_holder.getSizeY()), 4);
+        level_container.addFloatingElement(text_holder_holder, "title_text", vec2(middle_x - (text_holder.getSizeX() / 2.0f), level_container.getSizeY() - preview_size_offset * 0.5f - text_holder.getSizeY()), 4);
 
         if( level.disabled == false ) {
             uint star_count = 3;
             uint highest_star_index = level.highest_diff;
 
             if( show_stars && level.hide_stars == false ) {
-                IMImage star_background( black_background );        
+                IMImage star_background( kInkPlate );
+                star_background.setColor(InkAlpha(kInkDark, 0.7f));
                 if(kAnimateMenu){
                     star_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
                 }
@@ -1209,8 +1132,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                 star_background.setSize(vec2(star_background_width, star_width*1.3f));
                 star_background.setZOrdering(7);
                 if( fade_stars ) {
-                    star_background.setColor(vec4(1.0f,1.0f,1.0f,0.5f));
-                    star_background.addMouseOverBehavior(mouseover_pulse_full, "");
+                    star_background.setColor(InkAlpha(kInkDark, 0.5f));
                 }
                 level_container.addFloatingElement(star_background, "star_background", vec2(middle_x + (level_preview.getSizeX() / 2.0f) * 1.1f - star_background_width , 0.0f), 4);
 
@@ -1266,7 +1188,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
         if(difficulty_icons) {
             if(level.level_played || level.highest_diff > 0) {
                 //The background for the level number.
-                IMImage level_number_background( button_back_square );
+                IMImage level_number_background( kInkPlate );
                 if(kAnimateMenu){
                     level_number_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
                 }
@@ -1274,8 +1196,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                 //Because it's rotated it needs a bit more space or else the edges get cut off.
                 float extra = number_background_width / 2.0f;
                 //Create a new container to ensure that the number and background are centered to each other.
-                //Rotate the square to create a diamond shape.
-                level_number_background.setRotation(45);
+                    level_number_background.setColor(InkAlpha(kInkDark, 0.92f));
                 level_number_background.setZOrdering(6);
                 level_number_background.setClip(false);
                 IMContainer level_number_container(number_background_width, number_background_width);
@@ -1314,7 +1235,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
             }
         } else if(menu_numbered) {
             //The background for the level number.
-            IMImage level_number_background( button_back_square );
+            IMImage level_number_background( kInkPlate );
             if(kAnimateMenu){
                 level_number_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
             }
@@ -1322,8 +1243,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
             //Because it's rotated it needs a bit more space or else the edges get cut off.
             float extra = number_background_width / 2.0f;
             //Create a new container to ensure that the number and background are centered to each other.
-            //Rotate the square to create a diamond shape.
-            level_number_background.setRotation(45);
+            level_number_background.setColor(InkAlpha(kInkDark, 0.92f));
             level_number_background.setZOrdering(6);
             level_number_background.setClip(false);
             IMContainer level_number_container(number_background_width, number_background_width);
@@ -1405,93 +1325,19 @@ void AddButton(string text, IMDivider@ parent, string icon_path = "null", string
                 bool animated = true, float button_width = default_button_width, float _text_trailing_space = text_trailing_space, 
                 IMMouseOverBehavior@ background_anim = move_button_background, IMMessage@ message = null, float no_icon_spacing = 0.0f, float button_horizontal_spacing = 60.0f,
                 bool reversed = false) {
-    float button_height = 75.0f;
-    float icon_size = 75.0f;
-    float button_vertical_spacing = 25.0f;
-    //Needed for scale animation
-    float extra_space = 10.0f;
-
+    // (Overgrowth Online: a line of the ink style, ink_menu.as: no icon, no diamond behind it. The
+    // arguments stay for the scripts that give them)
     IMDivider main_divider(DOHorizontal);
-    if(message !is null){
-        AddControllerItem(main_divider, message);
-        main_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick(message), "" );
-    }else{
-        main_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick(text), "" );
-        AddControllerItem(main_divider, IMMessage(text));
-    }
-
+    IMMessage@ on_click = message !is null ? message : IMMessage(text);
+    main_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick(on_click), "" );
     main_divider.addLeftMouseClickBehavior( button_press_sound, "" );
     main_divider.addMouseOverBehavior(button_hover_sound, "");
-
-    IMContainer new_container(button_width + extra_space, button_height + extra_space);
-    new_container.setAlignment(CALeft, CACenter);
-
-    IMImage button_background(background_path);
-    if(kAnimateMenu){
-        button_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-    button_background.setSizeY(button_height);
-    button_background.setSizeX(button_width);
-    button_background.setClip(false);
-    if(reversed)
-        button_background.setRotation(180);
-    new_container.addFloatingElement(button_background, "background", vec2(new_container.getSizeX() / 2.0f - button_background.getSizeX() / 2.0f, new_container.getSizeY() / 2.0f - button_background.getSizeY() / 2.0f), 1);
-
-    IMDivider text_holder(DOHorizontal);
-    text_holder.setAlignment(CACenter, CACenter);
-    text_holder.setSizeY(button_background.getSizeY());
-    IMText new_text(text, button_font);
-
-    if(kAnimateMenu){
-        new_text.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-
-    text_holder.setZOrdering(3);
-    if(!reversed) {
-        if(icon_path != "null") {
-            text_holder.append(IMSpacer(DOHorizontal, button_horizontal_spacing));
-            IMImage icon(icon_path);
-            if(kAnimateMenu){
-                icon.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-            }
-            icon.setColor(button_font.color);
-            icon.scaleToSizeX(icon_size);
-            text_holder.append(icon);
-            icon.addMouseOverBehavior(text_color_mouse_over, "");
-        } else {
-            text_holder.appendSpacer(no_icon_spacing);
-        }
-        text_holder.append(IMSpacer(DOHorizontal, _text_trailing_space));
-        text_holder.append(new_text);
-    } else {
-        text_holder.append(IMSpacer(DOHorizontal, button_horizontal_spacing));
-        //text_holder.append(IMSpacer(DOHorizontal, _text_trailing_space));
-        text_holder.append(new_text);
-        if(icon_path != "null") {
-            IMImage icon(icon_path);
-            if(kAnimateMenu){
-                icon.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-            }
-            icon.setColor(button_font.color);
-            icon.scaleToSizeX(icon_size);
-            icon.setRotation(180);
-            text_holder.append(icon);
-            icon.addMouseOverBehavior(text_color_mouse_over, "");
-        } else {
-            text_holder.appendSpacer(no_icon_spacing);
-        }
-    }
-    new_container.setElement(text_holder);
-
     main_divider.sendMouseOverToChildren(true);
-    if(animated){
-        button_background.addMouseOverBehavior( background_anim, "" );
-        text_holder.addMouseOverBehavior( move_button_text, "" );
-    }
-    new_text.addMouseOverBehavior(text_color_mouse_over, "");
+    InkChoice(main_divider, on_click);
 
-    main_divider.append(new_container);
-    parent.append(IMSpacer(DOVertical, button_vertical_spacing));
+    InkLine line(text, button_width, 85.0f, button_font);
+    main_divider.append(line.box);
+    parent.append(IMSpacer(DOVertical, 14.0f));
     parent.append( main_divider );
 }
 
@@ -1499,86 +1345,15 @@ void AddFunctionButton(string text, IMDivider@ parent, IMFuncOnClick@ click_beha
                 string background_path = button_background_diamond, bool animated = true, float button_width = default_button_width,
                 float _text_trailing_space = text_trailing_space, IMMouseOverBehavior@ background_anim = move_button_background,
                 float no_icon_spacing = 0.0f, float button_horizontal_spacing = 60.0f, bool reversed = false, int z = 1) {
-    float button_height = 75.0f;
-    float icon_size = 75.0f;
-    float button_vertical_spacing = 25.0f;
-    //Needed for scale animation
-    float extra_space = 10.0f;
-
     IMDivider main_divider(DOHorizontal);
     main_divider.addLeftMouseClickBehavior(click_behaviour, "" );
     main_divider.addLeftMouseClickBehavior( button_press_sound, "");
     main_divider.addMouseOverBehavior(button_hover_sound, "");
-
-    IMContainer new_container(button_width + extra_space, button_height + extra_space);
-    new_container.setAlignment(CALeft, CACenter);
-
-    IMImage button_background(background_path);
-    if(kAnimateMenu){
-        button_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-    button_background.setSizeY(button_height);
-    button_background.setSizeX(button_width);
-    button_background.setClip(false);
-    if(reversed)
-        button_background.setRotation(180);
-    new_container.addFloatingElement(button_background, "background", vec2(new_container.getSizeX() / 2.0f - button_background.getSizeX() / 2.0f, new_container.getSizeY() / 2.0f - button_background.getSizeY() / 2.0f), z);
-
-    IMDivider text_holder(DOHorizontal);
-    text_holder.setAlignment(CACenter, CACenter);
-    text_holder.setSizeY(button_background.getSizeY());
-    IMText new_text(text, button_font);
-
-    if(kAnimateMenu){
-        new_text.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-
-    text_holder.setZOrdering(z + 2);
-    if(!reversed) {
-        if(icon_path != "null") {
-            text_holder.append(IMSpacer(DOHorizontal, button_horizontal_spacing));
-            IMImage icon(icon_path);
-            if(kAnimateMenu){
-                icon.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-            }
-            icon.setColor(button_font.color);
-            icon.scaleToSizeX(icon_size);
-            text_holder.append(icon);
-            icon.addMouseOverBehavior(text_color_mouse_over, "");
-        } else {
-            text_holder.appendSpacer(no_icon_spacing);
-        }
-        text_holder.append(IMSpacer(DOHorizontal, _text_trailing_space));
-        text_holder.append(new_text);
-    } else {
-        text_holder.append(IMSpacer(DOHorizontal, button_horizontal_spacing));
-        //text_holder.append(IMSpacer(DOHorizontal, _text_trailing_space));
-        text_holder.append(new_text);
-        if(icon_path != "null") {
-            IMImage icon(icon_path);
-            if(kAnimateMenu){
-                icon.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-            }
-            icon.setColor(button_font.color);
-            icon.scaleToSizeX(icon_size);
-            icon.setRotation(180);
-            text_holder.append(icon);
-            icon.addMouseOverBehavior(text_color_mouse_over, "");
-        } else {
-            text_holder.appendSpacer(no_icon_spacing);
-        }
-    }
-    new_container.setElement(text_holder);
-
     main_divider.sendMouseOverToChildren(true);
-    if(animated){
-        button_background.addMouseOverBehavior( background_anim, "" );
-        text_holder.addMouseOverBehavior( move_button_text, "" );
-    }
-    new_text.addMouseOverBehavior(text_color_mouse_over, "");
 
-    main_divider.append(new_container);
-    parent.append(IMSpacer(DOVertical, button_vertical_spacing));
+    InkLine line(text, button_width, 85.0f, button_font, false, z);
+    main_divider.append(line.box);
+    parent.append(IMSpacer(DOVertical, 14.0f));
     parent.append( main_divider );
 }
 
@@ -1591,8 +1366,8 @@ void AddButton(string text, IMDivider@ parent, float _text_trailing_space, strin
 }
 
 void AddBackButton(bool change_diff = false, bool single_star = false, string credits_script = ""){
-    float button_trailing_space = 100.0f;
-    float button_width = 400.0f;
+    float button_trailing_space = kInkLeft - kInkIndent;
+    float button_width = 260.0f;
     bool animated = false;
     
     IMDivider right_panel("right_panel", DOHorizontal);
@@ -1602,7 +1377,7 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
     AddButton("Back", right_panel, arrow_icon, button_back, animated, button_width);
     if( change_diff ){
         right_panel.appendSpacer(70.0f);
-        float width = 580.0f;
+        float width = 470.0f;
         string difficulty = GetConfigValueString("difficulty_preset");
         AddButton("Change Difficulty", right_panel, "null", button_background_diamond, animated, width, 40.0f, move_button_background, IMMessage("change_difficulty"), 30.0f);
         uint star_count = 3;
@@ -1619,11 +1394,8 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
         IMDivider star_divider(DOHorizontal);
         IMContainer star_container(star_background_width,star_width*1.3f);
 
-        IMImage star_background( black_background );        
-        if(kAnimateMenu){
-            star_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-        }
-
+        IMImage star_background( kInkPlate );
+        star_background.setColor(InkAlpha(kInkDark, 0.6f));
         star_background.setSize(vec2(star_background_width, star_width*1.3f));
         star_background.setZOrdering(7);
         star_container.addFloatingElement(star_background, "star_background", vec2(0.0f, 0.0f), 4);
@@ -1671,7 +1443,7 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
         }
 
         star_divider.append(star_container);
-        right_panel.appendSpacer(70.0f);
+        right_panel.appendSpacer(30.0f);
         right_panel.append(star_divider);
     }
     if(credits_script != "") {
@@ -1684,33 +1456,14 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
 }
 
 void AddTitleHeader(string title, IMDivider@ parent){
-    float vertical_trailing_space = 100;
-    float horizontal_trailing_space = 300;
-    float header_width = title.length() * (title_font.size * 0.4f) + horizontal_trailing_space;
-    float header_height = title_font.size;
-
-    IMContainer header_container(header_width, header_height);
-    IMImage header_background( brushstroke_background );
-    if(kAnimateMenu){
-        header_background.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-    header_background.setSize(vec2(header_width, header_height));
-    header_background.setColor(button_background_color);
     IMDivider header_holder("header_holder", DOHorizontal);
-    IMText header_text(title, title_font);
-    header_holder.append(IMSpacer(DOHorizontal, vertical_trailing_space));
-    if(kAnimateMenu){
-        header_text.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
-    }
-    header_container.setElement(header_text);
-    header_container.setAlignment(CACenter, CACenter);
+    header_holder.append(IMSpacer(DOHorizontal, kInkLeft));
+    IMText header_text(title, InkFont(title, title_font));
     header_text.setZOrdering(3);
+    header_holder.append(header_text);
     imGUI.getHeader().setAlignment(CALeft, CABottom);
-    header_container.setBorderColor(vec4(1,0,0,1));
-    header_container.addFloatingElement(header_background, "background", vec2(0.0f, (header_container.getSizeY() / 2.0f) - (header_height / 2.0f)), 1);
-    header_holder.append(header_container);
     parent.append(header_holder);
-    parent.appendSpacer(50);
+    parent.appendSpacer(40);
 }
 
 void AddVerticalBar(){
@@ -1742,166 +1495,38 @@ string GetRandomBackground(){
     }
 }
 
-void AddDropDown(string text, IMDivider@ parent, DropdownConfiguration configuration, string extra_text = ""){
-    float dropdown_width = 500.0f;
-    float dropdown_height = 55.0f;
-    float vertical_trailing_space = 10.0f;
-    float value_trailing_space = 35.0f;
-    float whole_option_width = 800.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMDivider left_divider("left_divider" + text, DOHorizontal);
-    IMDivider right_divider("right_divider" + text, DOHorizontal);
-    
-    left_divider.setAlignment(CALeft, CACenter);
-    main_divider.setAlignment(CALeft, CACenter);
-    
-    IMText title(text, button_font_small);
-    left_divider.append(title);
+// (Overgrowth Online: a row of the ink style. The list opens under it)
+void AddDropDown(string text, IMDivider@ parent, DropdownConfiguration@ configuration, string extra_text = "", bool resolution = false){
+    IMContainer@ row = InkRow(text, kInkRow, kInkRowHeight, extra_text);
+    IMContainer parent_container(kInkRow - kInkRowValue, kInkRowHeight);
+    parent_container.sendMouseOverToChildren(true);
 
-    if(extra_text != ""){
-        IMText extra(extra_text, small_font);
-        left_divider.append(extra);
-    }
-
-    left_divider.setSizeX(whole_option_width / 2.0f);
-    
-    //-------------------------------------------------
-    right_divider.setAlignment(CALeft, CACenter);
-    right_divider.setSizeX(whole_option_width / 2.0f);
-    
-    IMContainer parent_container(dropdown_width, dropdown_height + vertical_trailing_space);
-    IMContainer main_button_container(dropdown_width, dropdown_height);
-    main_button_container.setAlignment(CALeft, CACenter);
-    
-    IMImage background_image(button_background_diamond_thin);
-    background_image.setZOrdering(1);
-    background_image.setSize(vec2(dropdown_width, dropdown_height));
-    main_button_container.addFloatingElement(background_image, "background" + text, vec2(0,0));
-    
-    IMDivider button_divider("button_divider", DOHorizontal);
-    button_divider.setAlignment(CALeft, CACenter);
-    button_divider.setZOrdering(2);
-    
+    const float chevron_size = 28.0f;
+    IMContainer main_button_container(kInkRow - kInkRowValue, kInkRowHeight);
     IMText current_value_text("NA", button_font_small);
-    current_value_text.setZOrdering(3);
-    
-    IMImage dropdown_icon(arrow_icon);
-    dropdown_icon.setName("dropdown_icon" + text);
-    dropdown_icon.scaleToSizeX(35);
-    dropdown_icon.setRotation(90);
-    
-    IMContainer current_value_container(dropdown_width - dropdown_icon.getSizeX() - (value_trailing_space * 2.0f), dropdown_height);
-    current_value_container.setAlignment(CALeft, CACenter);
-    current_value_container.setElement(current_value_text);
-    
-    button_divider.appendSpacer(value_trailing_space);
-    button_divider.append(current_value_container);
-    button_divider.append(dropdown_icon);
-    
-    main_button_container.sendMouseOverToChildren(true);
-    IMMessage dropdown_message("ui_element_clicked", text);
-    main_button_container.addLeftMouseClickBehavior( IMFixedMessageOnClick(dropdown_message), "");
-    background_image.addMouseOverBehavior(mouseover_scale_button, "");
-    current_value_text.addMouseOverBehavior(text_color_mouse_over, "");
-    
-    right_divider.append(parent_container);
-    
-    parent_container.setElement(main_button_container);
-    main_button_container.setElement(button_divider);
-    
-    AddControllerItem(parent_container, dropdown_message);
-    gui_elements.insertLast(DropdownMenu(text, current_value_text, parent_container, main_button_container, @configuration));
+    main_button_container.addFloatingElement(InkValue(current_value_text, kInkRow - kInkRowValue - 48.0f, kInkRowHeight), "value", vec2(0.0f), 2);
+    IMImage chevron(kInkChevron);
+    chevron.setSize(vec2(chevron_size));
+    chevron.setColor(kInkValue);
+    chevron.setRotation(-90);
+    main_button_container.addFloatingElement(chevron, "chevron", vec2(kInkRow - kInkRowValue - chevron_size, (kInkRowHeight - chevron_size) * 0.5f), 2);
 
-    background_image.setClip(false);
-    
-    main_divider.append(left_divider);
-    main_divider.append(right_divider);
-    main_divider.setSizeY(dropdown_height + vertical_trailing_space);
-    main_divider.setSizeX(whole_option_width);
-    
-    parent.append(main_divider);
+    parent_container.addFloatingElement(main_button_container, "main_button", vec2(0.0f));
+    row.addFloatingElement(parent_container, "value_box", vec2(kInkRowValue, 0.0f));
+
+    IMMessage dropdown_message("ui_element_clicked", text);
+    row.addLeftMouseClickBehavior( IMFixedMessageOnClick(dropdown_message), "");
+    InkChoice(row, dropdown_message);
+    DropdownMenu@ menu;
+    if(resolution) @menu = ResolutionDropdownMenu(text, current_value_text, parent_container, main_button_container, @configuration);
+    else @menu = DropdownMenu(text, current_value_text, parent_container, main_button_container, @configuration);
+    @menu.row = row;
+    gui_elements.insertLast(menu);
+    parent.append(row);
 }
 
-void AddResolutionDropDown(string text, IMDivider@ parent, DropdownConfiguration configuration, string extra_text = ""){
-    float dropdown_width = 500.0f;
-    float dropdown_height = 55.0f;
-    float vertical_trailing_space = 10.0f;
-    float value_trailing_space = 35.0f;
-    float whole_option_width = 800.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMDivider left_divider("left_divider" + text, DOHorizontal);
-    IMDivider right_divider("right_divider" + text, DOHorizontal);
-    
-    left_divider.setAlignment(CALeft, CACenter);
-    main_divider.setAlignment(CALeft, CACenter);
-    
-    IMText title(text, button_font_small);
-    left_divider.append(title);
-
-    if(extra_text != ""){
-        IMText extra(extra_text, small_font);
-        left_divider.append(extra);
-    }
-
-    left_divider.setSizeX(whole_option_width / 2.0f);
-    
-    //-------------------------------------------------
-    right_divider.setAlignment(CALeft, CACenter);
-    right_divider.setSizeX(whole_option_width / 2.0f);
-    
-    IMContainer parent_container(dropdown_width, dropdown_height + vertical_trailing_space);
-    IMContainer main_button_container(dropdown_width, dropdown_height);
-    main_button_container.setAlignment(CALeft, CACenter);
-    
-    IMImage background_image(button_background_diamond_thin);
-    background_image.setZOrdering(1);
-    background_image.setSize(vec2(dropdown_width, dropdown_height));
-    main_button_container.addFloatingElement(background_image, "background" + text, vec2(0,0));
-    
-    IMDivider button_divider("button_divider", DOHorizontal);
-    button_divider.setAlignment(CALeft, CACenter);
-    button_divider.setZOrdering(2);
-    
-    IMText current_value_text("NA", button_font_small);
-    current_value_text.setZOrdering(3);
-    
-    IMImage dropdown_icon(arrow_icon);
-    dropdown_icon.setName("dropdown_icon" + text);
-    dropdown_icon.scaleToSizeX(35);
-    dropdown_icon.setRotation(90);
-    
-    IMContainer current_value_container(dropdown_width - dropdown_icon.getSizeX() - (value_trailing_space * 2.0f), dropdown_height);
-    current_value_container.setAlignment(CALeft, CACenter);
-    current_value_container.setElement(current_value_text);
-    
-    button_divider.appendSpacer(value_trailing_space);
-    button_divider.append(current_value_container);
-    button_divider.append(dropdown_icon);
-    
-    main_button_container.sendMouseOverToChildren(true);
-    IMMessage dropdown_message("ui_element_clicked", text);
-    main_button_container.addLeftMouseClickBehavior( IMFixedMessageOnClick(dropdown_message), "");
-    background_image.addMouseOverBehavior(mouseover_scale_button, "");
-    current_value_text.addMouseOverBehavior(text_color_mouse_over, "");
-    
-    right_divider.append(parent_container);
-    
-    parent_container.setElement(main_button_container);
-    main_button_container.setElement(button_divider);
-    
-    AddControllerItem(parent_container, dropdown_message);
-    gui_elements.insertLast(ResolutionDropdownMenu(text, current_value_text, parent_container, main_button_container, @configuration));
-
-    background_image.setClip(false);
-    
-    main_divider.append(left_divider);
-    main_divider.append(right_divider);
-    main_divider.setSizeY(dropdown_height + vertical_trailing_space);
-    main_divider.setSizeX(whole_option_width);
-    
-    parent.append(main_divider);
+void AddResolutionDropDown(string text, IMDivider@ parent, DropdownConfiguration@ configuration, string extra_text = ""){
+    AddDropDown(text, parent, configuration, extra_text, true);
 }
 
 void AddTextboxNumeric(IMDivider@ parent, string textbox_name, string config_value, int min_value, int max_value){
@@ -1930,7 +1555,7 @@ void AddTextboxNumeric(IMDivider@ parent, string textbox_name, string config_val
 }
 
 void AddCustomResolutionInput(IMDivider@ parent){
-    float whole_option_width = 800.0f;
+    float whole_option_width = kInkRowValue * 2.0f;
     
     IMDivider main_divider("main_divider" + "resolution", DOHorizontal);
     IMDivider left_divider("left_divider" + "resolution", DOHorizontal);
@@ -1968,328 +1593,113 @@ void AddCustomResolutionInput(IMDivider@ parent){
 }
 
 void AddLabel(string text, IMDivider@ parent){
-    float label_height = 40.0f;
-    float value_trailing_space = 35.0f;
-    float whole_option_width = 725.0f;
-    
-    IMContainer main_container("main_container" + text, DOHorizontal);
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    
-    main_container.setAlignment(CARight, CACenter);
-    IMText asterisk("*", small_font);
-    IMText title(text, button_font_extra_small);
-    main_divider.append(asterisk);
-    main_divider.append(title);
-    main_container.setElement(main_divider);
-    
-    main_container.setSizeY(label_height);
-    main_container.setSizeX(whole_option_width);
-    
+    IMContainer main_container(kInkRow, 44.0f);
+    main_container.setAlignment(CALeft, CACenter);
+    IMText title(text, ink_note_font);
+    main_container.setElement(title);
     parent.append(main_container);
 }
 
 void AddKeyRebind(string text, IMDivider@ parent, string binding_category, string binding){
-    float button_width = 250.0f;
-    float button_height = 55.0f;
-    float vertical_trailing_space = 10.0f;
-    float leading_trailing_space = 100.0f;
-    float whole_option_width = 800.0f;
-    float button_leading_trailing_space = 50.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMContainer main_container(whole_option_width, button_height);
-    
-    main_divider.setAlignment(CALeft, CACenter);
-    
-    IMDivider left_divider("left_divider" + text, DOHorizontal);
-    left_divider.setAlignment(CALeft, CACenter);
-    IMDivider right_divider("right_divider" + text, DOHorizontal);
-    right_divider.setAlignment(CARight, CACenter);
-    
-    IMContainer right_container("right_container" + text, DOHorizontal);
-    right_container.setAlignment(CARight, CACenter);
-    right_container.setElement(right_divider);
-    
-    IMContainer left_container("left_container" + text, DOHorizontal);
-    left_container.setAlignment(CALeft, CACenter);
-    left_container.setElement(left_divider);
-    left_container.setSizeX(whole_option_width / 2.0f);
-    
-    left_divider.appendSpacer(leading_trailing_space);
-    IMText title(text, button_font_small);
-    left_divider.append(title);
-    
-    IMContainer rebind_holder(button_width, button_height + vertical_trailing_space);
-    rebind_holder.setAlignment(CACenter, CACenter);
+    IMContainer@ row = InkRow(text);
+    IMContainer rebind_holder(kInkRow - kInkRowValue, kInkRowHeight);
+    rebind_holder.sendMouseOverToChildren(true);
     IMMessage rebind_message("rebind_activate", gui_elements.size());
-    rebind_holder.addLeftMouseClickBehavior( IMFixedMessageOnClick(rebind_message), "");
-    
-    IMContainer rebind_button(button_width, button_height);
-    rebind_holder.setElement(rebind_button);
-    right_divider.appendSpacer(button_leading_trailing_space);
-    right_divider.append(rebind_holder);
-    
+    row.addLeftMouseClickBehavior( IMFixedMessageOnClick(rebind_message), "");
+
     IMText current_value("NA", button_font_small);
-    rebind_button.setElement(current_value);
-    current_value.setZOrdering(4);
-    
-    IMImage background_image(button_background_diamond_thin);
-    background_image.setZOrdering(1);
-    background_image.setSize(vec2(button_width, button_height));
-    background_image.setClip(false);
-    
-    rebind_button.addFloatingElement(background_image, "rebind_background" + text, vec2(0,0));
-        
-    main_divider.append(left_container);
-    main_divider.append(right_container);
-    main_container.setSizeY(button_height + vertical_trailing_space);
-    
-    AddControllerItem(rebind_holder, rebind_message);
+    IMContainer@ rebind_button = InkValue(current_value, kInkRow - kInkRowValue, kInkRowHeight);
+    rebind_holder.setElement(rebind_button);
+    row.addFloatingElement(rebind_holder, "value_box", vec2(kInkRowValue, 0.0f), 2);
+
+    InkChoice(row, rebind_message);
     gui_elements.insertLast(KeyRebind(text, current_value, rebind_holder, rebind_button, binding_category, binding));
-    main_container.setElement(main_divider);
-    parent.append(main_container);
+    parent.append(row);
 }
 
 void AddBasicButton(string text, string message, float button_width, IMDivider@ parent){
-    float button_height = 55.0f;
-    float vertical_trailing_space = 30.0f;
-    float whole_option_width = 800.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMContainer main_container(whole_option_width, button_height + vertical_trailing_space);
-    
-    IMContainer button_holder(button_width, button_height);
-    
-    IMImage button_background( button_background_diamond );
-    button_background.setSizeY(button_height);
-    button_background.setSizeX(button_width);
-    button_background.setClip(false);
-    button_background.setZOrdering(0);
-    button_holder.addFloatingElement(button_background, "background", vec2(0));
-    
-    IMMessage on_click(message);
-    IMText label(text, button_font_small);
-    label.setZOrdering(3);  // (level with its button, it was drawn under it now and then)
-    label.addMouseOverBehavior(text_color_mouse_over, "");
-    label.addLeftMouseClickBehavior(IMFixedMessageOnClick(on_click), "");
-    button_holder.setElement(label);
-    main_divider.append(button_holder);
-    
-    AddControllerItem(button_holder, on_click);
-    
+    IMContainer main_container(kInkRow, 84.0f);
+    main_container.setAlignment(CALeft, CACenter);
+    main_container.setElement(InkTile(text, IMMessage(message), button_width, 54.0f, false));
     gui_elements.insertLast(BasicButton());
-    main_container.setElement(main_divider);
     parent.append(main_container);
 }
 
 void AddCategoryButton(string text, IMDivider@ parent){
-    float button_height = 75.0f;
-    float button_width = 450.0f;
-    float icon_size = 75.0f;
-    float button_horizontal_spacing = 60.0f;
-    float button_vertical_spacing = 10.0f;
-    float text_trailing_space = 75.0f;
-    //Needed for scale animation
-    float extra_space = 10.0f;
-    
-    IMDivider main_divider(DOHorizontal);
-
     IMMessage message("switch_category");
     message.addString(text);
-    IMContainer new_container("Category_" + text, button_width + extra_space, button_height + extra_space);
-    new_container.addLeftMouseClickBehavior( IMFixedMessageOnClick(message), "" );
-    new_container.setAlignment(CALeft, CACenter);
-    new_container.addLeftMouseClickBehavior( button_press_sound, "" );
-    new_container.addMouseOverBehavior(button_hover_sound, "");
-
-    IMImage button_background( button_background_diamond );
-    if(kAnimateMenu){
-        button_background.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-    button_background.setSizeY(button_height);
-    button_background.setSizeX(button_width);
-    button_background.setClip(false);
-    new_container.addFloatingElement(button_background, "background", vec2(new_container.getSizeX() / 2.0f - button_background.getSizeX() / 2.0f, new_container.getSizeY() / 2.0f - button_background.getSizeY() / 2.0f), 1);
-
-    IMDivider text_holder(DOHorizontal);
-    text_holder.setAlignment(CACenter, CACenter);
-    text_holder.setSizeY(button_background.getSizeY());
-    IMText new_text(text, button_font);
-    if(kAnimateMenu){
-        new_text.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
-    }
-    text_holder.setZOrdering(3);
-    text_holder.append(IMSpacer(DOHorizontal, text_trailing_space));
-    text_holder.append(new_text);
-    new_container.setElement(text_holder);
-
-    new_container.sendMouseOverToChildren(true);
-    
-    button_background.addMouseOverBehavior( mouseover_scale_button, "" );
-    text_holder.addMouseOverBehavior( move_button_text, "" );
-    
-    new_text.addMouseOverBehavior(text_color_mouse_over, "");
-    main_divider.append(new_container);
-    parent.append(IMSpacer(DOVertical, button_vertical_spacing));
-    parent.append( main_divider );
-
-    AddControllerItem(new_container, message);
-    category_elements.insertLast(CategoryButton(text, new_container, main_divider, button_background));
+    InkLine line(text, 380.0f, 76.0f * MenuSqueeze(), button_font_large);
+    line.OneOfMany();
+    line.box.setName("Category_" + text);
+    line.box.addLeftMouseClickBehavior( IMFixedMessageOnClick(message), "" );
+    line.box.addLeftMouseClickBehavior( button_press_sound, "" );
+    line.box.addMouseOverBehavior(button_hover_sound, "");
+    parent.append(line.box);
+    parent.appendSpacer(8.0f * MenuSqueeze());
+    InkChoice(line.box, message);
+    category_elements.insertLast(CategoryButton(text, line));
 }
 
 void AddCheckBox(string text, IMDivider@ parent, string config_name, float leading_trailing_space = 200.0f){
-    float dropdown_width = 350.0f;
-    float dropdown_height = 55.0f;
-    float vertical_trailing_space = 10.0f;
-    float whole_option_width = 100.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMContainer main_container(whole_option_width, dropdown_height);
-    
-    main_container.setAlignment(CALeft, CACenter);
-    
-    main_divider.appendSpacer(leading_trailing_space);
-    
-    IMContainer checkbox_parent(dropdown_height, dropdown_height);
-    checkbox_parent.setAlignment(CACenter, CACenter);
-    
-    IMContainer checkbox_holder(checkbox_size, checkbox_size);
-    checkbox_parent.setElement(checkbox_holder);
-    
-    IMImage checkbox_background(checkbox);
-    checkbox_background.setClip(false);
-    checkbox_background.setZOrdering(2);
-    checkbox_background.scaleToSizeX(checkbox_size);
-    checkbox_background.addMouseOverBehavior(IMMouseOverScale( move_time, 12.0f, inQuartTween ), "");
-    
-    checkbox_holder.addFloatingElement(checkbox_background, "checkbox" + text, vec2(0,0));
-    
-    IMDivider checkbox_and_title_divider("checkbox_and_title_divider", DOHorizontal);
-    IMContainer checkbox_and_title_container(10.0f, 10.0f);
-    checkbox_and_title_container.setElement(checkbox_and_title_divider);
-    IMText title(text, button_font_small);
-    title.addMouseOverBehavior(text_color_mouse_over, "");
-    
-    checkbox_and_title_divider.append(checkbox_parent);
-    checkbox_and_title_divider.appendSpacer(25.0f);
-    checkbox_and_title_divider.append(title);
+    // (Overgrowth Online: a whole row, or one of two columns: those give no space before it)
+    float row_width = leading_trailing_space > 0.0f ? kInkRow : kInkColumn;
+    IMContainer@ row = InkRow("", row_width);
+    IMImage@ tick = InkTick(row, text, kInkRowHeight);
 
-    main_divider.append(checkbox_and_title_container);
-    main_container.setSizeY(dropdown_height + vertical_trailing_space);
-    
     IMMessage onclick("option_changed");
     onclick.addString(text);
     onclick.addString("true");
-    checkbox_and_title_divider.addLeftMouseClickBehavior( IMFixedMessageOnClick( onclick ), "");
-    checkbox_and_title_divider.sendMouseOverToChildren();
-    
-    AddControllerItem(checkbox_and_title_container, onclick);
-    checkbox_and_title_container.sendMouseOverToChildren(true);
-    gui_elements.insertLast(Checkbox(text, checkbox_parent, checkbox_holder, config_name));
-
-    main_container.setElement(main_divider);
-    parent.append(main_container);
+    row.addLeftMouseClickBehavior( IMFixedMessageOnClick( onclick ), "");
+    InkChoice(row, onclick);
+    gui_elements.insertLast(Checkbox(text, row, tick, config_name));
+    parent.append(row);
 }
 
-void AddSlider(string text, IMDivider@ parent, string config_name, float max_value, float max_percentage = 100.0f, float min_value = 0.0f, float min_percentage = 0.0f, bool exponential_curve = false){
-    float dropdown_width = 350.0f;
-    float dropdown_height = 55.0f;
-    float slider_width = 350.0f;
-    float slider_height = 55.0f;
-    float slider_button_size = 35.0f;
-    float vertical_trailing_space = 10.0f;
-    float leading_trailing_space = 200.0f;
-    float whole_option_width = 800.0f;
-    
-    IMDivider main_divider("main_divider" + text, DOHorizontal);
-    IMContainer main_container(whole_option_width, dropdown_height);
-    
-    main_container.setAlignment(CACenter, CACenter);
-    
-    IMContainer right_container("right_container" + text, DOHorizontal);
-    right_container.setAlignment(CARight, CACenter);
+// (Overgrowth Online: in one row, or, big, its bar under its name over the whole width; track: a
+// picture for its bar)
+void AddSlider(string text, IMDivider@ parent, string config_name, float max_value, float max_percentage = 100.0f, float min_value = 0.0f, float min_percentage = 0.0f, bool exponential_curve = false,
+               bool big = false, float width = kInkRow, string track = ""){
+    float height = big ? 104.0f : kInkRowHeight;
+    const float value_width = big ? 300.0f : 160.0f;
+    IMContainer@ row = big ? IMContainer(width, height) : InkRow(text, width, height);
+    float bar_at = big ? 0.0f : kInkRowValue;
+    InkBar bar(big ? width : width - bar_at - value_width, 46.0f, gui_elements.size(), track);
+    row.addFloatingElement(bar.box, "bar", vec2(bar_at, big ? 50.0f : (height - 46.0f) * 0.5f), 2);
 
-    IMContainer left_container("left_container" + text, DOHorizontal);
-    left_container.setAlignment(CALeft, CACenter);
-    left_container.setSizeX(whole_option_width / 2.0f);
+    IMText value("25%", big ? button_font_large : button_font_small);
+    row.addFloatingElement(InkValue(value, value_width, big ? 56.0f : height), "value", vec2(width - value_width, 0.0f), 2);
+    if(big) {
+        IMText name(text, InkFont(text, button_font_large));
+        name.setZOrdering(2);
+        row.addFloatingElement(name, "name", vec2(0.0f), 2);
+        row.sendMouseOverToChildren(false);
+    }
 
-    IMText title(text, button_font_small);
-    left_container.setElement(title);
-    title.setZOrdering(2);
-
-    IMContainer slider_parent(text + "_sliders", slider_width, slider_height);
-    slider_parent.setAlignment(CACenter, CACenter);
-
-    IMContainer slider_holder(slider_width, slider_height);
-    slider_holder.setAlignment(CACenter, CACenter);
-
-    IMImage slider_image(slider_bar);
-    slider_image.setZOrdering(2);
-    slider_image.scaleToSizeX(slider_width);
-    slider_holder.setElement(slider_image);
-
-    IMMessage on_enter("slider_activate");
-    IMMessage on_over("slider_move_check");
-    //Use the index as to find the correct ui element. So it doesn't have to search for it based on Text.
-    on_over.addInt(gui_elements.size());
-    on_enter.addInt(gui_elements.size());
-    IMMessage on_exit("slider_deactivate");
-
-    IMImage slider_button_image(slider_button);
-    slider_button_image.setColor(button_font.color);
-    slider_button_image.addMouseOverBehavior(text_color_mouse_over, "");
-    slider_button_image.setClip(false);
-    slider_button_image.setZOrdering(3);
-    slider_button_image.setRotation(45);
-    slider_button_image.scaleToSizeX(slider_button_size);
-
-    slider_button_image.addMouseOverBehavior(IMFixedMessageOnMouseOver( on_enter, on_over, on_exit ), "");
-
-    slider_holder.addFloatingElement(slider_button_image, "slider_button", vec2(0,slider_holder.getSizeY() / 2.0f - slider_button_size / 2.0f));
-    slider_holder.setName("slider_container");
-    
-    IMContainer background_click_catcher(slider_width, slider_height);
-    IMMessage click_jump_value("option_changed");
-    click_jump_value.addString(text);
-    click_jump_value.addString("click_jump_value");
-    //background_click_catcher.addLeftMouseClickBehavior(IMFixedMessageOnClick(click_jump_value), "");
-    slider_parent.addFloatingElement(background_click_catcher, "background_click_catcher", vec2(0), 0);
-
-    slider_parent.setElement(slider_holder);
-
-    right_container.setElement(slider_parent);
-    main_divider.append(left_container);
-    main_divider.append(right_container);
-    main_container.setSizeY(dropdown_height + vertical_trailing_space);
-    
-    IMText percentage("25%", button_font_small);
-    percentage.setSizeX(125);
-    main_divider.append(percentage);
-    
     IMMessage message_left("option_changed");
     message_left.addString(text);
     message_left.addString("-");
-    
     IMMessage message_right("option_changed");
     message_right.addString(text);
     message_right.addString("+");
-    
-    AddControllerItem(slider_parent, null, message_left, message_right, null, null);
-    gui_elements.insertLast(Slider(text, slider_holder, slider_button_image, percentage, config_name, max_value, max_percentage, min_value, min_percentage, exponential_curve));
-    
-    main_container.setElement(main_divider);
-    parent.append(main_container);
+    AddControllerItem(row, null, message_left, message_right, null, null);
+
+    Slider slider(text, bar.box, bar.knob, value, config_name, max_value, max_percentage, min_value, min_percentage, exponential_curve);
+    @slider.fill = bar.fill;
+    slider.Show();
+    gui_elements.insertLast(slider);
+    parent.append(row);
 }
 
 // Overgrowth Online: a slider from low to high shown as shown_low to shown_high with its unit
-void AddUnitSlider(string text, IMDivider@ parent, string config_name, float low, float high, float shown_low, float shown_high, string unit){
+void AddUnitSlider(string text, IMDivider@ parent, string config_name, float low, float high, float shown_low, float shown_high, string unit,
+                   bool big = false, float width = kInkRow, string track = ""){
     slider_unit = unit;
-    AddSlider(text, parent, config_name, high, shown_high, low, shown_low);
+    AddSlider(text, parent, config_name, high, shown_high, low, shown_low, false, big, width, track);
     slider_unit = "%";
 }
 
 void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_items, int max_items, int current_item){
-    float slider_button_size = 35.0f;
+    float slider_button_size = 22.0f;
     float vertical_trailing_space = 10.0f;
     float leading_trailing_space = 200.0f;
     bar_height -= (2.0f * 50.0f);
@@ -2310,27 +1720,26 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
     IMContainer slider_holder(bar_width, bar_height);
     slider_holder.setAlignment(CACenter, CACenter);
 
-    IMImage slider_image(slider_bar_vertical);
+    IMImage slider_image(kInkPlate);
+    slider_image.setColor(InkAlpha(kInkBone, 0.25f));
     slider_image.setZOrdering(2);
-    slider_image.scaleToSizeY(bar_height);
+    slider_image.setSize(vec2(5.0f, bar_height));
     slider_image.setClip(false);
     slider_holder.setElement(slider_image);
 
     IMMessage on_enter("slider_activate");
-    IMMessage on_over("slider_move_check");
     //Use the index as to find the correct ui element. So it doesn't have to search for it based on Text.
-    on_over.addInt(gui_elements.size());
     on_enter.addInt(gui_elements.size());
     IMMessage on_exit("slider_deactivate");
 
-    IMImage slider_button_image( slider_button_vert );
+    IMImage slider_button_image( kInkPlate );
     slider_button_image.setColor(button_font.color);
     slider_button_image.addMouseOverBehavior(text_color_mouse_over, "");
     slider_button_image.setClip(false);
     slider_button_image.setZOrdering(3);
     slider_button_image.setSize(vec2(slider_button_size, button_height));
 
-    slider_button_image.addMouseOverBehavior(IMFixedMessageOnMouseOver( on_enter, on_over, on_exit ), "");
+    slider_button_image.addMouseOverBehavior(IMFixedMessageOnMouseOver( on_enter, null, on_exit ), "");
     float slider_pos_y = bar_height / num_items * current_item;
     slider_holder.addFloatingElement(slider_button_image, "slider_button", vec2(bar_width / 2.0f - slider_button_size / 2.0f, slider_pos_y));
     slider_holder.setName("slider_container");
@@ -2364,8 +1773,14 @@ class PopupData {
     IMContainer@ CreatePopup() {
         float width = 100000; // We set the width really high to encapsulate the entire screen
 
-        IMImage background(black_background);
+        IMImage background(kInkPlate);
+        background.setColor(InkAlpha(kInkDark, 0.94f));
         background.setSize(vec2(width, 200 + CalculateLineCount(body) * 48));
+
+        IMImage dim(kInkPlate);  // (Overgrowth Online: the whole menu behind it, darker)
+        dim.setColor(InkAlpha(kInkDark, 0.8f));
+        dim.setSize(vec2(width, 6000.0f));
+        dim.setClip(false);
 
         IMDivider left_panel("left_panel", DOVertical);
         left_panel.setAlignment(CALeft, CACenter);
@@ -2387,12 +1802,13 @@ class PopupData {
 
         // Add back button
         float button_trailing_space = 130.0f;
-        float button_width = 400.0f;
+        float button_width = 130.0f;
         AddFunctionButton("Ok!", buttons_holder, IMFuncOnClick(function() { RemovePopup(); }), "null", button_background_diamond, true, button_width, button_trailing_space, move_button_background, 30.0f, 60.0f, false, 15001);
 
         // Attach everything to main div
         IMContainer container("main");
         container.setSizeX(width);
+        container.addFloatingElement(dim, "dim", vec2(UNDEFINEDSIZE, UNDEFINEDSIZE), 14990);
         container.addFloatingElement(@background, "background", vec2(UNDEFINEDSIZE, UNDEFINEDSIZE), 15000);
         container.setElement(left_panel);
         return @container;
@@ -2506,7 +1922,7 @@ void AddNextPageArrow(IMDivider@ parent, int direction){
     //The extra space is needed for the arrow scaleonmouseover animation, or else they push the other elements.
     float extra = 50.0f;
 
-    IMImage arrow( arrow_icon );
+    IMImage arrow( kInkPath + "arrow.png" );
     arrow.addMouseOverBehavior( text_color_mouse_over, "" );
     IMContainer arrow_container("arrow_container" + direction, DOHorizontal);
     arrow_container.setSize(vec2(arrow_width + extra, arrow_height + extra));
@@ -2514,10 +1930,8 @@ void AddNextPageArrow(IMDivider@ parent, int direction){
         arrow.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(move_in_distance * -1, 0), inQuartTween ), "");
     }
     arrow.setClip(false);
-    if(direction == -1){
-        arrow.setRotation(-90);
-    }else{
-        arrow.setRotation(90);
+    if(direction != -1){
+        arrow.setRotation(180);
     }
     arrow.scaleToSizeX(arrow_width);
     arrow_container.setSize(vec2(arrow.getSizeX(), arrow.getSizeY()));
@@ -2800,6 +2214,7 @@ void setBackGround(float alpha = 1.0) {
     for( uint i = 0; i < bgobjects.length(); ++i ) {
         bgobjects[i].addToGUI( imGUI );
     }
+    InkShade(ink_shade_width, ink_shade_dim);  // (Overgrowth Online)
 }
 
 string ToLowerCase(string input){
@@ -3368,7 +2783,7 @@ class TextBox {
 
 void AddNoResults(IMDivider@ parent, bool fadein){
     int fadein_time = 250;
-    vec4 background_color = vec4(0.10f,0.10f,0.10f,0.90f);
+    vec4 background_color = InkAlpha(kInkDark, 0.75f);
     vec2 inspector_size = vec2(1400, 700);
     float background_size_offset = 250.0f;
     
@@ -3434,8 +2849,8 @@ void AddSearchbar(IMDivider@ parent, Search@ search){
     search.SetSearchField(@search_text, @search_text_divider, @clear_searchbar_container);
     
     //Searchbar background
-    IMImage searchbar_background( button_background_rectangle );
-    searchbar_background.setAlpha(0.5f);
+    IMImage searchbar_background( kInkPlate );
+    searchbar_background.setColor(InkAlpha(kInkBone, 0.14f));
     searchbar_background.setSize(vec2(searchbar_width, searchbar_height));
     searchbar_container.setElement(searchbar_divider);
     searchbar_container.addFloatingElement(searchbar_background, "background", vec2(0,0));
@@ -3466,20 +2881,24 @@ void AddTextInput(IMDivider@ parent, TextBox@ textbox, string on_click_message_n
     textbox.UpdateText();
     
     //background
-    IMImage background(button_background_rectangle);
-    background.setAlpha(0.5f);
+    IMImage background(kInkPlate);
+    background.setColor(InkAlpha(kInkBone, 0.14f));
     background.setSize(vec2(width, height));
     container.setElement(divider);
     container.addFloatingElement(background, "background", vec2(0,0));
     parent.append(container);
 }
 
+bool slider_grabbed = false;  // Overgrowth Online: pressed on it (held from elsewhere, it isn't ours)
 void UpdateMovingSlider(){
+    if(active_slider >= int(gui_elements.size())) active_slider = -1;
     if(active_slider != -1){
-        if(imGUI.guistate.leftMouseState == kMouseStillDown){
+        bool pressed = imGUI.guistate.leftMouseState == kMouseDown;
+        if(pressed) slider_grabbed = true;
+        if(slider_grabbed && (pressed || imGUI.guistate.leftMouseState == kMouseStillDown)){
             vec2 current_mouse_pos = imGUI.guistate.mousePosition;
             checking_slider_movement = true;
-            if(current_mouse_pos.x != old_mouse_pos.x){
+            if(pressed || current_mouse_pos.x != old_mouse_pos.x){
                 gui_elements[active_slider].SlideX(int(current_mouse_pos.x - old_mouse_pos.x));
                 old_mouse_pos.x = current_mouse_pos.x;
             }
@@ -3488,12 +2907,15 @@ void UpdateMovingSlider(){
                 old_mouse_pos.y = current_mouse_pos.y;
             }
         }else{
+            slider_grabbed = false;
             if(checking_slider_movement){
                 active_slider = -1;
                 checking_slider_movement = false;
                 imGUI.receiveMessage(IMMessage("refresh_options"));
             }
         }
+    } else {
+        slider_grabbed = false;
     }
 }
 
@@ -3691,8 +3113,9 @@ class DualColumns {
         left.setAlignment(CALeft, CACenter);
         right.setAlignment(CALeft, CACenter);
 
-        left.setSizeX(width / 2);
-        right.setSizeX(width / 2);
+        // (Overgrowth Online: two columns of the ink style's rows)
+        left.setSizeX(kInkRow * 0.5f);
+        right.setSizeX(kInkRow * 0.5f);
 
         main.append(left);
         main.append(right);

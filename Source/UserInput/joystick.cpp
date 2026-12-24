@@ -37,22 +37,11 @@ Joystick::Joystick(float look_sensitivity) : look_sensitivity_(look_sensitivity)
 
 bool Joystick::HandleInputChange(ControllerInput::Input input, float val, uint32_t sequence_id) {
     float depth = val;
-    std::ostringstream oss;
-    switch (input) {
-        case ControllerInput::L_STICK_XN:
-        case ControllerInput::L_STICK_XP:
-        case ControllerInput::L_STICK_YN:
-        case ControllerInput::L_STICK_YP:
-        case ControllerInput::R_STICK_XN:
-        case ControllerInput::R_STICK_XP:
-        case ControllerInput::R_STICK_YN:
-        case ControllerInput::R_STICK_YP:
-        case ControllerInput::L_TRIGGER:
-        case ControllerInput::R_TRIGGER:
-            depth = NormalizeJoystick(std::fabs(val));
-            break;
-        default:
-            break;
+    if (input == ControllerInput::L_TRIGGER || input == ControllerInput::R_TRIGGER) {
+        // (Overgrowth Online: counts as pressed, 0.5, from a third of the way; it was squared: from 71%)
+        float way = std::min(1.0f, std::max(0.0f, (val / 32767.0f - 0.06f) / 0.92f));
+        const float third = 0.33f;
+        depth = way < third ? 0.5f * way / third : 0.5f + 0.5f * (way - third) / (1.0f - third) + 0.001f * way;
     }
 
     bool ret_val = false;
@@ -60,15 +49,44 @@ bool Joystick::HandleInputChange(ControllerInput::Input input, float val, uint32
         AddInputBufferItem(input, depth, sequence_id);
         ret_val = true;
     }
+    Apply(input, depth);
+    return ret_val;
+}
 
-    std::pair<BindingMap::iterator, BindingMap::iterator> iter_pair = binding_.equal_range(input);
-    if (iter_pair.first != binding_.end()) {
-        for (BindingMap::iterator iter = iter_pair.first; iter != iter_pair.second; ++iter) {
-            SetButtonDown(iter->second, depth);
+bool Joystick::HandleStick(ControllerInput::Input axis, float val, uint32_t sequence_id) {
+    using namespace ControllerInput;
+    int stick = axis == R_STICK_X || axis == R_STICK_Y ? 2 : 0;
+    bool vertical = axis == L_STICK_Y || axis == R_STICK_Y;
+    stick_[stick + (vertical ? 1 : 0)] = std::max(-1.0f, val / 32767.0f);
+    float x = stick_[stick], y = stick_[stick + 1];
+    float length = std::sqrt(x * x + y * y);
+    float zone = std::min(0.95f, std::max(0.0f, deadzone));
+    float scale = 0.0f;
+    if (length > zone) {
+        float way = std::min(1.0f, (length - zone) / (0.98f - zone));  // (many sticks never quite reach 1)
+        scale = way * way / length;
+    }
+    x *= scale;
+    y *= scale;
+    const Input inputs[2][4] = {{L_STICK_XN, L_STICK_XP, L_STICK_YN, L_STICK_YP}, {R_STICK_XN, R_STICK_XP, R_STICK_YN, R_STICK_YP}};
+    const float depths[4] = {-x, x, -y, y};
+    bool moved = false;
+    for (int i = 0; i < 4; ++i) {
+        float depth = std::min(1.0f, std::max(0.0f, depths[i]));
+        Apply(inputs[stick / 2][i], depth);
+        if (depth > 0.0f && (i >= 2) == vertical) {
+            AddInputBufferItem(inputs[stick / 2][i], depth, sequence_id);
+            moved = true;
         }
     }
+    return moved;
+}
 
-    return ret_val;
+void Joystick::Apply(ControllerInput::Input input, float depth) {
+    std::pair<BindingMap::iterator, BindingMap::iterator> range = binding_.equal_range(input);
+    for (BindingMap::iterator iter = range.first; iter != range.second; ++iter) {
+        SetButtonDown(iter->second, depth);
+    }
 }
 
 void Joystick::ProcessBinding(ControllerInput::Input input, const std::string command) {
@@ -89,7 +107,7 @@ void Joystick::SetButtonDown(const std::string &name, float depth) {
     if (iter != buttons_down_.end()) {
         iter->second = depth;
     } else {
-        buttons_down_.insert(std::pair<std::string, bool>(name, depth));
+        buttons_down_.insert(std::pair<std::string, float>(name, depth));
     }
 }
 
@@ -118,27 +136,6 @@ std::vector<Joystick::JoystickPress> Joystick::GetJoystickInputs() {
         presses[i] = button_input_buffer[i];
     }
     return presses;
-}
-
-float Joystick::NormalizeJoystick(float value) {
-    // Do not let kDeadzone become 32767.0f, or divide by 0 will occur
-    const float kDeadzone = std::min(32767.0f * deadzone, 32000.0f);  // Not actually a constant, but sort of
-    // Deadzone
-    if (value < kDeadzone && value > -kDeadzone) {
-        return 0;
-    }
-    // Subtract deadzone from value and divisor
-    value -= kDeadzone;
-    float axis = 0.0f;
-    axis = pow(value / (32767.0f - kDeadzone), 2.0f);
-    // Clamp each axis to {-1,1}
-    if (axis < -1.0f) {
-        axis = -1.0f;
-    }
-    if (axis > 1.0f) {
-        axis = 1.0f;
-    }
-    return axis;
 }
 
 const float KeyState::kDepthThreshold = 0.5f;

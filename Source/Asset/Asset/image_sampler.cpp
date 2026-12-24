@@ -169,6 +169,7 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
                 }
             }
             modsource_ = modsource;
+            turned_ = false;
             return kLoadOk;
         }
 
@@ -183,6 +184,7 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
             return kLoadErrorGeneralFileError;
         }
 
+        turned_ = true;
         pixels_.resize(width_ * height_);
         std::memcpy(pixels_.data(), data, width_ * height_ * 4);
 
@@ -230,9 +232,11 @@ bool ImageSampler::ReadCacheFile(const std::string& path, uint16_t checksum) {
     CacheFile::ScopedFileCloser file_closer(file);
     unsigned char version;
     fread(&version, sizeof(version), 1, file);
-    if (version != kImageSamplerCacheVersion) {
+    // (ours of version 2, in the write folder, were turned ones without saying so: made anew)
+    if (version != kTurnedCacheVersion && (version != kImageSamplerCacheVersion || path.find(GetWritePath(CoreGameModID)) == 0)) {
         return false;
     }
+    turned_ = version == kTurnedCacheVersion;
     uint16_t file_checksum;
     fread(&file_checksum, sizeof(file_checksum), 1, file);
     if (checksum != 0 && checksum != file_checksum) {
@@ -256,7 +260,7 @@ void ImageSampler::WriteCacheFile(const std::string& path) {
         FatalError("Error", "Could not write file \"%s\" because of error \"%s\"", path.c_str(), strerror(errno));
     }
     CacheFile::ScopedFileCloser file_closer(file);
-    unsigned char version = kImageSamplerCacheVersion;
+    unsigned char version = turned_ ? kTurnedCacheVersion : kImageSamplerCacheVersion;
     fwrite(&version, sizeof(version), 1, file);
     fwrite(&checksum_, sizeof(checksum_), 1, file);
     fwrite(&width_, sizeof(width_), 1, file);

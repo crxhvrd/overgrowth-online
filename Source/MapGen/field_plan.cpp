@@ -68,6 +68,11 @@ double Field::raw(double x, double z) const {
         y -= t.drop * smooth(-wide, wide, u);
     }
     for (const Round& r : rounds) y += r.rise * smooth(r.outer, r.inner, len(x - r.x, z - r.z));
+    // (never quite even: a few centimetres where one fights, a trodden path a little lower, more in the forest)
+    const double bumps = 0.6 * field_noise(key + 5, x, z, 4.3) + 0.4 * field_noise(key + 6, x, z, 2.2), worn = smooth(1.5, 0.5, path(x, z));
+    double much = 0.045 + 0.10 * smooth(1, 9, -in);
+    for (const FieldPoint& p : furrows) much *= smooth(4.8, 7.5, len(x - p.x, z - p.z));
+    y += much * (1 - 0.6 * worn) * bumps - 0.04 * worn;
     if (in < 0) {  // (the forest: rougher, and rising all round, so that nothing shows behind it)
         const double out = -in;
         y += 0.5 * smooth(2, 14, out) * field_noise(key + 2, x, z, 7) + smooth(3, 62, out) * (15 + 4 * field_noise(key + 3, x, z, 60)) +
@@ -365,7 +370,8 @@ struct Builder {
             for (int i = 0; i < n; ++i)
                 for (int j = 0; j < 2; ++j) {
                     const double u = (i - (n - 1) / 2.0) * 7.9, v = (j - .5) * 7.5;
-                    put(kFurrows, p.x + u * steady::cos(yaw) + v * steady::sin(yaw), p.z - u * steady::sin(yaw) + v * steady::cos(yaw), yaw, 1, .3, 0, 0, .62, .6, .55);
+                    put(kFurrows, p.x + u * steady::cos(yaw) + v * steady::sin(yaw), p.z - u * steady::sin(yaw) + v * steady::cos(yaw), yaw, 1, .26, 0, 0, .62, .6, .55);
+                    f.furrows.push_back({f.props.back().x, f.props.back().z});
                 }
             return;
         }
@@ -604,6 +610,18 @@ Layout make_field(const Settings& s) {
             l.duel[1] = start(-x, -z);
         }
     }
+    // More starts, anywhere it is open and level: no two matches begin at the same places
+    for (int tries = 0; tries < 600 && l.inner.size() < 10; ++tries) {
+        const double a = roll(starts, 0, 2 * kPi), r = 7 + roll(starts, 0, 1) * std::max(0.0, edge(a) - 12), x = r * steady::sin(a), z = r * steady::cos(a);
+        if (f.inside(x, z) < 5 || b.solids_away(x, z) < 1.8 || b.starts_away(x, z) < 5) continue;
+        bool level_there = true;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+                level_there &= l.ground[at((int)std::lround(x) + dx, (int)std::lround(z) + dz)] != kLedge && std::fabs(f.ground(x + dx, z + dz) - f.ground(x, z)) < .45;
+        if (!level_there) continue;
+        b.keep.push_back({x, z});  // (starts_away minds it from now on)
+        l.inner.push_back(start(x, z));
+    }
     return l;
 }
 
@@ -673,6 +691,7 @@ Report check_field(const Layout& l) {
         }
     }
     for (const Start& p : l.duel) spot(p, "A duel start");
+    for (const Start& p : l.inner) spot(p, "An inner start");
     if (std::abs(l.duel[0].y - l.duel[1].y) > 60) fail("The duel starts are not level");
     r.score = std::max(0, 100 - (hi > 0 ? 60 * (hi - lo) / hi : 60) - (l.solids.size() < 8 ? 20 : 0));
     r.ok = r.problems.empty();

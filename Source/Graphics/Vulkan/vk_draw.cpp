@@ -1740,7 +1740,7 @@ std::vector<std::pair<std::string, uint32_t> > WarmUpPrograms() {
     return out;
 }
 
-void StartWarmUp() {
+void StartWarmUp(bool all_threads) {
     VkFrame::Sync();
     if (!warm_threads.empty() || warm_complete || VkBackend::Device() == VK_NULL_HANDLE) {
         return;
@@ -1779,7 +1779,8 @@ void StartWarmUp() {
     if (warm_jobs.empty()) {
         return;
     }
-    unsigned threads = std::max(1u, std::min(3u, std::thread::hardware_concurrency() / 4));
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned threads = all_threads ? std::max(1u, std::min(24u, cores > 2 ? cores - 2 : 1u)) : std::max(1u, std::min(3u, cores / 4));
     warm_next = 0;
     warm_made = 0;
     warm_stop = false;

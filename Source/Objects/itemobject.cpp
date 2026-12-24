@@ -26,6 +26,7 @@
 #include <Graphics/shaders.h>
 #include <Graphics/models.h>
 #include <Graphics/sky.h>
+#include <Weather/onbody.h>
 #include <Graphics/particles.h>
 #include <Graphics/camera.h>
 #include <Graphics/temporal.h>
@@ -49,6 +50,7 @@
 
 #include <Scripting/angelscript/ascontext.h>
 #include <Main/scenegraph.h>
+#include <Objects/terrainobject.h>
 #include <Main/engine.h>
 #include <XML/level_loader.h>
 #include <Asset/Asset/material.h>
@@ -148,7 +150,7 @@ void ItemObject::Collided(const vec3& pos, float impulse, const CollideInfo& col
         PlayImpactSound(pos, collide_info.normal, impulse);
     }
     const MaterialParticle* mp = scenegraph_->GetMaterialParticle("skid", pos);
-    if (!mp || mp->particle_path.empty()) {
+    if (!mp || mp->particle_path.empty() || Weather::OwnPuffs(scenegraph_, pos)) {
         return;
     }
 
@@ -226,6 +228,9 @@ void ItemObject::MakeBulletObject() {
         bullet_object_->SetMass(item_ref_->GetMass());
         bullet_object_->body->setCcdMotionThreshold(0.000001f);
         bullet_object_->body->setCcdSweptSphereRadius(0.05f);
+        if (scenegraph_->terrain_object_ && scenegraph_->terrain_object_->HasItemGround()) {  // Overgrowth Online: it lies on sand, not in it
+            scenegraph_->bullet_world_->SetFilter(bullet_object_, bullet_object_->collision_group | ItemGroundFilter, bullet_object_->collision_flags);
+        }
 
         abstract_bullet_object_ = scenegraph_->abstract_bullet_world_->CreateConvexModel(
             vec3(0.0f),

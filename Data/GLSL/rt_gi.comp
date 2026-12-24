@@ -51,6 +51,11 @@ struct Material {
     uint tint_mask; // a slot whose alpha masks the tint (0xFFFFFFFF: all of it)
     vec3 tint;
     float emission; // an emitter's light, by its colour (as its draw)
+    // (rt_hit.glsl's, which reflections shade by)
+    uint kind, normal_map, weights, more_pad;
+    vec4 surface;
+    uint layer[4];
+    vec4 more;
 };
 layout(set = 0, binding = 2, std430) readonly buffer Materials {
     Material materials[];
@@ -311,7 +316,10 @@ vec3 Albedo(Hit h) {
     float lod = max(0.0, log2(max(h.t, 1e-3) * 0.5) + 1.0);  // (the light a pixel gathers is blurry: coarser mips)
     vec3 albedo = textureLod(textures[nonuniformEXT(m.texture)], uv, lod).xyz;
     float tint_amount = m.tint_mask == kNoTexture ? 1.0 : textureLod(textures[nonuniformEXT(m.tint_mask)], uv, lod).a;
-    return albedo * mix(vec3(1.0), m.tint, tint_amount);
+    albedo *= mix(vec3(1.0), m.tint, tint_amount);
+    // (snow lies on what looks up: weather_snow.glsl. debug.w's upper bits: how much of the land has it, 0 .. 255)
+    float snow = float(pc.debug.w >> 8u) / 255.0;
+    return snow > 0.0 ? mix(albedo, vec3(0.60, 0.63, 0.67), snow * smoothstep(0.45, 0.75, h.normal.y)) : albedo;
 }
 
 // How much of the light a surface of that colour gives back at a bounce: its colour by the
@@ -593,7 +601,7 @@ vec3 Direct(Hit h, vec3 lit_normal, inout uint seed) {
 // brightest channel at most 16 (one lucky ray is a speck RR can't average away)
 void Store(ivec2 q, vec3 radiance, float hit, vec3 dir) {
     radiance *= pc.debug.x == 0u ? pc.look.x : 1.0;
-    if (pc.debug.w != 0u) {
+    if ((pc.debug.w & 1u) != 0u) {
         float peak = max(radiance.r, max(radiance.g, radiance.b));
         radiance *= peak > 16.0 ? 16.0 / peak : 1.0;
         vec3 ycocg = vec3(dot(radiance, vec3(0.25, 0.5, 0.25)), dot(radiance, vec3(0.5, 0.0, -0.5)), dot(radiance, vec3(-0.25, 0.5, -0.25)));
@@ -605,11 +613,28 @@ void Store(ivec2 q, vec3 radiance, float hit, vec3 dir) {
     }
 }
 
+// Where the sand is pressed in the traced land lies over what is drawn (Source/Weather/sand.h): from such a place rays start at the land's own
+// surface. The land right over it, or none
+vec3 OutOfSand(vec3 pos) {
+    rayQueryEXT q;
+    // (all that is in the way seen, none confirmed: something else may lie in the ground there)
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, 0x01u, pos, 0.0, vec3(0.0, 1.0, 0.0), 0.17);
+    float up = 0.0;
+    while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+            (materials[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)].kind & 15u) == 3u) {  // (rt_hit.glsl: kRtLand)
+            up = max(up, rayQueryGetIntersectionTEXT(q, false) + 0.002);
+        }
+    }
+    pos.y += up;
+    return pos;
+}
+
 void main() {
     // (q: where the result goes; p: the pixel traced. A checkerboard (NRD's BLACK mode): the
     // pixel (2x + ((y + phase) & 1), y) into (x, y), REBLUR filling in the others)
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
-    bool checkerboard = pc.debug.z != 0u;
+    bool checkerboard = (pc.debug.z & 1u) != 0u;
     if (q.x >= int(checkerboard ? (pc.info.x + 1u) / 2u : pc.info.x) || q.y >= int(pc.info.y)) {
         return;
     }
@@ -628,6 +653,9 @@ void main() {
     n = n_len > 1e-12 ? n / n_len : to_camera / max(dist, 1e-6);
     if (dot(n, to_camera) < 0.0) {
         n = -n;
+    }
+    if ((pc.debug.z & 2u) != 0u && dist < 22.0) {
+        pos = OutOfSand(pos);
     }
     // (a grass blade's light is what comes down to its ground: the depth's normal across thin
     // cards is noise, half its rays went into the ground. The drawn blades sway and the RT

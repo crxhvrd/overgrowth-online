@@ -18,6 +18,7 @@
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
 #include <Internal/textfile.h>
+#include <Weather/air.h>
 #include <Logging/logdata.h>
 
 #include <algorithm>
@@ -89,12 +90,17 @@ struct Material {
     uint32_t flags;           // kMaterial*
     uint32_t tint_mask;       // the slot of what masks its tint by its alpha (kNoTexture: all of it)
     float tint[3];            // its colour tint
-    float emission;           // an emitter's light, by its colour (Surface::emission)
+    float emission;           // an emitter's light, by its colour (Surface::emission); grass: Surface::land
+    // (rt_hit.glsl's: Surface's)
+    uint32_t kind, normal_map, weights, pad;
+    float surface[4];
+    uint32_t layer[4];
+    float more[4];
 };
-static_assert(sizeof(Material) == 48, "rt_shadow.comp's and rt_reflect.glsl's Material");
+static_assert(sizeof(Material) == 112, "rt_shadow.comp's and rt_reflect.glsl's Material");
 const uint32_t kNoTexture = 0xFFFFFFFFu;
 const uint32_t kRoundedMark = 0x4E524D4Cu;  // (before a model's indices: rt_shadow.comp follows nothing without it)
-const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u, kMaterialStandIn = 16u, kMaterialSolid = 32u;
+const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u, kMaterialStandIn = 16u, kMaterialSolid = 32u, kMaterialCharacter = 64u;
 
 // A character's mesh: its bind pose and skinning data (static), its positions skinned
 // each scene, its BLAS refitted from them
@@ -152,7 +158,11 @@ struct PlantPush {
     float translation[4];  // xyz, w the shake
     VkDeviceAddress positions, aux, out_positions;
     uint32_t vertices, waterfall;
+    float wind[4];  // Weather::Air's, as envobject.vert's wind_now
+    float eye[4];
+    float lean[4];
 };
+static_assert(sizeof(PlantPush) == 128, "rt_plant.comp's Params");
 
 struct Tlas {
     Buffer instances, storage, scratch;
@@ -185,6 +195,7 @@ struct State {
     // made again, go back to the free list with the serial of the last commands that could
     // read them, and are written again only once those are done
     struct TextureSlotInfo {
+        VkImageView own = VK_NULL_HANDLE;  // (an array's one layer: a view of ours)
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_UNDEFINED;
@@ -192,7 +203,7 @@ struct State {
         uint32_t slot = 0;
         uint64_t last_scene = 0;
     };
-    std::unordered_map<GLuint, TextureSlotInfo> texture_slots;
+    std::unordered_map<uint64_t, TextureSlotInfo> texture_slots;  // (the texture, << 32 its layer + 1)
     struct FreeSlot {
         uint32_t slot;
         uint64_t serial;
@@ -256,6 +267,7 @@ struct State {
     VkPipeline plant = VK_NULL_HANDLE;
     std::vector<VkAccelerationStructureInstanceKHR> instances;
     size_t static_count = 0;
+    size_t reserved_materials = 0;  // (Reserve: how many more materials than instances there were)
     uint64_t static_generation = 0;
     std::vector<const bool*> instance_built;  // (each instance's BLAS built: those not built yet are left out)
     uint64_t scene = 0;
@@ -271,6 +283,7 @@ struct ShadowPush {
     uint32_t info[4];    // width, height, frame, sun rays | AO rays << 8 | light rays << 16 | the lights' clearance (cm) << 24
     float camera[4];     // xyz the camera, w the ray's start off the surface per unit of distance
     float ao[4];         // x the AO's range, y the time (the draw's: scrolling textures), z the lights' count, w their radius
+    float to_prev[16];   // world to last frame's clip space (all 0: no last frame)
 };
 
 // rt_gi.comp's push constants
@@ -539,6 +552,11 @@ void Shutdown() {
         vkDestroyDescriptorSetLayout(dev, s.textures_layout, NULL);
         s.textures_layout = VK_NULL_HANDLE;
     }
+    for (const auto& t : s.texture_slots) {
+        if (t.second.own != VK_NULL_HANDLE) {
+            vkDestroyImageView(dev, t.second.own, NULL);
+        }
+    }
     s.texture_slots.clear();
     s.free_slots.clear();
     s.next_slot = 0;
@@ -620,7 +638,8 @@ bool Start() {
 
     // Set 0, pushed: the scene, the depth, the raw result, the alpha-tested instances, the
     // penumbras' sizes, the point lights
-    VkDescriptorSetLayoutBinding b[6] = {};
+    // (last frame's finished depth and its raw result: the plants' shade)
+    VkDescriptorSetLayoutBinding b[8] = {};
     b[0].binding = 0;
     b[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     b[1].binding = 1;
@@ -633,13 +652,17 @@ bool Start() {
     b[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     b[5].binding = 5;
     b[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[6].binding = 6;
+    b[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    b[7].binding = 7;
+    b[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     for (VkDescriptorSetLayoutBinding& x : b) {
         x.descriptorCount = 1;
         x.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 6;
+    li.bindingCount = 8;
     li.pBindings = b;
     // Set 1: the texture slots (written as textures get one, while earlier frames run)
     VkDescriptorSetLayoutBinding tb = {};
@@ -734,6 +757,13 @@ bool Start() {
     std::string plant_source;
     if (FindFilePath("Data/GLSL/rt_plant.comp", path, kPathSize, kDataPaths | kModPaths, false) != -1) {
         textFileRead(path, &plant_source);
+        const std::string mark = "//@weather_wind.glsl";
+        const size_t at = plant_source.find(mark);
+        std::string wind_source;
+        if (at != std::string::npos && FindFilePath("Data/GLSL/weather_wind.glsl", path, kPathSize, kDataPaths | kModPaths, false) != -1) {
+            textFileRead(path, &wind_source);
+            plant_source.replace(at, mark.size(), wind_source);
+        }
     }
     VkPushConstantRange plant_range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PlantPush)};
     VkPipelineLayoutCreateInfo plant_li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1092,7 +1122,8 @@ void CompactBuilt(VkCommandBuffer cmd) {
 // The scene's instances (those whose BLAS is built) in the next TLAS, built now; NULL: none
 Tlas* BuildTlas(VkCommandBuffer cmd, Tlas& t) {
     PROFILER_ZONE(g_profiler_ctx, "RT prepare TLAS");
-    std::vector<VkAccelerationStructureInstanceKHR> ready;
+    static std::vector<VkAccelerationStructureInstanceKHR> ready;  // (kept: a megabyte and more, made new each scene)
+    ready.clear();
     ready.reserve(s.instances.size());
     for (size_t i = 0; i < s.instances.size(); ++i) {
         if (*s.instance_built[i]) {
@@ -1150,14 +1181,45 @@ Tlas* BuildTlas(VkCommandBuffer cmd, Tlas& t) {
     return &t;
 }
 
+void FreeSlotView(const State::TextureSlotInfo& t) {
+    if (t.own != VK_NULL_HANDLE) {
+        const VkImageView view = t.own;
+        VkBackend::DeferDestroy([view]() { vkDestroyImageView(VkBackend::Device(), view, NULL); });
+    }
+}
+
+uint32_t FindTextureSlot(GLuint texture, int layer);
+
 // A colour texture's slot in set 1 (written the first time, or when its image was made
 // again); kTextureSlots: none (not a plain 2D texture, or the slots are used up)
-uint32_t TextureSlot(GLuint texture) {
+// (asked for thousands of times a scene for the same few pictures)
+uint32_t TextureSlot(GLuint texture, int layer = -1) {
+    static struct {
+        uint64_t key = 0;
+        uint64_t scene = ~0ull;
+        uint32_t slot = 0;
+    } known[256];
+    const uint64_t key = texture | (uint64_t)(layer + 1) << 32;
+    auto& k = known[(texture * 7u + (uint32_t)(layer + 1)) & 255u];
+    if (k.key != key || k.scene != (uint64_t)s.scene) {
+        const uint32_t slot = FindTextureSlot(texture, layer);
+        if (slot == kTextureSlots) {
+            return slot;  // (may be there in a moment)
+        }
+        k.key = key;
+        k.scene = (uint64_t)s.scene;
+        k.slot = slot;
+    }
+    return k.slot;
+}
+
+uint32_t FindTextureSlot(GLuint texture, int layer) {
     vkgl::ImageInfo info;
-    if (texture == 0 || !vkgl::Image(texture, &info) || info.layers != 1 || info.samples != 1) {
+    if (texture == 0 || !vkgl::Image(texture, &info) || (layer < 0 ? info.layers != 1 : (uint32_t)layer >= info.layers) || info.samples != 1) {
         return kTextureSlots;
     }
-    auto it = s.texture_slots.find(texture);
+    const uint64_t key = texture | (uint64_t)(layer + 1) << 32;
+    auto it = s.texture_slots.find(key);
     if (it != s.texture_slots.end()) {
         const State::TextureSlotInfo& t = it->second;
         if (t.image == info.image && t.view == info.view && t.format == info.format && t.width == info.width && t.height == info.height &&
@@ -1167,6 +1229,7 @@ uint32_t TextureSlot(GLuint texture) {
         }
         // (its image made again: its old slot back, once what reads it now is done)
         s.free_slots.push_back({t.slot, VkBackend::RecordingSerial()});
+        FreeSlotView(t);
         s.texture_slots.erase(it);
     }
     uint32_t slot = kTextureSlots;
@@ -1190,7 +1253,19 @@ uint32_t TextureSlot(GLuint texture) {
         }
         slot = s.next_slot++;
     }
-    VkDescriptorImageInfo image = {s.texture_sampler, info.view, info.layout};
+    VkImageView own = VK_NULL_HANDLE;
+    if (layer >= 0) {
+        VkImageViewCreateInfo v = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        v.image = info.image;
+        v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        v.format = info.format;
+        v.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, info.levels, (uint32_t)layer, 1};
+        if (vkCreateImageView(VkBackend::Device(), &v, NULL, &own) != VK_SUCCESS) {
+            s.free_slots.push_back({slot, 0});
+            return kTextureSlots;
+        }
+    }
+    VkDescriptorImageInfo image = {s.texture_sampler, own != VK_NULL_HANDLE ? own : info.view, info.layout};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = s.textures_set;
     w.dstBinding = 0;
@@ -1200,6 +1275,7 @@ uint32_t TextureSlot(GLuint texture) {
     w.pImageInfo = &image;
     vkUpdateDescriptorSets(VkBackend::Device(), 1, &w, 0, NULL);
     State::TextureSlotInfo t;
+    t.own = own;
     t.image = info.image;
     t.view = info.view;
     t.format = info.format;
@@ -1208,7 +1284,7 @@ uint32_t TextureSlot(GLuint texture) {
     t.levels = info.levels;
     t.slot = slot;
     t.last_scene = s.scene;
-    s.texture_slots[texture] = t;
+    s.texture_slots[key] = t;
     return slot;
 }
 
@@ -1556,6 +1632,7 @@ void Forget() {
     for (auto it = s.texture_slots.begin(); it != s.texture_slots.end();) {
         if (it->second.last_scene + kForgetAfterScenes < s.scene) {
             s.free_slots.push_back({it->second.slot, VkBackend::RecordingSerial()});
+            FreeSlotView(it->second);
             it = s.texture_slots.erase(it);
         } else {
             ++it;
@@ -1663,7 +1740,19 @@ static Material MakeMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint3
         const uint32_t mask = TextureSlot(surface.tint_mask);
         m.tint_mask = mask == kTextureSlots ? kNoTexture : mask;
     }
-    m.emission = surface.emitter ? surface.emission : 0.0f;
+    m.emission = surface.emitter ? surface.emission : surface.land;
+    const auto slot_of = [](GLuint texture, int layer = -1) {
+        const uint32_t got = texture == 0 ? kTextureSlots : TextureSlot(texture, layer);
+        return got == kTextureSlots ? kNoTexture : got;
+    };
+    m.normal_map = slot_of(surface.normal_map);
+    m.kind = (uint32_t)surface.kind | (m.normal_map == kNoTexture ? 0u : (uint32_t)surface.normals << 4);
+    m.weights = slot_of(surface.weights);
+    for (int i = 0; i < 4; ++i) {
+        m.surface[i] = surface.material[i];
+        m.layer[i] = surface.layers[i].slice < 0 ? kNoTexture : slot_of(surface.layers[i].array, surface.layers[i].slice);
+        m.more[i] = surface.more[i];
+    }
     m.tint[0] = surface.tint[0];
     m.tint[1] = surface.tint[1];
     m.tint[2] = surface.tint[2];
@@ -1721,6 +1810,84 @@ void AddMesh(const Model& model, const float t[16], const Surface& surface) {
     s.instance_built.push_back(&b.built);
 }
 
+void Prepare(const Model& model, const Surface& surface, Prepared* out) {
+    static_assert(sizeof(out->instance) == sizeof(VkAccelerationStructureInstanceKHR) && sizeof(out->material) == sizeof(Material), "Prepared");
+    out->ok = false;
+    if (!s.available) return;
+    static const float none[16] = {};
+    const size_t instances = s.instances.size(), materials = s.materials.size();
+    AddMesh(model, none, surface);
+    if (s.instances.size() == instances) return;
+    memcpy(out->instance, &s.instances.back(), sizeof(out->instance));
+    memcpy(out->material, &s.materials.back(), sizeof(out->material));
+    out->built = s.instance_built.back();
+    out->ok = true;
+    s.instances.resize(instances);
+    s.instance_built.resize(instances);
+    s.materials.resize(materials);
+}
+
+size_t Reserve(size_t count) {
+    const size_t first = s.instances.size();
+    s.reserved_materials = s.materials.size() - first;
+    s.instances.resize(first + count);
+    s.instance_built.resize(first + count);
+    s.materials.resize(s.materials.size() + count);
+    return first;
+}
+
+void Put(size_t row, const Prepared& kind, const float t[16], const float* tint, const float* more) {
+    static const bool never = false;
+    if (!kind.ok) {
+        s.instance_built[row] = &never;  // (BuildTlas leaves it out)
+        return;
+    }
+    VkAccelerationStructureInstanceKHR inst;
+    memcpy(&inst, kind.instance, sizeof(inst));
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            inst.transform.matrix[r][c] = t[c * 4 + r];
+        }
+    }
+    const size_t at = row + s.reserved_materials;
+    inst.instanceCustomIndex = (uint32_t)at;
+    s.instances[row] = inst;
+    s.instance_built[row] = kind.built;
+    Material& m = s.materials[at];
+    memcpy(&m, kind.material, sizeof(m));
+    if (tint) memcpy(m.tint, tint, sizeof(m.tint));
+    if (more) memcpy(m.more, more, sizeof(m.more));
+}
+
+int CompareRows(size_t first, size_t count, size_t second) {
+    int wrong = 0;
+    size_t b = second;
+    for (size_t a = first; a < first + count; ++a) {
+        if (!*s.instance_built[a] && s.instances[a].accelerationStructureReference == 0) continue;
+        if (b >= s.instances.size()) {
+            ++wrong;
+            continue;
+        }
+        VkAccelerationStructureInstanceKHR x = s.instances[a], y = s.instances[b];
+        Material m = s.materials[x.instanceCustomIndex], n = s.materials[y.instanceCustomIndex];
+        for (int i = 0; i < 4; ++i) {
+            if (std::fabs(m.more[i] - n.more[i]) <= 1e-5f * std::fabs(n.more[i])) m.more[i] = n.more[i];  // (a scale divided out and in again)
+        }
+        x.instanceCustomIndex = y.instanceCustomIndex = 0;
+        bool same = memcmp(&m, &n, sizeof(Material)) == 0 && memcmp(reinterpret_cast<char*>(&x) + 48, reinterpret_cast<char*>(&y) + 48, 16) == 0;
+        for (int i = 0; i < 12; ++i) {
+            same = same && std::fabs(x.transform.matrix[i / 4][i % 4] - y.transform.matrix[i / 4][i % 4]) < 1e-3f;
+        }
+        wrong += same ? 0 : 1;
+        ++b;
+    }
+    wrong += (int)(s.instances.size() - b);
+    s.materials.resize(s.materials.size() - (s.instances.size() - second));
+    s.instances.resize(second);
+    s.instance_built.resize(second);
+    return wrong;
+}
+
 void AddMeshInstances(const Model& model, const float* transforms, size_t count, const Surface& surface) {
     if (!s.available || count == 0) {
         return;
@@ -1738,7 +1905,7 @@ void AddMeshInstances(const Model& model, const float* transforms, size_t count,
     const bool alpha_tested = surface.alpha_tested;
     VkAccelerationStructureInstanceKHR inst = {};
     inst.instanceCustomIndex = material;
-    inst.mask = surface.grass ? 0x10 : alpha_tested ? 0x02 : surface.emitter ? 0x04 : 0x01;
+    inst.mask = surface.loose ? 0x80 : surface.grass ? 0x10 : alpha_tested ? 0x02 : surface.emitter ? 0x04 : 0x01;
     inst.flags = (alpha_tested || surface.double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
                  (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
     inst.accelerationStructureReference = b.address;
@@ -1768,6 +1935,11 @@ void AddPlant(const void* owner, const Model& model, const PlantPose& pose, cons
         return;
     }
     const bool alpha_tested = surface.alpha_tested;
+    if (surface.kind == Surface::kLeaves) {
+        for (int i = 0; i < 4; ++i) {
+            surface.material[i] = pose.rotation[i];  // (its vertices are in the world, its normals are not)
+        }
+    }
     uint32_t slot = kNoTexture;
     if (!SurfaceSlot(surface, &slot)) {
         return;
@@ -1805,6 +1977,11 @@ void AddPlant(const void* owner, const Model& model, const PlantPose& pose, cons
     w.push.out_positions = b.positions.address;
     w.push.vertices = (uint32_t)b.vertices;
     w.push.waterfall = pose.waterfall ? 1u : 0u;
+    const vec4 bends = Weather::Bends();
+    const float wind[4] = {bends[0], bends[1], bends[2], bends[3]};
+    memcpy(w.push.wind, wind, sizeof(wind));
+    memcpy(w.push.eye, pose.eye, sizeof(pose.eye));
+    memcpy(w.push.lean, pose.lean, sizeof(pose.lean));
     s.plant_work.push_back(w);
     VkAccelerationStructureInstanceKHR inst = {};
     inst.transform.matrix[0][0] = inst.transform.matrix[1][1] = inst.transform.matrix[2][2] = 1.0f;  // (moved to world space)
@@ -1852,9 +2029,12 @@ void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, s
     inst.transform.matrix[0][0] = inst.transform.matrix[1][1] = inst.transform.matrix[2][2] = 1.0f;  // (skinned to world space)
     Surface surface;
     surface.texture = texture;
+    surface.kind = Surface::kBody;
+    surface.material[0] = 0.85f;
     uint32_t slot = kNoTexture;
     SurfaceSlot(surface, &slot);
     inst.instanceCustomIndex = AddMaterial(b.input.address + b.index_offset, b.input.address + b.uv_offset, slot, surface);
+    s.materials[inst.instanceCustomIndex].flags |= kMaterialCharacter;
     inst.mask = 0x01 | 0x08;  // (opaque, and a character: rt_shadow.comp's kCharacter finds one under a pixel)
     inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
     inst.accelerationStructureReference = b.address;
@@ -1886,7 +2066,7 @@ bool NrdPasses() {
     // (#PREPARE: the raw result, the extra image, NRD's seven inputs, GI's raw result and
     // directions, NRD's two inputs for it; #COMPOSITE: the raw result, NRD's three outputs,
     // the mask, GI's two NRD outputs and the two images the colour pass reads)
-    const uint32_t images[2] = {13, 9};
+    const uint32_t images[2] = {14, 9};
     const uint32_t push_sizes[2] = {sizeof(NrdPreparePush), 4 * sizeof(uint32_t)};
     const char* defines[2] = {"#define PREPARE 1\n", "#define COMPOSITE 1\n"};
     const char* names[2] = {"rt_nrd.comp #PREPARE", "rt_nrd.comp #COMPOSITE"};
@@ -2227,8 +2407,8 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     push.params[3] = p.gi_sky_scale;
     push.debug[0] = p.gi_debug;
     push.debug[1] = VkNrd::FrameIndex() & 1u;
-    push.debug[2] = p.gi_rr ? 0u : 1u;  // (NRD's REBLUR reconstructs the other half: checkerboardMode BLACK)
-    push.debug[3] = p.gi_rr ? 1u : 0u;
+    push.debug[2] = (p.gi_rr ? 0u : 1u) | (p.sand ? 2u : 0u);  // (NRD's REBLUR reconstructs the other half: checkerboardMode BLACK)
+    push.debug[3] = (p.gi_rr ? 1u : 0u) | ((uint32_t)(std::max(0.0f, std::min(1.0f, p.snow)) * 255.0f + 0.5f) << 8);
     push.look[0] = std::max(0.0f, p.gi_strength);
     push.look[1] = std::max(0.0f, p.ambient_contrib);
     push.look[2] = std::max(0.0f, p.gi_bounce);
@@ -2278,7 +2458,7 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
     pp.info[1] = p.height;
     pp.info[2] = signals;
     pp.info[3] = VkNrd::FrameIndex() & 1u;
-    const VkImageView prepare_views[13] = {images[0].view,
+    const VkImageView prepare_views[14] = {images[0].view,
                                            images[5].view,
                                            VkNrd::View(VkNrd::kViewZ),
                                            VkNrd::View(VkNrd::kNormalRoughness),
@@ -2290,8 +2470,12 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
                                            gi_raw_view,
                                            gi_dir_view,
                                            VkNrd::View(VkNrd::kGiSh0In),
-                                           VkNrd::View(VkNrd::kGiSh1In)};
-    DispatchImages(cmd, s.nrd[0], s.nrd_layout[0], prepare_views, 13, &pp, sizeof(pp), p.width, p.height);
+                                           VkNrd::View(VkNrd::kGiSh1In),
+                                           VkNrd::View(VkNrd::kSunTranslucency)};
+    {
+        VkBackend::GpuPart time("NRD prepare");
+        DispatchImages(cmd, s.nrd[0], s.nrd_layout[0], prepare_views, 14, &pp, sizeof(pp), p.width, p.height);
+    }
 
     f.width = p.width;
     f.height = p.height;
@@ -2311,7 +2495,7 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
     // (NRD's passes end with a barrier: its outputs ready to read)
     const bool denoised = signals != 0 && VkNrd::Denoise(cmd, f, ring);
 
-    const uint32_t composite_info[4] = {p.width, p.height, denoised ? signals : 0u, 0u};
+    const uint32_t composite_info[4] = {p.width, p.height, denoised ? signals : 0u, p.full_depth_prev != 0 ? 1u : 0u};
     const VkImageView composite_views[9] = {images[0].view,
                                             VkNrd::View(VkNrd::kSunShadow),
                                             VkNrd::View(VkNrd::kLightShadow),
@@ -2321,6 +2505,7 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
                                             VkNrd::View(VkNrd::kGiSh1Out),
                                             gi_sh0_view,
                                             gi_sh1_view};
+    VkBackend::GpuPart time("NRD composite");
     DispatchImages(cmd, s.nrd[1], s.nrd_layout[1], composite_views, 9, composite_info, sizeof(composite_info), p.width, p.height);
     return true;
 }
@@ -2356,6 +2541,9 @@ bool TraceLighting(const LightingPass& p) {
         vkgl::EndExternal(p.depth);
         return false;
     }
+    // (last frame's finished depth: none, this frame's is bound in its place and not read)
+    vkgl::ImageInfo full_depth;
+    const bool plants = p.full_depth_prev != 0 && depth.samples <= 1 && vkgl::BeginExternal(p.full_depth_prev, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, &full_depth);
     // (GI's raw result and directions, what the colour pass reads of it, where it's asked for)
     vkgl::ImageInfo gi_images[4];
     const GLuint gi_names[4] = {p.gi_raw, p.gi_dir, p.gi_sh0, p.gi_sh1};
@@ -2395,16 +2583,23 @@ bool TraceLighting(const LightingPass& p) {
     }
     CompactBuilt(cmd);
     BuildPending(cmd);
-    SkinAndRefit(cmd, &set);
-    DeformAndRefit(cmd, &set);
-    AsBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
-    Tlas* t = BuildTlas(cmd, set);
+    Tlas* t;
+    {
+        VkBackend::GpuPart time("RT scene built");
+        SkinAndRefit(cmd, &set);
+        DeformAndRefit(cmd, &set);
+        AsBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+        t = BuildTlas(cmd, set);
+    }
     bool ok = t != NULL;
     {
         // (logged when the scene changes: a level loaded, meshes coming and going)
         // (not when only characters and plants come and go: they do every second)
         static size_t logged_instances = 0, logged_blases = 0, logged_skinned = 0;
-        if (s.instances.size() != logged_instances || s.blases.size() != logged_blases) {
+        // (at most every ten seconds: on a landscape it changed with every step, and each line is written to the disk at once)
+        static uint64_t logged_scene = 0;
+        if ((s.instances.size() != logged_instances || s.blases.size() != logged_blases) && (logged_scene == 0 || s.scene - logged_scene > 600)) {
+            logged_scene = s.scene;
             logged_instances = s.instances.size();
             logged_blases = s.blases.size();
             logged_skinned = s.skinned.size();
@@ -2469,8 +2664,10 @@ bool TraceLighting(const LightingPass& p) {
         VkDescriptorBufferInfo alpha_info = {t->materials.buffer, 0, VK_WHOLE_SIZE};
         VkDescriptorImageInfo extra_info = {VK_NULL_HANDLE, images[5].view, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorBufferInfo lights_info = {t->lights.buffer, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet w[6] = {};
-        for (int i = 0; i < 6; ++i) {
+        VkDescriptorImageInfo full_info = {s.sampler, plants ? full_depth.view : depth.view, plants ? full_depth.layout : depth.layout};
+        VkDescriptorImageInfo prev_info = {VK_NULL_HANDLE, images[1].view, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w[8] = {};
+        for (int i = 0; i < 8; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstBinding = (uint32_t)i;
             w[i].descriptorCount = 1;
@@ -2479,6 +2676,10 @@ bool TraceLighting(const LightingPass& p) {
         w[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         w[1].pImageInfo = &depth_info;
+        w[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[6].pImageInfo = &full_info;
+        w[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[7].pImageInfo = &prev_info;
         w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[2].pImageInfo = &mask_info;
         w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2487,7 +2688,7 @@ bool TraceLighting(const LightingPass& p) {
         w[4].pImageInfo = &extra_info;
         w[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[5].pBufferInfo = &lights_info;
-        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 6, w);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 8, w);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 1, 1, &s.textures_set, 0, NULL);
         ShadowPush push = {};
         memcpy(push.inv_view_proj, p.inv_view_proj, sizeof(push.inv_view_proj));
@@ -2506,22 +2707,25 @@ bool TraceLighting(const LightingPass& p) {
         push.camera[1] = p.camera[1];
         push.camera[2] = p.camera[2];
         push.camera[3] = p.bias;
-        push.ao[0] = p.ao_range;
+        push.ao[0] = p.sand ? -p.ao_range : p.ao_range;  // (its sign: LightingPass::sand)
         push.ao[1] = p.time;
         push.ao[2] = (float)light_count;
         push.ao[3] = std::max(0.0f, p.light_size);
+        if (plants) {
+            memcpy(push.to_prev, p.to_prev, sizeof(push.to_prev));
+        }
         vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         {
-            PROFILER_GPU_ZONE(g_profiler_ctx, "RT shadows");
+            VkBackend::GpuPart time("RT shadows");
             vkCmdDispatch(cmd, (p.width + 7) / 8, (p.height + 7) / 8, 1);
         }
         // GI, where it's asked for (NRD denoises it: no NRD, no GI)
-        PROFILER_GPU_ZONE(g_profiler_ctx, "RT GI");
+        VkBackend::GpuPart time("RT GI");
         gi_traced = gi_begun && (p.gi_rr || (p.nrd && p.denoise && VkNrd::Available())) &&
                     TraceGi(cmd, p, t, depth, gi_images[0], gi_images[1], light_count);
     }
     // NRD's denoisers where they're there (and asked for), else ours
-    PROFILER_GPU_ZONE(g_profiler_ctx, "RT denoise");
+    VkBackend::GpuPart time("RT denoise");
     s.gi_drawn = false;
     if (ok && DenoiseNrd(cmd, p, images, ring, gi_traced && !p.gi_rr ? gi_images : NULL)) {
         s.gi_drawn = gi_traced;
@@ -2575,6 +2779,9 @@ bool TraceLighting(const LightingPass& p) {
         for (int i = 0; i < 4; ++i) {
             vkgl::EndExternal(gi_names[i]);
         }
+    }
+    if (plants) {
+        vkgl::EndExternal(p.full_depth_prev);
     }
     vkgl::EndExternal(p.depth);
     return ok;
