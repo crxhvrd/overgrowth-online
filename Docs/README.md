@@ -10,8 +10,10 @@
 | [Generated maps](Generated-Maps.md) | Arenas and landscapes, how they are made, and how everyone gets the same one |
 | [Weather and seasons](Weather-and-Seasons.md) | Fronts, rain, storms, fog, snow, the year, the moon and the wind |
 | [Water and ground](Water-and-Ground.md) | Lakes, rivers, the sea and ice; sand, mud, snow and grass that give way |
+| [Characters](Characters.md) | Fur: how it works, each race's own, notes for authors |
 | [The Insane difficulty](Insane-AI.md) | How the new enemies decide, and what can be switched off |
 | [Controllers](Controllers.md) | Buttons, vibration, adaptive triggers, and the script functions |
+| [Mods](Mods.md) | Workshop mods alone and online, tested mods, notes for authors |
 | [Building levels together](Building-Levels.md) | Several people in one editor |
 | [Rendering](Rendering.md) | The new renderer compared to the original |
 | [Networking](Networking.md) | How online play works, compared to Wolfire's prototype |

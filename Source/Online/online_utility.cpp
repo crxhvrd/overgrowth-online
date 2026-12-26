@@ -24,6 +24,7 @@
 #include <Main/engine.h>
 #include <Internal/config.h>
 #include <Internal/filesystem.h>
+#include <Internal/mod_guard.h>
 #include <Compat/fileio.h>
 #include <algorithm>
 #include <map>
@@ -46,6 +47,27 @@ bool OnlineUtility::IsSafeAssetPath(const std::string& path) {
         // tree (a character path goes into a script: no quote, no backslash)
         bool ok = c >= 32 && c < 127 && c != '"' && c != '\\' && c != ':' && c != '<' && c != '>' && c != '|' && c != '?' && c != '*';
         if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A sound another machine names that isn't here is left out: the game's own way is an error window, and a group that can't load
+bool OnlineUtility::IsSound(const std::string& path) {
+    return IsSafeAssetPath(path) && FileExistsCached(path, kDataPaths | kModPaths);
+}
+
+bool OnlineUtility::IsSoundGroup(const std::string& path) {
+    return path.size() > 4 && path.compare(path.size() - 4, 4, ".xml") == 0 && IsSound(path) && IsSound(path.substr(0, path.size() - 4) + "_1.wav");
+}
+
+bool OnlineUtility::IsVoiceName(const std::string& name) {
+    if (name.empty() || name.size() > 64) {
+        return false;
+    }
+    for (char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
             return false;
         }
     }
@@ -113,11 +135,9 @@ std::string OnlineUtility::GetActiveModsString() {
     vector<std::string> entries;
     for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
         if (CountsOnline(mod)) {
-            if (mod->SupportsOnline()) {
-                entries.push_back(mod->id.str());
-            } else {
-                entries.push_back("[" + mod->id.str() + "]");
-            }
+            // (and its files' digest: another version of a map is another map)
+            const std::string entry = mod->id.str() + "#" + ModGuard::ContentDigest(*mod);
+            entries.push_back(mod->SupportsOnline() ? entry : "[" + entry + "]");
         }
     }
     std::sort(entries.begin(), entries.end());
@@ -133,12 +153,12 @@ std::string OnlineUtility::GetActiveModsString() {
 }
 
 // A field of a mods list: no line breaks or tabs (the browser's rows use them),
-// no '|' (the list's), not too long, and not cut inside a UTF-8 character
+// no '|' or '^' (the list's), not too long, and not cut inside a UTF-8 character
 static std::string ModsListField(const std::string& text) {
     const size_t kMaxBytes = 48;
     std::string field;
     for (unsigned char c : text) {
-        field += c < 0x20 || c == 0x7f || c == '|' ? ' ' : (char)c;
+        field += c < 0x20 || c == 0x7f || c == '|' || c == '^' ? ' ' : (char)c;
     }
     if (field.size() > kMaxBytes) {
         size_t end = kMaxBytes;
@@ -150,6 +170,11 @@ static std::string ModsListField(const std::string& text) {
     return field;
 }
 
+// (a digest or a Workshop page's number, from anyone: nothing but what one is made of)
+static std::string PlainField(const std::string& text, const char* allowed, size_t max_length) {
+    return text.size() <= max_length && text.find_first_not_of(allowed) == std::string::npos ? text : "";
+}
+
 static void AddModName(std::string* names, const std::string& name) {
     *names += (names->empty() ? "" : "|") + name;
 }
@@ -158,7 +183,8 @@ std::vector<OnlineUtility::LocalMod> OnlineUtility::GetLocalMods() {
     vector<LocalMod> mods;
     for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
         if (!mod->IsCore() && mod->id.str() != "com-wolfire-machine-translations") {
-            mods.push_back({mod->id.str(), mod->name.str(), CountsOnline(mod)});
+            const bool active = CountsOnline(mod);
+            mods.push_back({mod->id.str(), mod->name.str(), active, active ? ModGuard::ContentDigest(*mod) : "", mod->WorkshopID()});
         }
     }
     return mods;
@@ -171,6 +197,9 @@ std::string OnlineUtility::MakeModsList(vector<LocalMod> mods, size_t max_bytes)
     std::string list;
     for (size_t i = 0; i < mods.size(); ++i) {
         std::string entry = ModsListField(mods[i].id) + "=" + ModsListField(mods[i].name);
+        if (!mods[i].digest.empty() || !mods[i].workshop.empty()) {
+            entry += "^" + mods[i].digest + "^" + mods[i].workshop;
+        }
         if (list.size() + entry.size() + 8 > max_bytes) {  // (and room for what didn't fit)
             AddModName(&list, "+" + std::to_string(mods.size() - i));
             break;
@@ -210,6 +239,14 @@ OnlineUtility::ModDifference OnlineUtility::CompareMods(const std::string& list,
             more = atoi(entry.c_str() + 1);
             continue;
         }
+        std::string digest, workshop;
+        const size_t extra = entry.find('^');
+        if (extra != std::string::npos) {
+            const size_t next = entry.find('^', extra + 1);
+            digest = PlainField(entry.substr(extra + 1, next == std::string::npos ? next : next - extra - 1), "0123456789abcdef", 16);
+            workshop = next == std::string::npos ? "" : PlainField(entry.substr(next + 1), "0123456789", 20);
+            entry.resize(extra);
+        }
         size_t equals = entry.find('=');
         std::string id = ModsListField(entry.substr(0, equals));
         std::string name = equals == std::string::npos ? "" : ModsListField(entry.substr(equals + 1));
@@ -225,8 +262,16 @@ OnlineUtility::ModDifference OnlineUtility::CompareMods(const std::string& list,
         auto it = here.find(id);
         if (it == here.end()) {
             AddModName(&difference.install, name);
+            if (!workshop.empty()) {
+                AddModName(&difference.pages, workshop + "=" + name);
+            }
         } else if (!it->second->active) {
             AddModName(&difference.enable, it->second->name.empty() ? name : ModsListField(it->second->name));
+        } else if (!digest.empty() && !it->second->digest.empty() && digest != it->second->digest) {
+            AddModName(&difference.update, name);
+            if (!workshop.empty()) {
+                AddModName(&difference.pages, workshop + "=" + name);
+            }
         }
     }
 
@@ -240,6 +285,23 @@ OnlineUtility::ModDifference OnlineUtility::CompareMods(const std::string& list,
         }
     }
     return difference;
+}
+
+std::string OnlineUtility::Explain(const ModDifference& difference) {
+    std::string text;
+    const auto say = [&text](const char* what, std::string names) {
+        if (!names.empty()) {
+            for (size_t at = 0; (at = names.find('|', at)) != std::string::npos; at += 2) {
+                names.replace(at, 1, ", ");
+            }
+            text += std::string(text.empty() ? "" : "\n") + what + names;
+        }
+    };
+    say("Get: ", difference.install);
+    say("Another version than the host's: ", difference.update);
+    say("Turn on: ", difference.enable);
+    say("Turn off: ", difference.disable);
+    return text;
 }
 
 // Overgrowth Online: the version of the package, Data/version.txt (scripts and data may change
@@ -324,7 +386,7 @@ std::string OnlineUtility::GetActiveIncompatibleModsString() {
                 modlist << ", ";
             }
             active_mods = true;
-            modlist << "\"" << mod->id << "\"";
+            modlist << (mod->name.str().empty() ? mod->id.str() : mod->name.str());
         }
     }
 

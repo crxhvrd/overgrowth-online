@@ -17,7 +17,7 @@ if not "%1"=="" exit /b 0
 cl %FLAGS% /Fobin\land\ land_main.cpp %GEN%\land_check.cpp %GEN%\land_cover.cpp %GEN%\land_ground.cpp %GEN%\land_level.cpp %GEN%\land_look.cpp %GEN%\land_places.cpp %GEN%\land_terrain.cpp %GEN%\land_forms.cpp %GEN%\land_trees.cpp %GEN%\land_uneven.cpp %GEN%\land_view.cpp %GEN%\map_random.cpp %GEN%\map_png.cpp /Febin\landgen.exe || exit /b 1
 if not "%1"=="" exit /b 0
 :trees
-cl %FLAGS% trees_main.cpp %GEN%\tree_baker.cpp %GEN%\plant_baker.cpp /Febin\trees.exe || exit /b 1
+cl %FLAGS% trees_main.cpp %GEN%\tree_baker.cpp %GEN%\bark.cpp %GEN%\card_baker.cpp %GEN%\plant_baker.cpp /Febin\trees.exe || exit /b 1
 exit /b 0
 :forms
 if not exist bin\forms mkdir bin\forms

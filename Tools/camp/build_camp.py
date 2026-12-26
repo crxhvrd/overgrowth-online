@@ -124,9 +124,9 @@ class Camp:
             out = lambda m: (r + m * math.sin(turn), f + m * math.cos(turn))
             deg = math.degrees(turn)
             if what == "log":
-                self.prop(TREES + "small_evergreen_log_rotting.xml", *out(.05), deg + 90, (.2, .33, .33), into=.03)
+                self.prop("Data/Objects/Forest/small_evergreen_log_rotting.xml", *out(.05), deg + 90, (.2, .33, .33), into=.03)
             elif what == "stump":
-                self.prop(TREES + "small_evergreen_log_rotting.xml", *out(.05), deg + 90, (.11, .27, .27), into=.03)
+                self.prop("Data/Objects/Forest/small_evergreen_log_rotting.xml", *out(.05), deg + 90, (.11, .27, .27), into=.03)
             elif what == "rug":
                 self.rug("thick_tan_rug.xml", r, f, deg + 90, (1.5, .3, 1.), .6)
             elif what == "hide":
@@ -207,7 +207,7 @@ def main():
         if "invisibleblock" in path:
             continue
         if "_water.xml" not in path and "_brook" not in path:
-            tree = "/Forest/" in path
+            tree = "/Forest/" in path and "_mossy." not in path and "_rotting." not in path
             small = not tree and "Rocks" not in path and "Cliff" not in path
             key = f"{at[0]:.0f} {at[2]:.0f} {small}"
             if key != last[0]:

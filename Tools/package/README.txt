@@ -59,17 +59,20 @@ VULKAN
   Settings > Screen > Renderer switches between Vulkan (the default) and
   OpenGL (restart the game after changing it). Vulkan needs a graphics
   card and driver with Vulkan 1.3. If it can't start, or the game
-  dies while it starts, the next start uses OpenGL again. The first time a
+  dies while it starts, the game uses OpenGL for one session and then
+  tries Vulkan again; after two failures in a row it stays on OpenGL. If
+  0.60.0 moved you to OpenGL, choose Vulkan there again. The first time a
   level is loaded with Vulkan its shaders are compiled, which adds a few
   seconds; later loads use the saved results.
 
 MODS
-  Other mods are not guaranteed to work online. The Multiplayer menu opens
-  only when every enabled mod declares online support; most Workshop mods
-  don't, so disable them to play online. Everyone in a game needs the same
-  mods, in the same versions: the server browser shows each game's mods and
-  what you'd have to change to join. Mods that replace the character scripts
-  (aschar.as, enemycontrol.as) break online play.
+  Mods for the original game work, from the Steam Workshop or a folder.
+  Maps, characters, weapons and items work online too, when everyone has
+  the same ones in the same versions; the server browser shows what you
+  would have to change to join. Mods with their own fighting scripts bring
+  back the original fighting while they are on, and only work alone: the
+  Multiplayer menu names the ones to turn off. If the game doesn't finish
+  loading with mods on, the next start offers to leave them off.
 
 UNINSTALL
   Close Overgrowth and run uninstall.bat. Steam's "Verify integrity of game

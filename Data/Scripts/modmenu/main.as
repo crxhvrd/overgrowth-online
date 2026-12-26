@@ -698,7 +698,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
     FontSetup font;
 
     if(ModCanActivate(mod_id)) {
-        description = ModGetDescription(mod_id);
+        // (Overgrowth Online: first what a mod for the original game changes in this one)
+        description = ModGetEffects(mod_id) + ModGetDescription(mod_id);
         font = description_font;
     }else{
         string collision_mod_name = GetModNameWithID(ModGetID(mod_id));

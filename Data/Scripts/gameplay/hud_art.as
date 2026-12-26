@@ -266,31 +266,35 @@ void HudDrawTags(MovementObject@ player, int player_id) {
     hud_part = hud_tag_size;
     float u = HudU();
     vec3 from = player !is null ? player.position : hud_cam_pos;
-    hud_cursor = 0;
+    float farthest = max(kNameFar, hud_tag_range);
 
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-        MovementObject@ char = ReadCharacter(i);
-        int id = char.GetID();
-        if(char.static_char) continue;
-        HudGauge@ g = HudCharFor(char).gauge;
-        if(id == player_id) continue;
+    for(int i = 0, len = int(hud_now.length()); i < len; ++i) {
+        HudChar@ rec = hud_now[i];
+        if(rec is null || rec.id == player_id) continue;
+        float dist = distance(hud_now_pos[i], from);
+        if(dist > farthest) continue;
+        int id = rec.id;
         bool named = MPIsPlayer(id);
-        bool ally = player !is null && player.OnSameTeam(char);
+        bool ally = rec.ally;
         if(ally && !named && !hud_tag_allies) continue;
 
-        float far = named ? max(kNameFar, hud_tag_range) : hud_tag_range;
-        float dist = distance(char.position, from);
+        float far = named ? farthest : hud_tag_range;
+        MovementObject@ char = ReadCharacter(i);
         if(dist > far || (named && !char.visible)) continue;
 
         vec3 head = char.rigged_object().GetAvgIKChainPos("head") + vec3(0.0f, 0.45f, 0.0f);
         vec2 s;
         if(!HudProject(head, s)) continue;
-        bool hidden = distance(col.GetRayCollision(hud_cam_pos, head), head) > 0.6f;  // behind something
+        if(the_time >= rec.sight_next || the_time < rec.sight_next - 1.0f) {
+            rec.sight_next = the_time + 0.06f + 0.004f * (id % 10);
+            rec.hidden = distance(col.GetRayCollision(hud_cam_pos, head), head) > 0.6f;  // behind something
+        }
+        bool hidden = rec.hidden;
         if(hidden && !named) continue;
 
-        bool awake = char.GetIntVar("knocked_out") == _awake;
+        bool awake = rec.ko == _awake;
         float a = min(1.0f, (far - dist) / (far * 0.3f)) * (awake ? 1.0f : 0.5f) * (hidden ? 0.6f : 1.0f);
-        vec3 color = HudColorOf(char, player);
+        vec3 color = rec.color;
         bool barred = awake && !hidden;
         float w = 78.0f * u, h = 7.0f * u;
         vec2 bar(s.x - w * 0.5f + 8.0f * u, s.y - 4.0f * u);
@@ -299,11 +303,11 @@ void HudDrawTags(MovementObject@ player, int player_id) {
         float face = 25.0f * u;
         HudPicLit(HudSpeciesArt(char), barred ? vec2(bar.x - 15.0f * u, bar.y + 4.0f * u) : s, face, HudMix(color, kArtBone, 0.25f), a);
         if(barred) {
-            HudHealthBar(bar, w, h, 2.5f * u, char.GetFloatVar("temp_health"), char.GetFloatVar("permanent_health"), g, a, false);
+            HudHealthBar(bar, w, h, 2.5f * u, rec.temp, char.GetFloatVar("permanent_health"), rec.gauge, a, false);
             int most = char.GetIntVar("max_ko_shield");
             if(most > 0) {
                 float gap = 1.5f * u, size = min(16.0f * u, (w - gap * (most - 1)) / most);
-                HudShields(bar + vec2(-1.0f * u, h + 11.0f * u), size, gap, char.GetIntVar("ko_shield"), most, g, a);
+                HudShields(bar + vec2(-1.0f * u, h + 11.0f * u), size, gap, rec.gauge.shields, most, rec.gauge, a);
             }
         }
 
@@ -325,13 +329,16 @@ void HudDrawThreats(MovementObject@ player, int player_id) {
     if(player is null) return;
     float u = HudU();
 
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-        MovementObject@ char = ReadCharacter(i);
-        if(char.GetID() == player_id || char.static_char || player.OnSameTeam(char) || char.GetIntVar("knocked_out") != _awake) continue;
+    vec3 from = player.position;
 
-        vec3 d = char.position - player.position;
+    for(int i = 0, len = int(hud_now.length()); i < len; ++i) {
+        HudChar@ rec = hud_now[i];
+        if(rec is null || rec.ally || rec.id == player_id || rec.ko != _awake) continue;
+
+        vec3 d = hud_now_pos[i] - from;
         float dist = length(d);
         if(dist > 10.0f) continue;
+        MovementObject@ char = ReadCharacter(i);
         bool attacking = char.GetIntVar("state") == kHudAttackState && char.GetIntVar("target_id") == player_id;
         bool coming = dist < 7.0f && dot(char.velocity, normalize(d) * -1.0f) > 3.0f;
         vec2 s;
@@ -405,21 +412,21 @@ void HudDrawMinimap(MovementObject@ player, int player_id) {
         }
     }
 
+    uint down = HudCol(kArtBone * 0.6f, 0.6f), rim = HudCol(kArtInk, 0.9f);
+
     for(int pass = 0; pass < 2; ++pass) {  // (those standing over those down)
-        for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
-            MovementObject@ char = ReadCharacter(i);
-            if(char.GetID() == player_id || char.static_char) continue;
-            bool awake = char.GetIntVar("knocked_out") == _awake;
-            if(awake != (pass == 1)) continue;
-            vec3 rel = char.position - origin;
+        for(int i = 0, len = int(hud_now.length()); i < len; ++i) {
+            HudChar@ rec = hud_now[i];
+            if(rec is null || rec.id == player_id || (rec.ko == _awake) != (pass == 1)) continue;
+            vec3 rel = hud_now_pos[i] - origin;
             vec2 m(dot(rel, right), -dot(rel, fwd));
             if(length(m) > hud_map_range) continue;
             vec2 p = c + m * scale;
-            if(!awake) {
-                ImDrawList_AddCircleFilled(p, 2.0f * dot_size, HudCol(kArtBone * 0.6f, 0.6f), 8);
+            if(pass == 0) {
+                ImDrawList_AddCircleFilled(p, 2.0f * dot_size, down, 8);
             } else {
-                ImDrawList_AddCircleFilled(p, 5.0f * dot_size, HudCol(kArtInk, 0.9f), 14);
-                ImDrawList_AddCircleFilled(p, 3.7f * dot_size, HudCol(HudColorOf(char, player), 1.0f), 12);
+                ImDrawList_AddCircleFilled(p, 5.0f * dot_size, rim, 14);
+                ImDrawList_AddCircleFilled(p, 3.7f * dot_size, rec.dot, 12);
             }
         }
     }

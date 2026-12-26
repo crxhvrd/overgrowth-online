@@ -50,7 +50,7 @@ int Attachment::Load(const string& path, uint32_t load_flags) {
 
         TiXmlHandle h_doc(&doc);
         TiXmlHandle h_root = h_doc.FirstChildElement();
-        TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+        TiXmlElement* field = h_root.FirstChildElement().ToElement();
         for (; field; field = field->NextSiblingElement()) {
             string field_str(field->Value());
             if (field_str == "anim") {

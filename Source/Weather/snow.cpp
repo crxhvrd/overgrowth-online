@@ -115,7 +115,9 @@ void SnowGround::FindRoofs(SceneGraph* scenegraph, const vec3& eye) {
             if (eo->obj_file.find("camp/fire_wood_hot") != std::string::npos) {
                 fires_.push_back(eo->GetTranslation());
             }
-            if (eo->bullet_object_ == NULL || eo->sphere_radius_ < 0.5f || eo->obj_file.find("Forest/") != std::string::npos) {
+            // (Forest/: the trees; but the fallen logs and stumps there lie under the snow like rocks do)
+            const bool tree = eo->obj_file.find("Forest/") != std::string::npos && eo->obj_file.find("_mossy.") == std::string::npos && eo->obj_file.find("_rotting.") == std::string::npos;
+            if (eo->bullet_object_ == NULL || eo->sphere_radius_ < 0.5f || tree) {
                 continue;
             }
             const Model& model = Models::Instance()->GetModel(eo->model_id_);
@@ -240,6 +242,15 @@ void SnowGround::Cover(int x0, int z0, int x1, int z1, float place, Place* place
                 p.top = p.land = std::max(p.land, ice);
                 continue;
             }
+            // (a brook runs on in winter: what falls into it is gone, and it lies the thinner the nearer the water. It lay on its bed as on
+            // dry land, higher than the water, which came out in one's footprints, user 12-25)
+            float lies = 1.0f;
+            if (p.land > kNoLand) {
+                const float bx = (x + 0.5f) * place, bz = (z + 0.5f) * place, level = Water::Brook(bx, bz);
+                if (level > kNoLand) {
+                    p.gets = lies = Smooth(0.01f, 0.20f, p.land - level + 0.035f * std::sin(bx * 2.3f + 1.4f * std::sin(bz * 1.7f)));
+                }
+            }
             if (roof_state_ != 2 || p.land <= kNoLand) {
                 continue;
             }
@@ -258,7 +269,7 @@ void SnowGround::Cover(int x0, int z0, int x1, int z1, float place, Place* place
                 gets += part * r.gets;
                 top += part * std::max(p.land, r.top);
             }
-            p.gets = gets;
+            p.gets = gets * lies;
             p.top = top;
         }
     }
@@ -674,6 +685,14 @@ void SnowGround::Update(SceneGraph* scenegraph, const Falling& over, const vec3&
         return;
     }
     eye_ = eye;
+    if (water_ != Water::Found()) {
+        water_ = Water::Found();  // (where the brooks are is known now)
+        if (ready_ || coming_) {
+            only_ice_ = false;
+            near_left_ = kSide;
+            far_left_ = kFarSide;
+        }
+    }
     if (ice_ != Water::IceState()) {
         ice_ = Water::IceState();
         if (ready_ || coming_) {

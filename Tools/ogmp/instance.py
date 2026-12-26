@@ -54,6 +54,16 @@ DEFAULT_KEYS = {
     "vsync": "0",
     "skip_loading_pause": "true",
     "aio_debug_log": "true",
+    # One clear noon for every test (the config they start from may hold a storm: its lightning turns a
+    # picture white). A weather test sets its own
+    "ow_random": "false",
+    "ow_kept": "0",
+    "ow_changes": "0",
+    "ow_kind": "6",
+    "ow_time_on": "true",
+    "ow_hour": "12",
+    "ow_year_on": "false",
+    "ow_year_runs": "false",
 }
 
 

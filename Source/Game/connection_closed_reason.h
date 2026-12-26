@@ -79,7 +79,7 @@ class ConnectionClosedReasonUtil {
             case ConnectionClosedReason::SERVER_OUTDATED:
                 return "The host's Overgrowth Online is older than yours. You both need the same version to play together.";
             case ConnectionClosedReason::MOD_MISMATCH:
-                return "You are not using the same mods the host is! The host has received a full list of expected mods!";
+                return "Everyone in a game needs the same mods on, in the same version. The host has just been told which ones differ.";
 
             default:
                 LOGE << "Unspecified error code in ConnectionClosedReason::GetErrorMessage: " + std::to_string(static_cast<int>(reason)) << std::endl;

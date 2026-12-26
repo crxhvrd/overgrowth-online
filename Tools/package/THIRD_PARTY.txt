@@ -71,3 +71,7 @@ The night sky's pictures (Data/Textures/OvergrowthOnline/night_*.png) are made f
 "Deep Star Maps 2020", https://svs.gsfc.nasa.gov/4851 (public domain).
 Credit: NASA/Goddard Space Flight Center Scientific Visualization Studio.
 Gaia DR2: ESA/Gaia/DPAC.
+
+The pictures of the ground and of bark (Data/Textures/OvergrowthOnline/ground, .../bark)
+are made from scans by
+Poly Haven, https://polyhaven.com (CC0, free for any use).

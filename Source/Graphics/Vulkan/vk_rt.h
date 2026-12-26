@@ -56,6 +56,7 @@ struct Surface {
     } layers[4];
     float material[4] = {0.8f, 0.0f, 0.04f, 0.0f};  // roughness, metalness, reflectance; leaves: the turn (a quaternion) not in their transform; grass: height, how much brighter, 1 a plant
     float more[4] = {0.0f, 0.0f, 0.0f, 0.0f};       // layers: their sizes; leaves: their season; grass: its average colour, how much of the ground's it takes
+    GLuint scan = 0;                                // a rock laid with a scan (pbr_material.h's BindRockScan): its colour
     float land = 0.0f;                              // grass: 1 / how wide the land is
 };
 
@@ -144,6 +145,9 @@ struct LightingPass {
     // NRD's matrices (VkNrd::Frame); its history starting over
     bool nrd = false;
     bool nrd_reset = false;
+    // AO and GI at half the size each way (HalfLightAvailable; `nrd` alone, no Ray Reconstruction): AO's raw result at
+    // that size (RGBA32F storage; 0: they're traced at the scene's). gi_raw and gi_dir are that size too then
+    GLuint half_raw = 0;
     // Global illumination (rt_gi.comp, its radiance cache; denoised by NRD's REBLUR, as
     // spherical harmonics so the colour pass resolves it with its own normals): the raw
     // result (RGBA16F storage: radiance, hit distance; the ray's direction), what the colour
@@ -193,6 +197,9 @@ struct LightingPass {
 };
 // NRD is there to denoise with (built with it, NRD.dll beside the game, the device able)
 bool NrdAvailable();
+// ... and what AO (and GI: `gi`) at half size need of it (LightingPass::half_raw), for a depth of one sample or several; made the
+// first time they're asked for
+bool HalfLightAvailable(bool gi, bool msaa);
 // This scene's GI was traced and denoised into LightingPass::gi_sh0 and gi_sh1
 bool GiTraced();
 

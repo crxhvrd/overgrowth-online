@@ -22,6 +22,7 @@
 //-----------------------------------------------------------------------------
 #include "scriptfile.h"
 
+#include <Internal/mod_guard.h>
 #include <Internal/error.h>
 #include <Internal/filesystem.h>
 #include <Internal/stopwatch.h>
@@ -187,7 +188,30 @@ static std::string ReadScriptFile(const Path& path) {
     return script;
 }
 
-static void UpdateFile(const ScriptFile* parent_script_file, ScriptFile& file, const std::string& source, const Path& path) {
+// Overgrowth Online: one file may be in several sets of scripts, with other includes in each (mod_guard.h)
+static std::string FileKey(const Path& path, int set) {
+    return path.GetFullPathStr() + "|" + std::to_string(set);
+}
+
+static ScriptFile* FindLoaded(const Path& path) {
+    ScriptFileMap& file_map = ScriptFileCache::Instance()->files;
+    ScriptFileMap::iterator iter = file_map.find(FileKey(path, ModGuard::SetFor(path.GetOriginalPathStr())));
+    for (int set = 0; set <= ModGuard::kPure && iter == file_map.end(); ++set) {  // (the mods changed since)
+        iter = file_map.find(FileKey(path, set));
+    }
+    return iter == file_map.end() ? NULL : &iter->second;
+}
+
+static int64_t LatestModification(const ScriptFile& file) {
+    int64_t latest_modification = 0;
+    for (const auto& dependency : file.dependencies) {
+        latest_modification = max(latest_modification, GetDateModifiedInt64(dependency.path));
+    }
+    return latest_modification;
+}
+
+static void UpdateFile(const ScriptFile* parent_script_file, ScriptFile& file, const std::string& source, const Path& path, int set) {
+    file.set = set;
     file.parent = parent_script_file;
     file.unexpanded_contents = source;
     file.contents = source;
@@ -206,27 +230,27 @@ static void UpdateFile(const ScriptFile* parent_script_file, ScriptFile& file, c
     }
 }
 
-static const ScriptFile* GetScriptFileRecursive(const ScriptFile* parent_script_file, const Path& path) {
+static const ScriptFile* GetScriptFileRecursive(const ScriptFile* parent_script_file, const Path& path, int set) {
     // Look in script file cache for desired script file
     ScriptFileMap& file_map = ScriptFileCache::Instance()->files;
     ScriptFileMap::iterator iter;
-    iter = file_map.find(path.GetFullPathStr());
-    ModID modsource;
+    const std::string key = FileKey(path, set);
+    iter = file_map.find(key);
     if (iter == file_map.end()) {
         // Desired script file not found, so load it
         std::string source = ReadScriptFile(path);
         if (!source.empty()) {
-            ScriptFile& file = file_map[path.GetFullPathStr()];
-            UpdateFile(parent_script_file, file, source, path);
+            ScriptFile& file = file_map[key];
+            UpdateFile(parent_script_file, file, source, path, set);
             return &file;
         }
     } else {
         // Script file found -- make sure it hasn't changed
         ScriptFile& script_file = (*iter).second;
-        if (ScriptFileUtil::DetectScriptFileChanged(path)) {
+        if (LatestModification(script_file) > script_file.latest_modification) {
             std::string source = ReadScriptFile(path);
             if (!source.empty()) {
-                UpdateFile(parent_script_file, script_file, source, path);
+                UpdateFile(parent_script_file, script_file, source, path, set);
                 return &script_file;
             }
         } else {
@@ -322,14 +346,14 @@ void ScriptFile::ExpandIncludePaths() {
         // If include file has not already been added, then replace #include
         // directive with contents of included file. Otherwise, just remove
         // the directive.
-        Path include_path = FindFilePath(path, kDataPaths | kModPaths);
+        Path include_path = ModGuard::FindScript(path, (ModGuard::ScriptSet)set);
         if (disabled_include == false && !AlreadyAddedIncludeFileInParentHierarchy(this, include_path) && !AlreadyAddedIncludeFile(include_path)) {
             dependencies.resize(dependencies.size() + 1);
             dependencies.back().path = include_path;
             if (include_path.isValid()) {
                 dependencies.back().modified = GetDateModifiedInt64(include_path.GetFullPath());
 
-                std::string new_script = GetScriptFileRecursive(this, include_path)->unexpanded_contents;
+                std::string new_script = GetScriptFileRecursive(this, include_path, set)->unexpanded_contents;
 
                 if (config["dump_include_scripts"].toBool()) {
                     new_script =
@@ -363,39 +387,22 @@ LineFile ScriptFile::GetCorrectedLine(unsigned line) const {
 }
 
 bool ScriptFileUtil::DetectScriptFileChanged(const Path& path) {
-    ScriptFileMap& file_map = ScriptFileCache::Instance()->files;
-    ScriptFileMap::iterator iter;
-    iter = file_map.find(path.GetFullPathStr());
-    if (iter == file_map.end()) {
-        return true;
-    } else {
-        ScriptFile& file = (*iter).second;
-        return GetLatestModification(path) > file.latest_modification;
-    }
+    const ScriptFile* file = FindLoaded(path);
+    return file == NULL || LatestModification(*file) > file->latest_modification;
 }
 
 int64_t ScriptFileUtil::GetLatestModification(const Path& path) {
     PROFILER_ZONE(g_profiler_ctx, "GetLatestModification");
-    ScriptFileMap& file_map = ScriptFileCache::Instance()->files;
-    ScriptFileMap::iterator iter;
-    iter = file_map.find(path.GetFullPathStr());
-    if (iter == file_map.end()) {
+    const ScriptFile* file = FindLoaded(path);
+    if (file == NULL) {
         DisplayError("Error", "Getting latest modification of unloaded script");
         return 0;
-    } else {
-        ScriptFile& file = (*iter).second;
-        std::vector<Dependency>::iterator iter = file.dependencies.begin();
-        int64_t latest_modification = GetDateModifiedInt64((*iter).path);
-        ++iter;
-        for (; iter != file.dependencies.end(); ++iter) {
-            latest_modification = max(latest_modification, GetDateModifiedInt64((*iter).path));
-        }
-        return latest_modification;
     }
+    return LatestModification(*file);
 }
 
 const ScriptFile* ScriptFileUtil::GetScriptFile(const Path& path) {
-    return GetScriptFileRecursive(NULL, path);
+    return GetScriptFileRecursive(NULL, path, ModGuard::SetFor(path.GetOriginalPathStr()));
 }
 
 void ScriptFileUtil::ReturnPaths(const Path& script_path, PathSet& path_set) {

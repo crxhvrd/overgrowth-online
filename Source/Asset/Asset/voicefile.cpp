@@ -50,10 +50,10 @@ int VoiceFile::Load(const std::string& path, uint32_t load_flags) {
             TiXmlHandle h_doc(&doc);
             TiXmlHandle h_root = h_doc.FirstChildElement();
             if (h_root.ToElement()) {
-                TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+                TiXmlElement* field = h_root.FirstChildElement().ToElement();
                 for (; field; field = field->NextSiblingElement()) {
                     std::string field_str(field->Value());
-                    voice_paths[field_str] = field->Attribute("path");
+                    voice_paths[field_str] = OrEmpty(field->Attribute("path"));
                 }
             } else {
                 LOGE << "Error reading data out of XML state, missing root element in: " << path << std::endl;

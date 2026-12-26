@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <Graphics/fur.h>
 #include <Graphics/skeleton.h>
 #include <Graphics/vbocontainer.h>
 #include <Graphics/modelsurfacewalker.h>
@@ -222,6 +223,7 @@ class RiggedObject : public Object {
     TextureAssetRef normal_texture_ref;
     TextureAssetRef palette_texture_ref;
     TextureAssetRef fur_tex;
+    FurCoat fur_coat;  // Overgrowth Online: in layers, instead of the loose tufts of fur_model
     TextureRef cube_map;
     // Model and VBO data
     int model_id[4];
@@ -364,7 +366,7 @@ class RiggedObject : public Object {
     void StoreNetworkMorphTargets();
     void PreDrawFrame(float curr_game_time) override;
     void PreDrawCamera(float curr_game_time) override;
-    void DrawModel(Model *model, int lod_level);
+    void DrawModel(Model *model, int lod_level, int fur_layers = 0);  // (the fur's layers alone, or the body)
     void SetASContext(ASContext *_as_context);
 
     std::vector<vec3> *GetPaletteColors();

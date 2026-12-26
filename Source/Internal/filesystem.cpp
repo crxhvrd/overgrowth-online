@@ -21,6 +21,7 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <Internal/mod_guard.h>
 #include <Internal/modloading.h>
 #include <Internal/profiler.h>
 #include <Internal/checksum.h>
@@ -273,10 +274,28 @@ int FindImagePath(const char* path, char* buf, int buf_size, PathFlagsBitfield f
     }
 }
 
+// Overgrowth Online: a mod's copy of a shader that we rewrote (mod_guard.h)
+static inline bool SkippedOfMod(const char* path, const ModID& mod) {
+#if defined(OGDA) || defined(OG_WORKER)
+    return false;
+#else
+    return ModGuard::SkipShader(path, mod);
+#endif
+}
+
 int FindFilePath(const char* path, char* buf, int buf_size, PathFlagsBitfield flags, bool is_necessary, PathFlags* resulting_path, ModID* modsource) {
     PROFILER_ZONE(g_profiler_ctx, "FindFilePath");
+    if (path[0] == '\0') {  // (Overgrowth Online: no name; it found the first folder itself)
+        if (resulting_path) {
+            *resulting_path = kNoPath;
+        }
+        return -1;
+    }
     if (flags & kModPaths) {
         for (int i = 0; i < mod_paths.num_paths; ++i) {
+            if (SkippedOfMod(path, mod_paths.mod_path_ids[i])) {
+                continue;
+            }
             AssemblePath(mod_paths.paths[i], path, buf, buf_size);
             caseCorrect(buf);
             if (CheckFileAccess(buf)) {
@@ -369,8 +388,14 @@ int FindFilePath(const char* path, char* buf, int buf_size, PathFlagsBitfield fl
 int FindFilePaths(const char* path, char* bufs, int buf_size, int num_bufs, PathFlagsBitfield flags, bool is_necessary, PathFlags* resulting_paths, ModID* sourceids) {
     int num_paths_found = 0;
     char* buf = bufs;
+    if (path[0] == '\0') {  // (Overgrowth Online: no name; it found the first folder itself)
+        return 0;
+    }
     if (flags & kModPaths) {
         for (int i = 0; i < mod_paths.num_paths; ++i) {
+            if (SkippedOfMod(path, mod_paths.mod_path_ids[i])) {
+                continue;
+            }
             AssemblePath(mod_paths.paths[i], path, buf, buf_size);
             caseCorrect(buf);
             if (CheckFileAccess(buf)) {
@@ -518,7 +543,11 @@ bool AddModPath(const char* path, ModID modid) {
     if (before_mod_paths_change) {
         before_mod_paths_change();
     }
-    return mod_paths.AddModPath(path, modid);
+    const bool added = mod_paths.AddModPath(path, modid);
+#if !defined(OGDA) && !defined(OG_WORKER)
+    ModGuard::ModsChanged();
+#endif
+    return added;
 }
 
 void RemovePath(const char* path, PathFlags type) {
@@ -531,6 +560,9 @@ void RemovePath(const char* path, PathFlags type) {
             before_mod_paths_change();
         }
         mod_paths.RemovePath(path);
+#if !defined(OGDA) && !defined(OG_WORKER)
+        ModGuard::ModsChanged();
+#endif
     }
 }
 

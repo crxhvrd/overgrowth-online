@@ -37,6 +37,7 @@
 #include <Asset/Asset/material.h>
 #include <Asset/Asset/voicefile.h>
 
+#include <Internal/mod_guard.h>
 #include <Internal/common.h>
 #include <Internal/filesystem.h>
 #include <Internal/memwrite.h>
@@ -422,7 +423,9 @@ void MovementObject::PreDrawCamera(float curr_game_time) {
                     }
                 }
 
-                if (distance_squared(position, ActiveCameras::Get()->GetPos()) <= kCullRadius) {
+                // (Overgrowth Online: the radius squared, as where it is drawn: between the two a character once hidden was drawn, but
+                // missing from the depth pre-pass, and everything traced there was lit as what is behind it)
+                if (distance_squared(position, ActiveCameras::Get()->GetPos()) <= kCullRadius * kCullRadius) {
                     int state_id = GetStateID(occlusion_states, ActiveCameras::GetID());
                     occlusion_states[state_id].occluded = false;
                 }
@@ -4511,6 +4514,10 @@ bool MovementObject::Initialize() {
     //}
     Path script_path = FindFilePath(AssemblePath(script_dir_path, current_control_script_path), kDataPaths | kModPaths);
     while (as_context->LoadScript(script_path) == false) {
+        if (ModGuard::FromMod(script_path)) {  // (Overgrowth Online: a mod's own fighter that doesn't work here: the game's instead)
+            current_control_script_path = "enemycontrol.as";
+            script_path = FindFilePath(AssemblePath(script_dir_path, current_control_script_path), kDataPaths | kModPaths);
+        }
     };
     PROFILER_LEAVE(g_profiler_ctx);
 
@@ -4942,7 +4949,11 @@ void MovementObject::ChangeControlScript(const std::string& script_path) {
             current_control_script_path = script_path;
             if (as_context.get()) {
                 as_context->SaveGlobalVars();
-                as_context->LoadScript(found_path);
+                if (as_context->LoadScript(found_path) == false && ModGuard::FromMod(found_path)) {
+                    // (Overgrowth Online: as above. The name stays the mod's: it is what was asked for)
+                    const bool player = script_path == scenegraph_->level->GetPCScript(this);
+                    as_context->LoadScript(FindFilePath(AssemblePath(script_dir_path, player ? "playercontrol.as" : "enemycontrol.as"), kDataPaths | kModPaths));
+                }
                 as_context->LoadGlobalVars();
                 update_script_period = (script_path == scenegraph_->level->GetPCScript(this)) ? 1 : 4;
                 update_script_counter = rand() % update_script_period - update_script_period;

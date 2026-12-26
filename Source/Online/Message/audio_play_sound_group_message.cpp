@@ -51,8 +51,8 @@ void AudioPlaySoundGroupMessage::Deserialize(void* object, binn* l) {
 
 void AudioPlaySoundGroupMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     AudioPlaySoundGroupMessage* t = static_cast<AudioPlaySoundGroupMessage*>(object);
-    if (!OnlineUtility::IsSafeAssetPath(t->path)) {
-        return;  // (a sound under Data/, nothing else)
+    if (!OnlineUtility::IsSoundGroup(t->path)) {
+        return;  // (a sound under Data/ that is here, nothing else)
     }
 
     int handle = Engine::Instance()->GetSound()->CreateHandle(__FUNCTION__);

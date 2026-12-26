@@ -17,6 +17,7 @@
 #define RT_HIT_GLSL
 #if defined(NATURAL)
     #include "plant_green.glsl"
+    #include "rock_scan.glsl"
 #endif
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RtNormals {
@@ -76,10 +77,23 @@ vec3 RtSmooth(RtMaterial m, uint primitive, vec2 bary, mat3 to_object, vec3 face
     return len > 1e-6 ? n / len : face_n;
 }
 
+#if defined(NATURAL)
+// A rock's scan there, by its mean (rock_scan.glsl's LookAtRock): the side that shows most of it
+vec3 RtRock(uint scan, vec3 at, vec3 n, float turns, RtFace f) {
+    vec3 sides = abs(n);
+    vec2 uv = RockAt(at * turns, sides.y >= max(sides.x, sides.z) ? 1 : sides.x >= sides.z ? 0 : 2);
+    RtFace flat_face = f;
+    flat_face.uv_share = turns * turns;
+    vec3 usual = RtAverage(scan);
+    return RtTexel(scan, uv, 1.0, flat_face).xyz / usual * mix(vec3(1.0), RtTexel(scan, uv * kRockBroad + 0.37, kRockBroad, flat_face).xyz / usual, 0.70);
+}
+#endif
+
 // What it is made of there, as its draw has it
 struct RtStuff {
     vec3 color;
     vec3 through;  // (leaves: the light that comes through them)
+    float white;   // (the snow on it)
     vec3 n;
     float rough, metal, reflects;
 };
@@ -89,6 +103,7 @@ RtStuff RtMadeOf(RtMaterial m, RtFace f, vec3 at, vec3 n, mat3 to_object, vec3 o
     RtStuff s;
     s.color = vec3(0.35);
     s.through = vec3(0.0);
+    s.white = 0.0;
     s.n = n;
     s.rough = 0.8;
     s.metal = 0.0;
@@ -136,7 +151,12 @@ RtStuff RtMadeOf(RtMaterial m, RtFace f, vec3 at, vec3 n, mat3 to_object, vec3 o
         w /= max(w.x + w.y + w.z + w.w, 0.001);
         vec3 all = vec3(0.0), average = vec3(0.0);
         float sum = 0.0;
-        for (int i = 0; i < 4; ++i) {
+        #if defined(NATURAL)
+            bool scanned = (m.flags & kRtRock) != 0u;
+        #else
+            const bool scanned = false;
+        #endif
+        for (int i = 0; i < 4 && !scanned; ++i) {
             if (w[i] <= 0.004 || m.layer[i] == kRtNoTexture) {
                 continue;
             }
@@ -175,13 +195,18 @@ RtStuff RtMadeOf(RtMaterial m, RtFace f, vec3 at, vec3 n, mat3 to_object, vec3 o
                     s.color = mix(s.color, dot(s.color, vec3(0.3, 0.6, 0.1)) * vec3(1.40, 1.10, 0.52), living * clamp(season_now.y * (0.72 + 0.7 * drift), 0.0, 0.85));
                     s.color = mix(s.color, dot(s.color, vec3(0.3, 0.6, 0.1)) * vec3(1.22, 1.04, 0.50), living * season_now.z * clamp(0.40 + 0.5 * drift, 0.0, 0.8));
                     s.color = mix(s.color, dot(s.color, vec3(0.3, 0.6, 0.1)) * vec3(1.28, 1.02, 0.66), 0.88 * living * snow_now.w);
+                    // (where no tuft is drawn any more it is turf: far_meadow.glsl, its mean)
+                    s.color = mix(s.color, GrassTone(base, base, 0.5, drift, 0.0), w[0] * smoothstep(20.0, 62.0, away));
                 #endif
             } else {
+                if (scanned) {
+                    s.color = base * RtRock(m.layer[0], at, s.n, kRockFace, f);
+                }
                 s.color *= mix(vec3(1.0), m.tint, bumps.a);
                 float broad = noise(at.xz * 0.045 + at.y * 0.03), fine = noise(at.xz * 0.9 + at.y * 0.7), along = at.x * 0.8 - at.z * 0.6;
                 float streak = noise(vec2(along * 0.55, at.y * 0.035)) * 0.6 + noise(vec2(along * 1.7, at.y * 0.09)) * 0.4;
-                float steep = 1.0 - clamp(s.n.y, 0.0, 1.0), stone = dot(s.color, vec3(0.3, 0.6, 0.1));
-                s.color = mix(stone * vec3(1.05, 1.0, 0.90), min(s.color, s.color.ggg * vec3(1.15, 1.0, 0.98)), 0.40);
+                float steep = 1.0 - clamp(s.n.y, 0.0, 1.0);
+                s.color = RockTone(s.color);
                 s.color *= vec3(0.90, 0.87, 0.82) * (1.0 + 0.22 * broad);
                 s.color *= 1.0 - 0.42 * smoothstep(0.10, 0.75, streak) * smoothstep(0.35, 0.8, steep);
                 float grain = clamp(dot(s.color, vec3(0.3, 0.6, 0.1)) / 0.13, 0.4, 1.8);
@@ -277,6 +302,9 @@ RtStuff RtMadeOf(RtMaterial m, RtFace f, vec3 at, vec3 n, mat3 to_object, vec3 o
         // (tinted as its draw tints it: by its normal map's alpha)
         s.color *= mix(vec3(1.0), m.tint, m.tint_mask == kRtNoTexture ? 1.0 : RtTexel(m.tint_mask, f.at, 1.0, f).a);
         #if defined(NATURAL) && defined(PBR)
+        if ((m.flags & kRtRock) != 0u) {
+            s.color = RockTone(mix(own.xyz, RtAverage(m.texture), 0.65)) * RtRock(m.layer[0], at, s.n, kRockStone, f) * mix(vec3(1.0), m.tint, bumps.a);
+        }
         if (kind == kRtThing && (m.flags & kRtAlphaTested) == 0u) {
             float lum = dot(s.color, vec3(0.3, 0.6, 0.1));
             s.color.b = min(s.color.b, s.color.g * 1.02);
@@ -309,6 +337,7 @@ RtStuff RtMadeOf(RtMaterial m, RtFace f, vec3 at, vec3 n, mat3 to_object, vec3 o
             s.rough = mix(s.rough, 0.80, white);
             s.reflects = mix(s.reflects, 0.022, white);
             s.metal *= 1.0 - white;
+            s.white = kind == kRtLeaves || kind == kRtGrass ? 0.0 : white;
         }
     #endif
     return s;
@@ -425,7 +454,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
         s.through = vec3(0.0);
         s.n = smooth_n;
         s.rough = 1.0;
-        s.metal = s.reflects = 0.0;
+        s.metal = s.reflects = s.white = 0.0;
     } else {
         s = RtMadeOf(m, f, hit, smooth_n, mat3(to_object), to_object * vec4(hit, 1.0), length(hit - cam_pos));
     }
@@ -485,7 +514,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
         sky_down = textureLod(spec_cubemap, vec3(0.0, 1.0, 0.0), 5.0).xyz * (NATURAL_SKYLIGHT * open);
     #endif
     vec3 sun_in = GetDirectColor(sun) * primary_light_color.a;
-    vec3 light = sun_in * lambert + ambient + sky_down + RtPointLights(hit, s.n, n, ambient_dim, waterfall);
+    vec3 light = sun_in * (lambert + SunSpread(dot(s.n, l), kSnowSpread) * s.white) + ambient + sky_down + RtPointLights(hit, s.n, n, ambient_dim, waterfall);
     if (waterfall) {
         return mix(light, GetAmbientColor(hit, -dir) * GetFogColorMult(), GetHazeAmount(dir * hit_t, haze_mult));
     }
@@ -524,7 +553,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
     vec3 color = light * s.color * (1.0 - s.metal) * (1.0 - back) + shine + around * back;
     if (leaves) {
         #if defined(NATURAL)
-            s.through *= 0.40 + 1.3 * pow(max(0.0, dot(dir, l)), 4.0);
+            s.through *= LeafLets(dot(s.n, l) * (dot(s.n, dir) > 0.0 ? -1.0 : 1.0), dot(dir, l));
         #endif
         color += (sun_in + ambient) * GammaCorrectFloat(0.6) * s.through * (1.0 - back);
     }

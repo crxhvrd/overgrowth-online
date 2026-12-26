@@ -100,7 +100,7 @@ struct Material {
 static_assert(sizeof(Material) == 112, "rt_shadow.comp's and rt_reflect.glsl's Material");
 const uint32_t kNoTexture = 0xFFFFFFFFu;
 const uint32_t kRoundedMark = 0x4E524D4Cu;  // (before a model's indices: rt_shadow.comp follows nothing without it)
-const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u, kMaterialStandIn = 16u, kMaterialSolid = 32u, kMaterialCharacter = 64u;
+const uint32_t kMaterialAlphaTested = 1u, kMaterialEmitter = 2u, kMaterialWaterfall = 4u, kMaterialGrass = 8u, kMaterialStandIn = 16u, kMaterialSolid = 32u, kMaterialCharacter = 64u, kMaterialRock = 128u;
 
 // A character's mesh: its bind pose and skinning data (static), its positions skinned
 // each scene, its BLAS refitted from them
@@ -219,21 +219,22 @@ struct State {
     DrawScene drawn;
     struct Tlas* drawn_set = NULL;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkPipeline shadow[2] = {};  // the depth single-sampled, multisampled
+    VkPipeline shadow[4] = {};  // the depth single-sampled, multisampled; the AO alone at half size, the same two (HalfPasses)
     VkDescriptorSetLayout denoise_set_layout = VK_NULL_HANDLE;  // (six storage images, pushed)
     VkPipelineLayout denoise_layout = VK_NULL_HANDLE;
     VkPipeline denoise[2] = {};  // temporal, spatial
     // NRD's (rt_nrd.comp): its inputs made, its outputs into the mask (made the first time
     // NRD is asked for)
     bool nrd_tried = false;
-    VkDescriptorSetLayout nrd_set_layout[2] = {};  // prepare, composite (storage images, pushed)
-    VkPipelineLayout nrd_layout[2] = {};
-    VkPipeline nrd[2] = {};
+    VkDescriptorSetLayout nrd_set_layout[4] = {};  // prepare, composite; the same with AO and GI at half size (storage images, pushed)
+    VkPipelineLayout nrd_layout[4] = {};
+    VkPipeline nrd[4] = {};
+    bool half_tried[2] = {}, half_gi_tried[2] = {};  // (HalfPasses, by the depth's samples)
     // Global illumination's (rt_gi.comp, rt_cache.comp): made the first time it's asked for
     bool gi_tried = false;
     VkDescriptorSetLayout gi_set_layout = VK_NULL_HANDLE, cache_set_layout = VK_NULL_HANDLE;
     VkPipelineLayout gi_layout = VK_NULL_HANDLE, cache_layout = VK_NULL_HANDLE;
-    VkPipeline gi[2] = {};  // the depth single-sampled, multisampled
+    VkPipeline gi[4] = {};  // the depth single-sampled, multisampled; at half size, the same two
     VkPipeline cache = VK_NULL_HANDLE;
     VkSampler sky_sampler = VK_NULL_HANDLE;
     Buffer cache_keys, cache_accum, cache_values, cache_ages;  // (the radiance cache: kCacheVoxels each)
@@ -481,7 +482,7 @@ void Shutdown() {
         vkDestroyDescriptorSetLayout(dev, s.denoise_set_layout, NULL);
         s.denoise_set_layout = VK_NULL_HANDLE;
     }
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (s.nrd[i] != VK_NULL_HANDLE) {
             vkDestroyPipeline(dev, s.nrd[i], NULL);
             s.nrd[i] = VK_NULL_HANDLE;
@@ -495,8 +496,8 @@ void Shutdown() {
             s.nrd_set_layout[i] = VK_NULL_HANDLE;
         }
     }
-    s.nrd_tried = false;
-    for (VkPipeline* pl : {&s.gi[0], &s.gi[1], &s.cache}) {
+    s.nrd_tried = s.half_tried[0] = s.half_tried[1] = s.half_gi_tried[0] = s.half_gi_tried[1] = false;
+    for (VkPipeline* pl : {&s.gi[0], &s.gi[1], &s.gi[2], &s.gi[3], &s.cache}) {
         if (*pl != VK_NULL_HANDLE) {
             vkDestroyPipeline(dev, *pl, NULL);
             *pl = VK_NULL_HANDLE;
@@ -568,10 +569,11 @@ void Shutdown() {
     s.tried = false;  // (a renderer started again asks again)
 }
 
-// rt_shadow.comp with `defines` after its #version line, as a pipeline
+// A compute shader with `defines` (or more) after its #version and #extension lines, as a pipeline
 VkPipeline MakeComputePipeline(const std::string& source, const char* defines, const char* name, VkPipelineLayout layout) {
     std::string text = source;
-    const size_t version = text.find("#version");
+    const size_t extension = text.rfind("\n#extension");
+    const size_t version = extension != std::string::npos ? extension + 1 : text.find("#version");
     const size_t line_end = version == std::string::npos ? std::string::npos : text.find('\n', version);
     if (line_end != std::string::npos) {
         text.insert(line_end + 1, defines);
@@ -1753,6 +1755,13 @@ static Material MakeMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint3
         m.layer[i] = surface.layers[i].slice < 0 ? kNoTexture : slot_of(surface.layers[i].array, surface.layers[i].slice);
         m.more[i] = surface.more[i];
     }
+    if (surface.scan != 0) {
+        const uint32_t scan = slot_of(surface.scan);
+        if (scan != kNoTexture) {
+            m.layer[0] = scan;
+            m.flags |= kMaterialRock;
+        }
+    }
     m.tint[0] = surface.tint[0];
     m.tint[1] = surface.tint[1];
     m.tint[2] = surface.tint[2];
@@ -2049,6 +2058,33 @@ int SceneInstances() {
 namespace {
 
 // rt_nrd.comp's passes, made the first time (false: not there)
+bool MakeNrdPass(int i, const std::string& source, const char* defines, const char* name, uint32_t images, uint32_t push_size) {
+    VkDevice dev = VkBackend::Device();
+    VkDescriptorSetLayoutBinding b[16] = {};
+    for (uint32_t k = 0; k < images; ++k) {
+        b[k].binding = k;
+        b[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        b[k].descriptorCount = 1;
+        b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    li.bindingCount = images;
+    li.pBindings = b;
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size};
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &s.nrd_set_layout[i];
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &range;
+    if (vkCreateDescriptorSetLayout(dev, &li, NULL, &s.nrd_set_layout[i]) != VK_SUCCESS ||
+        vkCreatePipelineLayout(dev, &pli, NULL, &s.nrd_layout[i]) != VK_SUCCESS) {
+        return false;
+    }
+    s.nrd[i] = MakeComputePipeline(source, defines, name, s.nrd_layout[i]);
+    return s.nrd[i] != VK_NULL_HANDLE;
+}
+
 bool NrdPasses() {
     if (s.nrd_tried) {
         return s.nrd[0] != VK_NULL_HANDLE && s.nrd[1] != VK_NULL_HANDLE;
@@ -2062,42 +2098,11 @@ bool NrdPasses() {
         return false;
     }
     textFileRead(path, &source);
-    VkDevice dev = VkBackend::Device();
     // (#PREPARE: the raw result, the extra image, NRD's seven inputs, GI's raw result and
-    // directions, NRD's two inputs for it; #COMPOSITE: the raw result, NRD's three outputs,
+    // directions, NRD's two inputs for it, the sun's translucency; #COMPOSITE: the raw result, NRD's three outputs,
     // the mask, GI's two NRD outputs and the two images the colour pass reads)
-    const uint32_t images[2] = {14, 9};
-    const uint32_t push_sizes[2] = {sizeof(NrdPreparePush), 4 * sizeof(uint32_t)};
-    const char* defines[2] = {"#define PREPARE 1\n", "#define COMPOSITE 1\n"};
-    const char* names[2] = {"rt_nrd.comp #PREPARE", "rt_nrd.comp #COMPOSITE"};
-    for (int i = 0; i < 2; ++i) {
-        VkDescriptorSetLayoutBinding b[16] = {};
-        for (uint32_t k = 0; k < images[i]; ++k) {
-            b[k].binding = k;
-            b[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            b[k].descriptorCount = 1;
-            b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-        li.bindingCount = images[i];
-        li.pBindings = b;
-        VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, push_sizes[i]};
-        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &s.nrd_set_layout[i];
-        pli.pushConstantRangeCount = 1;
-        pli.pPushConstantRanges = &range;
-        if (vkCreateDescriptorSetLayout(dev, &li, NULL, &s.nrd_set_layout[i]) != VK_SUCCESS ||
-            vkCreatePipelineLayout(dev, &pli, NULL, &s.nrd_layout[i]) != VK_SUCCESS) {
-            return false;
-        }
-        s.nrd[i] = MakeComputePipeline(source, defines[i], names[i], s.nrd_layout[i]);
-        if (s.nrd[i] == VK_NULL_HANDLE) {
-            return false;
-        }
-    }
-    return true;
+    return MakeNrdPass(0, source, "#define PREPARE 1\n", "rt_nrd.comp #PREPARE", 14, sizeof(NrdPreparePush)) &&
+           MakeNrdPass(1, source, "#define COMPOSITE 1\n", "rt_nrd.comp #COMPOSITE", 9, 4 * sizeof(uint32_t));
 }
 
 // The pass's storage images pushed (binding i: views[i]) and dispatched over the scene
@@ -2297,9 +2302,52 @@ void DispatchCache(VkCommandBuffer cmd, bool clear) {
     vkCmdDispatch(cmd, kCacheVoxels / 64, 1, 1);
 }
 
+// AO and GI at half size (rt_half.glsl): their passes, made the first time they're asked for (false: not there, the whole size then)
+bool HalfPasses(bool gi, bool msaa) {
+    const int m = msaa ? 1 : 0;
+    auto ready = [m]() { return s.shadow[2 + m] != VK_NULL_HANDLE && s.nrd[2] != VK_NULL_HANDLE && s.nrd[3] != VK_NULL_HANDLE; };
+    if (s.half_tried[m] && (!gi || s.half_gi_tried[m])) {
+        return ready() && (!gi || s.gi[2 + m] != VK_NULL_HANDLE);
+    }
+    const char* files[5] = {"Data/GLSL/rt_half.glsl", "Data/GLSL/rt_half.comp", "Data/GLSL/rt_shadow.comp", "Data/GLSL/rt_nrd.comp", "Data/GLSL/rt_gi.comp"};
+    std::string text[5];
+    for (int i = 0; i < 5; ++i) {
+        const int kPathSize = 1024;
+        char path[kPathSize];
+        if (FindFilePath(files[i], path, kPathSize, kDataPaths | kModPaths, false) != -1) {
+            textFileRead(path, &text[i]);
+        }
+        if (text[i].empty()) {
+            LOGE << "Ray tracing: no " << files[i] << ": soft light at whole size" << std::endl;
+            s.half_tried[m] = s.half_gi_tried[m] = true;
+            return false;
+        }
+    }
+    const std::string pick = std::string(msaa ? "#define MSAA_DEPTH 1\n" : "") + "#define HALF_PICK 1\n" + text[0] + "\n";
+    if (!s.half_tried[m]) {
+        s.half_tried[m] = true;
+        s.shadow[2 + m] = MakeComputePipeline(text[2], ("#define AO_HALF 1\n" + pick).c_str(), "rt_shadow.comp #AO_HALF", s.layout);
+        const std::string scale = "#define COMPOSITE 1\n#define HALF 1\n#define HALF_UPSCALE 1\n" + text[0] + "\n";
+        if (s.nrd_layout[2] == VK_NULL_HANDLE) {
+            MakeNrdPass(2, text[1], "", "rt_half.comp", 12, 4 * sizeof(uint32_t));
+        }
+        if (s.nrd_layout[3] == VK_NULL_HANDLE) {
+            MakeNrdPass(3, text[3], scale.c_str(), "rt_nrd.comp #COMPOSITE #HALF", 12, 20 * sizeof(uint32_t));
+        }
+    }
+    if (gi && !s.half_gi_tried[m]) {
+        if (!GiPasses()) {
+            return false;
+        }
+        s.half_gi_tried[m] = true;
+        s.gi[2 + m] = MakeComputePipeline(text[4], ("#define HALF 1\n" + pick).c_str(), "rt_gi.comp #HALF", s.gi_layout);
+    }
+    return ready() && (!gi || s.gi[2 + m] != VK_NULL_HANDLE);
+}
+
 // GI traced into its raw result (and the cache fed and averaged): false: not traced
 bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::ImageInfo& depth, const vkgl::ImageInfo& gi_raw,
-             const vkgl::ImageInfo& gi_dir, uint32_t light_count) {
+             const vkgl::ImageInfo& gi_dir, uint32_t light_count, bool half) {
     vkgl::ImageInfo sky, clouds;
     if (!p.gi || p.sky == 0 || !GiPasses() || !vkgl::Image(p.sky, &sky) || sky.layers != 6 || !vkgl::Image(p.cloud_map, &clouds) || clouds.layers != 1 ||
         clouds.samples != 1) {
@@ -2336,7 +2384,7 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
         ComputeBarrier(cmd);
         s.cache_fresh = false;
     }
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi[depth.samples > 1 ? 1 : 0]);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi[(half ? 2 : 0) + (depth.samples > 1 ? 1 : 0)]);
     VkWriteDescriptorSetAccelerationStructureKHR as_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     as_write.accelerationStructureCount = 1;
     as_write.pAccelerationStructures = &t->as;
@@ -2406,8 +2454,8 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     push.params[2] = p.gi_sky_lod;
     push.params[3] = p.gi_sky_scale;
     push.debug[0] = p.gi_debug;
-    push.debug[1] = VkNrd::FrameIndex() & 1u;
-    push.debug[2] = (p.gi_rr ? 0u : 1u) | (p.sand ? 2u : 0u);  // (NRD's REBLUR reconstructs the other half: checkerboardMode BLACK)
+    push.debug[1] = VkNrd::FrameIndex(VkNrd::kLight) & 1u;
+    push.debug[2] = (p.gi_rr || half ? 0u : 1u) | (p.sand ? 2u : 0u);  // (NRD's REBLUR reconstructs the other half: checkerboardMode BLACK)
     push.debug[3] = (p.gi_rr ? 1u : 0u) | ((uint32_t)(std::max(0.0f, std::min(1.0f, p.snow)) * 255.0f + 0.5f) << 8);
     push.look[0] = std::max(0.0f, p.gi_strength);
     push.look[1] = std::max(0.0f, p.ambient_contrib);
@@ -2416,7 +2464,7 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     memcpy(push.shade, p.cloud_shade, sizeof(push.shade));
     memcpy(push.shade_at, p.cloud_shade_at, sizeof(push.shade_at));
     vkCmdPushConstants(cmd, s.gi_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, ((p.gi_rr ? p.width : (p.width + 1) / 2) + 7) / 8, (p.height + 7) / 8, 1);  // (NRD's: half the pixels, a checkerboard)
+    vkCmdDispatch(cmd, ((p.gi_rr ? p.width : (p.width + 1) / 2) + 7) / 8, ((half ? (p.height + 1) / 2 : p.height) + 7) / 8, 1);  // (NRD's: half the pixels, a checkerboard)
     // (the cache's sums into its averages, after the samples are in)
     ComputeBarrier(cmd);
     DispatchCache(cmd, false);
@@ -2425,17 +2473,22 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
 
 // NRD's way: rt_nrd.comp #PREPARE, NRD's passes, #COMPOSITE into the mask (false: not
 // there, nothing recorded: our own denoiser then)
-bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInfo* images, int ring, const vkgl::ImageInfo* gi_images) {
-    if (!p.nrd || !p.denoise || !VkNrd::Available() || !NrdPasses() || !VkNrd::Prepare(cmd, p.width, p.height)) {
+// `half`: AO and GI were traced at half size, this its raw result (NULL: at the scene's size)
+bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInfo* images, int ring, const vkgl::ImageInfo* gi_images,
+                const vkgl::ImageInfo* half) {
+    const VkNrd::Set soft = half != NULL ? VkNrd::kHalfLight : VkNrd::kLight;
+    const uint32_t soft_width = half != NULL ? (p.width + 1) / 2 : p.width, soft_height = half != NULL ? (p.height + 1) / 2 : p.height;
+    if (!p.nrd || !p.denoise || !VkNrd::Available() || !NrdPasses() || !VkNrd::Prepare(cmd, VkNrd::kShadows, p.width, p.height) ||
+        !VkNrd::Prepare(cmd, soft, soft_width, soft_height)) {
         return false;
     }
-    const uint32_t signals = (p.sun_rays > 0 ? 1u : 0u) | (p.ao_rays > 0 ? 2u : 0u) | (p.light_rays > 0 && p.light_count > 0 ? 4u : 0u) |
+    uint32_t signals = (p.sun_rays > 0 ? 1u : 0u) | (p.ao_rays > 0 ? 2u : 0u) | (p.light_rays > 0 && p.light_count > 0 ? 4u : 0u) |
                              (gi_images != NULL ? 8u : 0u);
     // (no GI: its bindings take NRD's own GI images, of the same format, untouched)
-    const VkImageView gi_raw_view = gi_images != NULL ? gi_images[0].view : VkNrd::View(VkNrd::kGiSh0Out);
-    const VkImageView gi_dir_view = gi_images != NULL ? gi_images[1].view : VkNrd::View(VkNrd::kGiSh1Out);
-    const VkImageView gi_sh0_view = gi_images != NULL ? gi_images[2].view : VkNrd::View(VkNrd::kGiSh0In);
-    const VkImageView gi_sh1_view = gi_images != NULL ? gi_images[3].view : VkNrd::View(VkNrd::kGiSh1In);
+    const VkImageView gi_raw_view = gi_images != NULL ? gi_images[0].view : VkNrd::View(VkNrd::kGiSh0Out, soft);
+    const VkImageView gi_dir_view = gi_images != NULL ? gi_images[1].view : VkNrd::View(VkNrd::kGiSh1Out, soft);
+    const VkImageView gi_sh0_view = gi_images != NULL ? gi_images[2].view : VkNrd::View(VkNrd::kGiSh0In, soft);
+    const VkImageView gi_sh1_view = gi_images != NULL ? gi_images[3].view : VkNrd::View(VkNrd::kGiSh1In, soft);
     VkMemoryBarrier2 traced = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     traced.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     traced.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
@@ -2456,8 +2509,8 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
     pp.params[1] = -2.0f * f.denoising_range;  // (the sky: beyond it)
     pp.info[0] = p.width;
     pp.info[1] = p.height;
-    pp.info[2] = signals;
-    pp.info[3] = VkNrd::FrameIndex() & 1u;
+    pp.info[2] = half != NULL ? signals & 5u : signals;
+    pp.info[3] = VkNrd::FrameIndex(VkNrd::kLight) & 1u;
     const VkImageView prepare_views[14] = {images[0].view,
                                            images[5].view,
                                            VkNrd::View(VkNrd::kViewZ),
@@ -2466,15 +2519,33 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
                                            VkNrd::View(VkNrd::kSunPenumbra),
                                            VkNrd::View(VkNrd::kLightPenumbra),
                                            VkNrd::View(VkNrd::kLightTranslucency),
-                                           VkNrd::View(VkNrd::kAoHitDist),
+                                           VkNrd::View(VkNrd::kAoHitDist, soft),
                                            gi_raw_view,
                                            gi_dir_view,
-                                           VkNrd::View(VkNrd::kGiSh0In),
-                                           VkNrd::View(VkNrd::kGiSh1In),
+                                           VkNrd::View(VkNrd::kGiSh0In, soft),
+                                           VkNrd::View(VkNrd::kGiSh1In, soft),
                                            VkNrd::View(VkNrd::kSunTranslucency)};
     {
         VkBackend::GpuPart time("NRD prepare");
         DispatchImages(cmd, s.nrd[0], s.nrd_layout[0], prepare_views, 14, &pp, sizeof(pp), p.width, p.height);
+    }
+    if (half != NULL && (signals & 10u) != 0) {
+        vkCmdPipelineBarrier2(cmd, &traced_dep);  // (the shadows' guides are read)
+        VkBackend::GpuPart time("NRD prepare half");
+        const uint32_t info[4] = {p.width, p.height, signals, 0u};
+        const VkImageView views[12] = {half->view,
+                                       VkNrd::View(VkNrd::kViewZ),
+                                       VkNrd::View(VkNrd::kNormalRoughness),
+                                       VkNrd::View(VkNrd::kMotion),
+                                       gi_raw_view,
+                                       gi_dir_view,
+                                       VkNrd::View(VkNrd::kViewZ, soft),
+                                       VkNrd::View(VkNrd::kNormalRoughness, soft),
+                                       VkNrd::View(VkNrd::kMotion, soft),
+                                       VkNrd::View(VkNrd::kAoHitDist, soft),
+                                       VkNrd::View(VkNrd::kGiSh0In, soft),
+                                       VkNrd::View(VkNrd::kGiSh1In, soft)};
+        DispatchImages(cmd, s.nrd[2], s.nrd_layout[2], views, 12, info, sizeof(info), soft_width, soft_height);
     }
 
     f.width = p.width;
@@ -2493,24 +2564,50 @@ bool DenoiseNrd(VkCommandBuffer cmd, const LightingPass& p, const vkgl::ImageInf
     f.gi = (signals & 8u) != 0;
     f.reset = p.nrd_reset;
     // (NRD's passes end with a barrier: its outputs ready to read)
-    const bool denoised = signals != 0 && VkNrd::Denoise(cmd, f, ring);
+    // (what a set couldn't do goes on as it was traced)
+    if ((signals & 5u) != 0 && !VkNrd::Denoise(cmd, VkNrd::kShadows, f, ring)) {
+        signals &= ~5u;
+    }
+    if ((signals & 10u) != 0) {
+        f.width = soft_width;
+        f.height = soft_height;
+        if (!VkNrd::Denoise(cmd, soft, f, ring)) {
+            signals &= ~10u;
+        }
+    }
 
-    const uint32_t composite_info[4] = {p.width, p.height, denoised ? signals : 0u, p.full_depth_prev != 0 ? 1u : 0u};
-    const VkImageView composite_views[9] = {images[0].view,
+    struct {
+        uint32_t info[4];
+        float inv_view_proj[16];
+    } composite = {{p.width, p.height, signals, p.full_depth_prev != 0 ? 1u : 0u}, {}};
+    memcpy(composite.inv_view_proj, p.inv_view_proj, sizeof(composite.inv_view_proj));
+    const VkImageView composite_views[12] = {images[0].view,
                                             VkNrd::View(VkNrd::kSunShadow),
                                             VkNrd::View(VkNrd::kLightShadow),
-                                            VkNrd::View(VkNrd::kAoOut),
+                                            VkNrd::View(VkNrd::kAoOut, soft),
                                             images[4].view,
-                                            VkNrd::View(VkNrd::kGiSh0Out),
-                                            VkNrd::View(VkNrd::kGiSh1Out),
+                                            VkNrd::View(VkNrd::kGiSh0Out, soft),
+                                            VkNrd::View(VkNrd::kGiSh1Out, soft),
                                             gi_sh0_view,
-                                            gi_sh1_view};
+                                            gi_sh1_view,
+                                            half != NULL ? half->view : VK_NULL_HANDLE,
+                                            VkNrd::View(VkNrd::kNormalRoughness),
+                                            VkNrd::View(VkNrd::kNormalRoughness, soft)};
     VkBackend::GpuPart time("NRD composite");
-    DispatchImages(cmd, s.nrd[1], s.nrd_layout[1], composite_views, 9, composite_info, sizeof(composite_info), p.width, p.height);
+    const int pass = half != NULL ? 3 : 1;
+    DispatchImages(cmd, s.nrd[pass], s.nrd_layout[pass], composite_views, half != NULL ? 12 : 9, &composite,
+                   half != NULL ? (uint32_t)sizeof(composite) : (uint32_t)sizeof(composite.info), p.width, p.height);
     return true;
 }
 
 }  // namespace
+
+bool HalfLightAvailable(bool gi, bool msaa) {
+    if (!s.half_tried[msaa ? 1 : 0] || (gi && !s.half_gi_tried[msaa ? 1 : 0])) {
+        VkFrame::Sync();
+    }
+    return NrdAvailable() && NrdPasses() && VkNrd::Available(VkNrd::kHalfLight) && HalfPasses(gi, msaa);
+}
 
 bool TraceLighting(const LightingPass& p) {
     VkFrame::Sync();
@@ -2560,6 +2657,9 @@ bool TraceLighting(const LightingPass& p) {
             }
         }
     }
+    // (AO's raw result at half size, where it and GI are traced so)
+    vkgl::ImageInfo half_raw;
+    const bool half = p.half_raw != 0 && vkgl::BeginExternal(p.half_raw, VK_IMAGE_LAYOUT_GENERAL, &half_raw);
     bool gi_traced = false;
     VkCommandBuffer cmd = VkBackend::TransferCommands();
     // (the last scene's traces and refits done before this one's skinning and refits
@@ -2701,7 +2801,7 @@ bool TraceLighting(const LightingPass& p) {
         push.info[2] = p.frame;
         const uint32_t light_rays = (light_count > 0 ? (uint32_t)std::max(0, std::min(0x7F, p.light_rays)) : 0) | (p.light_cull ? 0u : 0x80u);
         const uint32_t clearance = (uint32_t)std::max(0, std::min(0xFF, (int)(p.light_clearance * 100.0f + 0.5f)));
-        push.info[3] = (uint32_t)std::max(0, std::min(0x7F, p.sun_rays)) | (p.sun_rounded ? 0x80u : 0u) | ((uint32_t)std::max(0, std::min(0xFF, p.ao_rays)) << 8) |
+        push.info[3] = (uint32_t)std::max(0, std::min(0x7F, p.sun_rays)) | (p.sun_rounded ? 0x80u : 0u) | ((uint32_t)(half ? 0 : std::max(0, std::min(0xFF, p.ao_rays))) << 8) |
                        (light_rays << 16) | (clearance << 24);
         push.camera[0] = p.camera[0];
         push.camera[1] = p.camera[1];
@@ -2719,15 +2819,24 @@ bool TraceLighting(const LightingPass& p) {
             VkBackend::GpuPart time("RT shadows");
             vkCmdDispatch(cmd, (p.width + 7) / 8, (p.height + 7) / 8, 1);
         }
+        if (half) {
+            VkBackend::GpuPart time("RT AO");
+            mask_info.imageView = half_raw.view;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.shadow[depth.samples > 1 ? 3 : 2]);
+            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 8, w);
+            push.info[3] = (uint32_t)std::max(0, std::min(0xFF, p.ao_rays)) << 8;
+            vkCmdPushConstants(cmd, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatch(cmd, ((p.width + 1) / 2 + 7) / 8, ((p.height + 1) / 2 + 7) / 8, 1);
+        }
         // GI, where it's asked for (NRD denoises it: no NRD, no GI)
         VkBackend::GpuPart time("RT GI");
         gi_traced = gi_begun && (p.gi_rr || (p.nrd && p.denoise && VkNrd::Available())) &&
-                    TraceGi(cmd, p, t, depth, gi_images[0], gi_images[1], light_count);
+                    TraceGi(cmd, p, t, depth, gi_images[0], gi_images[1], light_count, half);
     }
     // NRD's denoisers where they're there (and asked for), else ours
     VkBackend::GpuPart time("RT denoise");
     s.gi_drawn = false;
-    if (ok && DenoiseNrd(cmd, p, images, ring, gi_traced && !p.gi_rr ? gi_images : NULL)) {
+    if (ok && DenoiseNrd(cmd, p, images, ring, gi_traced && !p.gi_rr ? gi_images : NULL, half ? &half_raw : NULL)) {
         s.gi_drawn = gi_traced;
     } else if (ok) {
         s.gi_drawn = gi_traced && p.gi_rr;  // (Ray Reconstruction's: raw)
@@ -2779,6 +2888,9 @@ bool TraceLighting(const LightingPass& p) {
         for (int i = 0; i < 4; ++i) {
             vkgl::EndExternal(gi_names[i]);
         }
+    }
+    if (half) {
+        vkgl::EndExternal(p.half_raw);
     }
     if (plants) {
         vkgl::EndExternal(p.full_depth_prev);

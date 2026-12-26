@@ -131,7 +131,8 @@ struct BatchModel {
     VBOContainer vboc;            // The vbo containing the batch vertex, normal, and uv information
     VBOContainer vboc_el;         // The vbo containing the batch triangle indices
     unsigned instance_num_faces;  // The number of faces in each instance, so we can control how many instances we draw
-    void Create(const Model &model);
+    unsigned plain_num_faces = 0;  // (Overgrowth Online: its indices after those: far off, each bowed card one flat piece; 0: it has none)
+    void Create(const Model &model, bool plant);
     BatchModel();
     void StartDraw();
 };
@@ -143,6 +144,7 @@ bool KeepsGrassOff(const std::string& decal_file);  // (only then is a decal cou
 class DetailObjectSurface {
     std::vector<DetailInstance> draw_detail_instances;
     std::vector<mat4> draw_detail_instance_transforms;
+    size_t draw_plain_from = 0;  // (Overgrowth Online: of those, from here on in tiles far enough for the plain cards; they come nearest tiles first)
     BatchModel bm;
     ObjectFileRef ofr;
     const Model *base_model_ptr;

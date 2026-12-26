@@ -30,6 +30,7 @@
 #include <Graphics/raytrace.h>
 #include <Graphics/last_frame.h>
 #include <Graphics/temporal.h>
+#include <Graphics/mirror_pass.h>
 #include <Graphics/visibility_area.h>
 #include <Graphics/models.h>
 #include <Graphics/sky.h>
@@ -267,6 +268,8 @@ struct SceneVisibility {
             }
         }
     }
+    bool cards = false;
+    float card_from = 0.0f;
     bool hide_small = false, indexed = false, pending = false, share = false;
     float band = 0, time = 0;
     vec3 eye, shift;
@@ -670,7 +673,9 @@ void SceneVisibility::Insert(EnvObject* obj, Slot& slot) {
     const float far2 = far_m > 0 ? far_m * far_m : FLT_MAX;
     const float r = obj->sphere_radius_;
     const float ray2 = hide_small ? r * r * (EnvObject::kRaySmall * EnvObject::kRaySmall) : FLT_MAX;
-    entries.push_back({c, r, near_m * near_m, far2, ray2, obj, slot.index, slot.order});
+    float ray_near, ray_far;
+    obj->DrawLimits(&ray_near, &ray_far, true);
+    entries.push_back({c, r, near_m * near_m, far2, ray2, ray_near * ray_near, ray_far > 0 ? ray_far * ray_far : FLT_MAX, obj, slot.index, slot.order});
 }
 
 void SceneVisibility::Refresh(EnvObject* obj) {
@@ -716,16 +721,20 @@ void SceneGraph::PrepareVisibility() {
         visible_objects_need_sort = false;
         s.indexed = false;
     }
+    EnvObject::cards = EnvObject::hide_small && (!config.HasKey("tree_cards") || config["tree_cards"].toNumber<bool>());
+    EnvObject::card_from = config.HasKey("tree_card_from") ? config["tree_card_from"].toNumber<float>() : 0.0f;
     if (!config["cull_areas"].toNumber<bool>() || (visible_static_meshes_.size() < 512 && !config["cull_check"].toNumber<bool>())) {
         s.indexed = s.pending = false;
         return;
     }
-    if (!s.indexed || s.hide_small != EnvObject::hide_small || s.band != EnvObject::lod_band) {
+    if (!s.indexed || s.hide_small != EnvObject::hide_small || s.band != EnvObject::lod_band || s.cards != EnvObject::cards || s.card_from != EnvObject::card_from) {
         PROFILER_ZONE(g_profiler_ctx, "Index mesh areas");
         static std::atomic<uint64_t> generation(0);
         s = SceneVisibility();
         s.hide_small = EnvObject::hide_small;
         s.band = EnvObject::lod_band;
+        s.cards = EnvObject::cards;
+        s.card_from = EnvObject::card_from;
         s.rays.generation = ++generation;
         s.slots.reserve(visible_static_meshes_.size());
         for (uint32_t i : visible_static_mesh_indices_) {
@@ -751,7 +760,7 @@ void SceneGraph::PrepareVisibility() {
 static bool ReferenceVisible(EnvObject* obj, const Visibility::View& v, bool colour) {
     if (obj->transparent || !obj->enabled_ || !obj->ofr.valid()) return false;
     if (v.rays) return obj->InRayRange(v.eye);
-    if (!obj->InDrawRange(v.eye)) return false;
+    if (!obj->InDrawRange(v.eye, v.triangles)) return false;
     if (colour) return ActiveCameras::Get()->checkSphereInFrustum(obj->sphere_center_, obj->sphere_radius_) != 0;
     for (int p = 0; p < v.count; ++p) {
         if (dot(obj->sphere_center_, v.planes[p].xyz()) + v.planes[p][3] + obj->sphere_radius_ <= 0) return false;
@@ -930,11 +939,12 @@ void SceneVisibility::PreparePackets(bool reuse, bool check) {
     }
 }
 
-std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* planes, int count, bool colour, bool prepass) {
+std::vector<EnvObject*>& SceneGraph::CullMeshes(const vec3& eye, const vec4* planes, int count, bool colour, bool prepass, bool shadow) {
     PROFILER_ZONE(g_profiler_ctx, "Mesh visibility");
     PrepareVisibility();
     auto& s = *visibility_;
-    const Visibility::View view{eye, planes, count, false, EnvObject::lod_shift};
+    Visibility::View view{eye, planes, count, false, EnvObject::lod_shift};
+    view.triangles = shadow;
     auto& out = s.meshes;
     const bool skip = colour && nav_mesh_renderer_.IsCollisionMeshVisible();
     const bool check = config["cull_check"].toNumber<bool>();
@@ -1035,6 +1045,10 @@ static void UpdateShaderSuffix(SceneGraph* scenegraph, Object::DrawType object_d
                 std::swap(shader_str[0], shader_str[1]);
             }
         }
+        if (MirrorPass::On(scenegraph)) {  // Overgrowth Online (RT): what the reflections' own pass traces from
+            FormatString(shader_str[1], kShaderStrSize, "%s #MIRROR_GUIDES", shader_str[0]);
+            std::swap(shader_str[0], shader_str[1]);
+        }
         if (Temporal::RayReconstruction()) {  // Overgrowth Online (RT): DLSS Ray Reconstruction's guides
             FormatString(shader_str[1], kShaderStrSize, "%s #RR_GUIDES", shader_str[0]);
             std::swap(shader_str[0], shader_str[1]);
@@ -1115,9 +1129,9 @@ static void UpdateShaderSuffix(SceneGraph* scenegraph, Object::DrawType object_d
         FormatString(shader_str[1], kShaderStrSize, "%s #CAN_USE_3D_TEX", shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
-    // (Overgrowth Online RT: with Ray Reconstruction's guides the opaque part writes every
+    // (Overgrowth Online RT: with Ray Reconstruction's guides, or the reflections' own, the opaque part writes every
     // attachment, its velocity none for what doesn't move)
-    if (!(Graphics::Instance()->config_.motion_blur_amount_ > 0.01f) && !Temporal::RayReconstruction()) {
+    if (!(Graphics::Instance()->config_.motion_blur_amount_ > 0.01f) && !Temporal::RayReconstruction() && !MirrorPass::On(scenegraph)) {
         FormatString(shader_str[1], kShaderStrSize, "%s #NO_VELOCITY_BUF", shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
@@ -1140,6 +1154,7 @@ static void UpdateShaderSuffix(SceneGraph* scenegraph, Object::DrawType object_d
 
     FormatString(global_shader_suffix_storage, kGlobalShaderSuffixLen, "%s", shader_str[0]);
     g_pbr_level = strstr(global_shader_suffix_storage, "#PBR") != NULL;
+    g_natural_level = strstr(global_shader_suffix_storage, "#NATURAL") != NULL;
 }
 
 extern bool last_ofr_is_valid;
@@ -1171,7 +1186,9 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     // Overgrowth Online (RT): DLSS Ray Reconstruction's guides are written by the opaque
     // part of the scene (every colour attachment: 6); the transparent things and particles
     // leave them as the surface behind has them
-    const int opaque_draw_count = Temporal::RayReconstruction() && graphics->CurrentRenderTarget().num_color >= 6 ? 6 : 1;
+    const bool mirrors = MirrorPass::On(this) && graphics->CurrentRenderTarget().num_color == 5;
+    const int opaque_draw_count = Temporal::RayReconstruction() && graphics->CurrentRenderTarget().num_color >= 6 ? 6 : mirrors ? 5 : 1;
+    graphics->opaque_draw_count = opaque_draw_count;
     if (opaque_draw_count > 1) {
         graphics->SetDrawBuffers(opaque_draw_count);
     }
@@ -1327,6 +1344,10 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         }
         if (opaque_draw_count > 1) {
             graphics->SetDrawBuffers(1);
+        }
+        graphics->opaque_draw_count = 1;
+        if (mirrors) {
+            MirrorPass::Draw(this, camera);
         }
 
         sky->DrawLeaves(this, camera);  // Overgrowth Online: leaves in the wind (Weather/falling.h)
@@ -2445,7 +2466,7 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
     if (!kUseShadowCache) {
         vec3 cam_pos = ActiveCameras::Get()->GetPos();
         PROFILER_ENTER(g_profiler_ctx, "Draw env object batches (depth only)");
-        auto& static_meshes_to_draw = CullMeshes(cam_pos, cull_planes, num_cull_planes, false, depth_type == kDepthPrePass);
+        auto& static_meshes_to_draw = CullMeshes(cam_pos, cull_planes, num_cull_planes, false, depth_type == kDepthPrePass, depth_type != kDepthPrePass);
         PROFILER_ENTER(g_profiler_ctx, "Issue draw calls");
         last_ofr_is_valid = false;
         visibility_->ForEachBatch([&](int first, int end) {
@@ -3726,6 +3747,9 @@ void SceneGraph::PreloadShaders() {
     Engine::Instance()->GetShaderNames(preload_shaders);
     Graphics::Instance()->GetShaderNames(preload_shaders);
     sky->GetShaderNames(preload_shaders);
+    if (terrain_object_) {  // (Overgrowth Online: again: which of them it needs is the level's to say, and it was added before that was read)
+        terrain_object_->GetShaderNames(preload_shaders);
+    }
     flares.GetShaderNames(preload_shaders);
     const PreloadType preload_types[6] = {
         kDrawDepthOnly, kDrawAllShadowCascades, kDrawDepthNoAA, kFullDraw, kWireframe, kDecal};

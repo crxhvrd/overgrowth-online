@@ -66,6 +66,7 @@
 #include <unordered_map>
 
 #include <algorithm>
+#include <map>
 
 #define USE_SSE
 
@@ -628,6 +629,20 @@ float DetailObjectSurface::DistanceSink(float d) const {
     return limit ? SinkAt(d / limit) : 0.0f;  // plants dissolve in place
 }
 
+// Overgrowth Online: from here on a tuft's cards are drawn flat, two triangles each and not the twelve of a card that is bowed and has two
+// sides (most of the grass's triangles were beyond it, each smaller than a pixel). Config grass_plain_from; 1000 and more: never
+static float GrassPlainFrom() {
+    static float from = 0.0f;
+    static int frame = -1;
+    if (frame != (int)game_timer.wall_time) {
+        frame = (int)game_timer.wall_time;
+        from = config["grass_plain_from"].toNumber<float>();
+        from = from <= 0.0f ? 24.0f : from;
+    }
+    Camera* cam = ActiveCameras::Get();
+    return from * (cam ? min(3.0f, 90.0f / cam->GetFOV()) : 1.0f);
+}
+
 static bool GrassJobsEnabled(const char* name) {
     const char* value = std::getenv(name);
     return !value || strcmp(value, "0") != 0;
@@ -637,12 +652,13 @@ struct DetailObjectSurface::Work {
     struct Output {
         DetailObjectSurface* layer;
         size_t offset = 0;
+        size_t plain_from = 0;
         std::vector<DetailInstance> instances;
         std::vector<mat4> transforms;
         std::vector<uint32_t> visible;
     };
     struct Task {
-        size_t first, last;
+        size_t first, last, plain_from;  // (plain_from: the first of the tiles far off)
         bool plant, patch;
         float near_dist, far_dist, radius;
     };
@@ -760,9 +776,12 @@ void DetailObjectSurface::PreDrawLayers(const std::vector<DetailObjectSurface*>&
                 auto& out = work.outputs[i];
                 out.instances.clear();
                 out.transforms.clear();
+                out.plain_from = 0;
                 for (size_t j = task.first; j < task.last; ++j) {
+                    if (j <= task.plain_from) out.plain_from = out.instances.size();
                     Work::Pick(cam, *work.patches[j], task.plant, task.patch, task.near_dist, task.far_dist, task.radius, out);
                 }
+                if (task.plain_from >= task.last) out.plain_from = out.instances.size();
             }
         };
         Jobs::ParallelFor(Jobs::JobCategory::Grass, (int)tasks.size(), 2, run);
@@ -780,6 +799,8 @@ void DetailObjectSurface::PreDrawLayers(const std::vector<DetailObjectSurface*>&
             }
             auto& instances = out.layer->draw_detail_instances;
             auto& transforms = out.layer->draw_detail_instance_transforms;
+            if (i == 0 || work.outputs[i - 1].layer != out.layer) out.layer->draw_plain_from = 0;
+            out.layer->draw_plain_from += out.plain_from;  // (once a tile is far all after it are: they give 0)
             if (!parallel) {
                 instances.insert(instances.end(), out.instances.begin(), out.instances.end());
                 transforms.insert(transforms.end(), out.transforms.begin(), out.transforms.end());
@@ -973,12 +994,30 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
             }
         }
         const size_t last = work.patches.size();
+        // (Overgrowth Online: the nearest tiles first: what is behind near grass is then thrown away before it is lit)
+        size_t plain_at = last;
+        if (work.parallel && !work.check) {
+            static thread_local std::vector<std::pair<float, DOPatch*>> by_distance;
+            by_distance.clear();
+            for (size_t i = first; i < last; ++i) {
+                by_distance.push_back({distance(work.patches[i]->sphere_center, cam_pos) - work.patches[i]->sphere_radius, work.patches[i]});
+            }
+            std::sort(by_distance.begin(), by_distance.end());
+            const float plain_from = GrassPlainFrom();
+            for (size_t i = first; i < last; ++i) {
+                work.patches[i] = by_distance[i - first].second;
+                if (plain_at == last && by_distance[i - first].first > plain_from) plain_at = i;
+            }
+        }
         if (!work.parallel || last - first <= 4) {
             static thread_local Work::Output out;
             out.instances.swap(draw_detail_instances);
             out.transforms.swap(draw_detail_instance_transforms);
-            for (size_t i = first; i < last; ++i)
+            draw_plain_from = 0;
+            for (size_t i = first; i < last; ++i) {
                 Work::Pick(cam, *work.patches[i], is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius, out);
+                if (i < plain_at) draw_plain_from = out.instances.size();
+            }
             out.instances.swap(draw_detail_instances);
             out.transforms.swap(draw_detail_instance_transforms);
             if (FrameTimers::g_on && is_plant) {
@@ -989,7 +1028,7 @@ void DetailObjectSurface::PrepareTiles(const mat4& transform, Work& work) {
             for (size_t i = first; i < last; i += 16) {
                 if (work.outputs.size() == work.tasks.size()) work.outputs.emplace_back();
                 work.outputs[work.tasks.size()].layer = this;
-                work.tasks.push_back({i, std::min(i + 16, last), is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius});
+                work.tasks.push_back({i, std::min(i + 16, last), plain_at, is_plant, merged_patch, near_dist, temp_view_dist, model.bounding_sphere_radius});
             }
         }
         g_detail_objects_reduced_dirty = false;
@@ -1031,7 +1070,7 @@ void DetailObjectSurface::WriteMotion(bool on) {
     if (on ? !(Temporal::InScene() && most >= 3) : !writes_motion) {
         return;
     }
-    const int usual = Temporal::RayReconstruction() && most >= 6 ? 6 : 1;  // (SceneGraph::Draw's opaque_draw_count)
+    const int usual = std::min(most, graphics->opaque_draw_count);
     graphics->SetDrawBuffers(on ? std::max(usual, 3) : usual);
     writes_motion = on;
 }
@@ -1055,7 +1094,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
     Camera* cam = ActiveCameras::Get();
 
     if (!bm.created) {
-        bm.Create(Models::Instance()->GetModel(detail_model_id));
+        bm.Create(Models::Instance()->GetModel(detail_model_id), is_plant);
     }
     batch.Dispose();
 
@@ -1315,7 +1354,9 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         const std::vector<mat4>* draw_transforms = &draw_detail_instance_transforms;
         static std::vector<DetailInstance> near_instances;
         static std::vector<mat4> near_transforms;
+        size_t plain_at = draw_plain_from;
         if (depth_only && draw_detail_instances.size() == draw_detail_instance_transforms.size()) {
+            plain_at = 0;
             const float range = Raytrace::GrassRange();
             const vec3 cam_pos = cam->GetPos();
             near_instances.clear();
@@ -1325,6 +1366,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
                 if (distance_squared(vec3(t.entries[12], t.entries[13], t.entries[14]), cam_pos) <= range * range) {
                     near_instances.push_back(draw_detail_instances[i]);
                     near_transforms.push_back(t);
+                    plain_at += i < draw_plain_from;
                 }
             }
             draw_instances = &near_instances;
@@ -1332,8 +1374,15 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         }
         {
             PROFILER_ZONE(g_profiler_ctx, "Issue draw calls");
-            for (int i = 0, len = draw_instances->size(); i < len; i += kBatchSize) {
-                int to_draw = min(kBatchSize, len - i);
+            const int all = (int)draw_instances->size();
+            const int plain_from = !bm.plain_num_faces ? all : min(all, (int)plain_at);  // (the same in every pass)
+            for (int i = 0, to_draw; i < all; i += to_draw) {
+                const bool plain = i >= plain_from;
+                to_draw = min(kBatchSize, (plain ? all : plain_from) - i);
+                if (plain && batch.gl_state.cull_face) {
+                    batch.gl_state.cull_face = false;  // (one side of a card is drawn for both)
+                    graphics->setGLState(batch.gl_state);
+                }
                 if (indices[0] != GL_INVALID_INDEX) {
                     memcpy(&transforms[0], &(*draw_transforms)[i], to_draw * sizeof(mat4));
                 }
@@ -1347,7 +1396,8 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
                 graphics->BindUniformRing(UBO_INSTANCE_INFO, detail_object_instance_buffer);
 
                 CHECK_GL_ERROR();
-                graphics->DrawElementsInstanced(GL_TRIANGLES, bm.instance_num_faces, GL_UNSIGNED_INT, 0, to_draw);
+                graphics->DrawElementsInstanced(GL_TRIANGLES, plain ? bm.plain_num_faces : bm.instance_num_faces, GL_UNSIGNED_INT,
+                                                (const void*)(plain ? bm.instance_num_faces * sizeof(GLuint) : 0), to_draw);
                 CHECK_GL_ERROR();
                 ++num_detail_object_draw_calls;
             }
@@ -1805,7 +1855,69 @@ static void BladeRoots(const Model& model, std::vector<float>& roots) {
     }
 }
 
-void BatchModel::Create(const Model& detail_model) {
+// Overgrowth Online: the same tuft for far off, as more indices into the same vertices. A card there is several strips bowed over its
+// width, and all of it twice, for each side: what is left is its four corners. What isn't such a card keeps its own triangles
+static void PlainCards(const Model& model, std::vector<GLuint>& plain) {
+    const std::vector<GLfloat>&v = model.vertices, &n = model.normals, &uv = model.tex_coords;
+    const size_t count = v.size() / 3;
+    if (uv.size() < count * 2 || n.size() < count * 3) return;
+    std::vector<GLuint> parent(count);
+    std::map<std::array<int, 3>, GLuint> places;
+    for (size_t i = 0; i < count; ++i) {
+        const std::array<int, 3> at = {(int)lroundf(v[i * 3] * 5000.0f), (int)lroundf(v[i * 3 + 1] * 5000.0f), (int)lroundf(v[i * 3 + 2] * 5000.0f)};
+        parent[i] = places.insert({at, (GLuint)i}).first->second;
+    }
+    auto find = [&parent](GLuint a) {
+        while (parent[a] != a) a = parent[a] = parent[parent[a]];
+        return a;
+    };
+    for (size_t i = 0; i + 2 < model.faces.size(); i += 3) {
+        for (int k = 1; k < 3; ++k) parent[find(model.faces[i + k])] = find(model.faces[i]);
+    }
+    std::map<GLuint, std::pair<std::vector<GLuint>, std::vector<GLuint>>> cards;  // (its vertices, its indices)
+    for (GLuint i = 0; i < count; ++i) cards[find(i)].first.push_back(i);
+    for (size_t i = 0; i + 2 < model.faces.size(); i += 3) {
+        auto& to = cards[find(model.faces[i])].second;
+        to.insert(to.end(), model.faces.begin() + i, model.faces.begin() + i + 3);
+    }
+    for (auto& it : cards) {
+        const auto& points = it.second.first;
+        const auto& faces = it.second.second;
+        if (faces.size() > 6 && faces.size() <= 72) {
+            float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+            for (GLuint p : points) {
+                for (int k = 0; k < 2; ++k) {
+                    lo[k] = min(lo[k], uv[p * 2 + k]);
+                    hi[k] = max(hi[k], uv[p * 2 + k]);
+                }
+            }
+            GLuint corner[4];
+            bool whole = hi[0] - lo[0] > 0.02f && hi[1] - lo[1] > 0.02f;
+            for (int c = 0; c < 4 && whole; ++c) {
+                const float u = c == 0 || c == 3 ? lo[0] : hi[0], w = c < 2 ? lo[1] : hi[1];
+                float best = 1e9f;
+                for (GLuint p : points) {
+                    const float off = max(fabsf(uv[p * 2] - u) / (hi[0] - lo[0]), fabsf(uv[p * 2 + 1] - w) / (hi[1] - lo[1]));
+                    // (of the two sides' the same: the one the first corner's normal is of)
+                    const float turned = c ? 0.001f * (1.0f - (n[p * 3] * n[corner[0] * 3] + n[p * 3 + 1] * n[corner[0] * 3 + 1] + n[p * 3 + 2] * n[corner[0] * 3 + 2])) : 0.0f;
+                    if (off < 0.06f && off + turned < best) {
+                        best = off + turned;
+                        corner[c] = p;
+                    }
+                }
+                whole = best < 1e8f;
+            }
+            if (whole) {
+                for (int c : {0, 1, 2, 0, 2, 3}) plain.push_back(corner[c]);
+                continue;
+            }
+        }
+        plain.insert(plain.end(), faces.begin(), faces.end());
+    }
+    if (plain.size() * 3 > model.faces.size() * 2) plain.clear();  // (not worth it)
+}
+
+void BatchModel::Create(const Model& detail_model, bool plant) {
     if (created) {
         return;
     }
@@ -1902,7 +2014,12 @@ void BatchModel::Create(const Model& detail_model) {
         tex_index += 2;
     }
     vboc.Fill(kVBOFloat | kVBOStatic, sizeof(BatchVertex) * num_vertices, &bvs[0]);
-    vboc_el.Fill(kVBOElement | kVBOStatic, sizeof(GLuint) * num_faces * 3, &faces[0]);
+    std::vector<GLuint> plain;
+    if (plant) PlainCards(detail_model, plain);
+    plain_num_faces = (unsigned)plain.size();
+    faces.insert(faces.end(), plain.begin(), plain.end());
+    LOGD << "Detail object: " << num_faces << " triangles, far off " << plain.size() / 3 << std::endl;
+    vboc_el.Fill(kVBOElement | kVBOStatic, sizeof(GLuint) * faces.size(), &faces[0]);
     instance_num_faces = detail_model.faces.size();
 }
 

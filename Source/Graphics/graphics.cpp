@@ -51,6 +51,7 @@
 #include <Graphics/flares.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/temporal.h>
+#include <Graphics/mirror_pass.h>
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_compile.h>
 #include <Graphics/Vulkan/vk_draw.h>
@@ -111,6 +112,15 @@ bool g_s3tc_dxt5_textures = true;
 bool g_opengl_callback_error_dialog = true;
 bool g_perform_occlusion_query = false;
 std::string VulkanStartGuard();  // Overgrowth Online (stage 5.8; below)
+static bool vulkan_started = false;  // (its first 120 frames were shown)
+
+// How often in a row it failed: OpenGL for good only when it keeps failing, not after one reset of the driver
+static void CountVulkanFailures(const char* what, int many) {
+    if ((config.HasKey(what) ? config[what].toNumber<int>() : 0) != many) {
+        config.GetRef(what) = many;
+        config.Save(GetConfigPath());
+    }
+}
 static void LogSlowFrame();      // (below)
 bool g_gamma_correct_final_output = true;
 bool g_attrib_envobj_instancing_support = false;
@@ -987,8 +997,10 @@ void Graphics::SwapToScreen() {
             VkDraw::Present();
         }
         LogSlowFrame();
-        if (VkBackend::FramesPresented() == 120) {
-            deletefile(VulkanStartGuard().c_str());  // (it started: see InitScreen)
+        if (!vulkan_started && VkBackend::FramesPresented() >= 120) {
+            vulkan_started = true;  // (see InitScreen)
+            deletefile(VulkanStartGuard().c_str());
+            CountVulkanFailures("vulkan_failed_starts", 0);
         }
     } else {
         PROFILER_ZONE_STALL(g_profiler_ctx, "SDL_GL_SwapWindow");
@@ -1145,6 +1157,9 @@ void Graphics::Dispose() {
     screen_rr_specular_tex.clear();
     screen_rr_normal_tex.clear();
     rr_guides = false;
+    screen_mirror_normal_tex.clear();
+    screen_mirror_share_tex.clear();
+    mirror_guides = false;
     post_color_tex.clear();
 
     post_effects.temp_screen_tex.clear();
@@ -1152,7 +1167,13 @@ void Graphics::Dispose() {
     post_effects.motion_blur_tex.clear();
 
     if (UseVulkan()) {
+        const bool shown = VkBackend::FramesPresented() > 0;
         VkBackend::Shutdown();  // (before the window: its surface)
+        if (shown) {  // (it ended well, however soon: nothing failed)
+            deletefile(VulkanStartGuard().c_str());
+            CountVulkanFailures("vulkan_failed_starts", 0);
+            CountVulkanFailures("vulkan_losses", 0);
+        }
     }
     if (gl_context) {
         SDL_GL_DeleteContext(gl_context);
@@ -1484,14 +1505,18 @@ void Graphics::InitScreen() {
         // the Vulkan renderer, OpenGL when it can't start; anything else is OpenGL. (The
         // GL attributes are set either way: a failed Vulkan start makes a GL window.) A
         // Vulkan start that never reached its first frames (the game or the driver died
-        // there) makes the next start OpenGL's, saved in the config (stage 5.8)
+        // there) makes the next start OpenGL's; two of them in a row all later ones too,
+        // saved in the config (stage 5.8)
         const std::string renderer = config["renderer"].str();
         bool want_vulkan = renderer == "vulkan" || renderer == "auto";
         if (want_vulkan && fileexists(VulkanStartGuard().c_str()) == 0) {
-            LOGE << "The last Vulkan start didn't reach its first frames: OpenGL from now on (Settings, Graphics, Renderer)" << std::endl;
+            const bool again = config.HasKey("vulkan_failed_starts") && config["vulkan_failed_starts"].toNumber<int>() > 0;
+            LOGE << "The last Vulkan start didn't reach its first frames: OpenGL " << (again ? "from now on (Settings, Graphics, Renderer)" : "this time, Vulkan is tried again at the next start") << std::endl;
             deletefile(VulkanStartGuard().c_str());
-            config.GetRef("renderer") = std::string("gl");
-            config.Save(GetConfigPath());
+            if (again) {
+                config.GetRef("renderer") = std::string("gl");
+            }
+            CountVulkanFailures("vulkan_failed_starts", again ? 0 : 1);
             want_vulkan = false;
         }
         if (want_vulkan) {
@@ -1633,10 +1658,19 @@ void Graphics::InitScreen() {
                 window_dims[0], window_dims[1],
                 window_flags | SDL_WINDOW_OPENGL);
         } else {
-            // (the GPU lost or out of reach later: the next start is OpenGL's, stage 5.8)
-            VkBackend::OnFatal([] {
-                config.GetRef("renderer") = std::string("gl");
-                config.Save(GetConfigPath());
+            // (the GPU lost or out of reach later, stage 5.8: a driver that was reset or updated runs again at the next start;
+            // OpenGL's turn is after the third time without a session that ended well)
+            VkBackend::OnFatal([]() -> const char* {
+                if (!vulkan_started) {  // (its guard is still there: InitScreen)
+                    return "The game will start with OpenGL next time.";
+                }
+                const int lost = 1 + (config.HasKey("vulkan_losses") ? config["vulkan_losses"].toNumber<int>() : 0);
+                if (lost >= 3) {
+                    config.GetRef("renderer") = std::string("gl");
+                }
+                CountVulkanFailures("vulkan_losses", lost >= 3 ? 0 : lost);
+                return lost >= 3 ? "It is the third time in a row: the game will start with OpenGL next time (Settings, Graphics, Renderer chooses again)."
+                                 : "The graphics card or its driver stopped answering. Please start the game again.";
             });
         }
 
@@ -1883,9 +1917,10 @@ void Graphics::InitScreen() {
         }
     }
     const bool rr_wanted = Temporal::RayReconstructionWanted();
+    const bool mirror_wanted = MirrorPass::Wanted();
     if (render_dims[0] != old_render_dims[0] || render_dims[1] != old_render_dims[1] || config_.FSAA_samples() != old_FSAA_samples ||
         config_.temporal_aa() != old_temporal_aa || scene_dims[0] != old_scene_dims[0] || scene_dims[1] != old_scene_dims[1] ||
-        rr_wanted != old_rr_guides) {
+        rr_wanted != old_rr_guides || mirror_wanted != old_mirror_guides) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Setting up framebuffers for post effects");
         PushRenderTarget();
 
@@ -1972,6 +2007,17 @@ void Graphics::InitScreen() {
             rr_guides = true;
             LOGI << "DLSS Ray Reconstruction: the scene writes its guides" << std::endl;
         }
+        screen_mirror_normal_tex.clear();
+        screen_mirror_share_tex.clear();
+        mirror_guides = false;
+        if (mirror_wanted && !rr_guides) {  // Overgrowth Online (RT): what reflections are traced from (mirror_pass.h)
+            screen_mirror_normal_tex = textures->makeRectangularTexture(scene_dims[0], scene_dims[1], GL_RGBA16F, GL_RGBA);
+            textures->SetTextureName(screen_mirror_normal_tex, "Mirror::Normal Roughness");
+            screen_mirror_share_tex = textures->makeRectangularTexture(scene_dims[0], scene_dims[1], GL_RGBA8, GL_RGBA);
+            textures->SetTextureName(screen_mirror_share_tex, "Mirror::Share");
+            scene_target.Color(screen_mirror_normal_tex).Color(screen_mirror_share_tex);
+            mirror_guides = true;
+        }
         scene_target.Depth(screen_depth_tex);
         BindRenderTarget(scene_target);
         CHECK_FBO_ERROR();
@@ -2019,6 +2065,7 @@ void Graphics::InitScreen() {
     old_FSAA_samples = config_.FSAA_samples();
     old_temporal_aa = config_.temporal_aa();
     old_rr_guides = rr_wanted;
+    old_mirror_guides = mirror_wanted;
     first_load = false;
     gl_lib_loaded_ = true;
     settings_changed = true;
@@ -2980,6 +3027,7 @@ void Graphics::SetUpShadowTextures() {
     if (!g_simple_shadows && g_level_shadows) {
         cascade_shadow_depth_ref = textures->makeTexture(cascade_shadow_res, cascade_shadow_res, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT);
         textures->SetTextureName(cascade_shadow_depth_ref, "Cascade Shadow Depth");
+        last_shadow_update_time = 0.0f;  // (nothing is in them yet)
 
         textures->setFilters(GL_NEAREST, GL_NEAREST);
         cascade_shadow_color_ref = textures->makeTexture(2048, 2048, GL_RGBA, GL_RGBA);

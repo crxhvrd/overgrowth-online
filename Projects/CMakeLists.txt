@@ -973,6 +973,8 @@ SET(OVERGROWTH_INTERNAL_SRCS
     ${SRCDIR}/Internal/profiler.cpp
     ${SRCDIR}/Internal/filesystem.h
     ${SRCDIR}/Internal/filesystem.cpp
+    ${SRCDIR}/Internal/mod_guard.cpp
+    ${SRCDIR}/Internal/mod_guard.h
     ${SRCDIR}/Internal/modloading.cpp
     ${SRCDIR}/Internal/modloading.h
     ${SRCDIR}/Internal/modid.cpp
@@ -1282,6 +1284,7 @@ IF(BUILD_OVERGROWTH)
         # Overgrowth Online: the map generator, built as Tools/mapgen builds it (the same seed, the same map)
         FILE(GLOB MAPGEN_SRCS ${SRCDIR}/MapGen/*.cpp)
         SET_SOURCE_FILES_PROPERTIES(${MAPGEN_SRCS} PROPERTIES COMPILE_FLAGS "/std:c++17 /fp:strict /utf-8")
+        SET_SOURCE_FILES_PROPERTIES(${SRCDIR}/Internal/mod_guard.cpp PROPERTIES COMPILE_FLAGS "/std:c++17")
     ENDIF()
     target_add_grouped_source(Overgrowth Testing)
     target_add_grouped_source(Overgrowth Online/Message)

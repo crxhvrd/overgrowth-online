@@ -732,6 +732,7 @@ void Terrain::CalcDetailTextures() {
         const std::string map = i < num_colors ? PbrMapFor(detail_maps_info[i].colorpath) : "";
         pbr_layer_roughness[i] = layer[0];
         pbr_layer_reflectance[i] = layer[2];
+        pbr_layer_tiles[i] = i < num_colors ? GroundTilesFor(detail_maps_info[i].colorpath) : 1.0f;
         pbr_layer_maps[i] = map.empty() ? -1.0f : (float)Textures::Instance()->loadArraySlice(detail_pbr_texture_ref, map);
     }
 

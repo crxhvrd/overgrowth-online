@@ -279,6 +279,8 @@ class ModInstance {
     bool active;
     bool needs_restart;
     bool supports_online;
+    bool says_not_online = false;  // Overgrowth Online: (<SupportsOnline>false</SupportsOnline>)
+    bool made_for_this = false;    // Overgrowth Online: (<OvergrowthOnline>true</OvergrowthOnline>, see mod_guard.h)
     bool explicit_version_support;
     ModID sid;
 
@@ -311,6 +313,8 @@ class ModInstance {
     bool HasBeenActivated() const;
     bool NeedsRestart() const;
     bool SupportsOnline() const;
+    bool MadeForThis() const { return made_for_this; }
+    std::string WorkshopID();  // (Overgrowth Online: "" if it isn't from there)
     bool ExplicitVersionSupport() const;
 
     /* Evaluate if this mod could be uploaded to steam or other */

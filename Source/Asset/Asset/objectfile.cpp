@@ -94,7 +94,7 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     TiXmlHandle hDoc(&doc);
     TiXmlElement* palette_map_element = hDoc.FirstChildElement("Object").FirstChildElement("PaletteMap").Element();
     if (palette_map_element) {
-        palette_map_path = palette_map_element->GetText();
+        palette_map_path = OrEmpty(palette_map_element->GetText());
         LoadAttribIntoString(palette_map_element, "label_red", palette_label[_pm_red]);
         LoadAttribIntoString(palette_map_element, "label_green", palette_label[_pm_green]);
         LoadAttribIntoString(palette_map_element, "label_blue", palette_label[_pm_blue]);
@@ -104,8 +104,8 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
 
     TiXmlElement* detail_map_element = hDoc.FirstChildElement("Object").FirstChildElement("DetailMaps").FirstChildElement("DetailMap").Element();
     while (detail_map_element) {
-        m_detail_color_maps.push_back(detail_map_element->Attribute("colorpath"));
-        m_detail_normal_maps.push_back(detail_map_element->Attribute("normalpath"));
+        m_detail_color_maps.push_back(OrEmpty(detail_map_element->Attribute("colorpath")));
+        m_detail_normal_maps.push_back(OrEmpty(detail_map_element->Attribute("normalpath")));
         const char* material = detail_map_element->Attribute("materialpath");
         m_detail_map_scale.push_back(1.0f);
         detail_map_element->QueryFloatAttribute("scale", &(m_detail_map_scale.back()));
@@ -204,6 +204,24 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         crown->QueryFloatAttribute("spread_up", &crown_spread[1]);
     }
 
+    card_at = -1.0f;
+    card_until = false;
+    card.clear();
+    card_place = vec4(0.0f);
+    card_through = vec3(0.42f);
+    TiXmlElement* card_tag = hDoc.FirstChildElement("Object").FirstChildElement("Card").Element();
+    if (card_tag) {
+        card_tag->QueryFloatAttribute("at", &card_at);
+        int until = 0;
+        card_tag->QueryIntAttribute("until", &until);
+        card_until = until != 0;
+        card = card_tag->GetText() ? card_tag->GetText() : "";
+        const char* place[4] = {"x", "y", "z", "radius"};
+        const char* through[3] = {"r", "g", "b"};
+        for (int i = 0; i < 4; ++i) card_tag->QueryFloatAttribute(place[i], &card_place[i]);
+        for (int i = 0; i < 3; ++i) card_tag->QueryFloatAttribute(through[i], &card_through[i]);
+    }
+
     gi_model.clear();
     gi_offset = vec3(0.0f);
     gi_tint = vec3(1.0f);
@@ -252,7 +270,8 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         // height in the map's alpha for parallax. Assets are given maps a few at a time, user 12-21)
         pbr_always = pbr_always || !m_detail_pbr_maps.back().empty();
     }
-    if (pbr_always && shader_name.find("#PBR") == std::string::npos) {
+    rock = IsRock(rel_path);
+    if (rock || (pbr_always && shader_name.find("#PBR") == std::string::npos)) {
         static const std::map<std::string, std::string> kOldNames = {  // (as EnvObject::Load writes them out)
             {"cubemap", "envobject #TANGENT"}, {"cubemapobj", "envobject"}, {"cubemapalpha", "envobject #TANGENT #ALPHA"},
             {"plant", "envobject #TANGENT #ALPHA #PLANT"}, {"plant_less_movement", "envobject #TANGENT #ALPHA #PLANT"},
@@ -262,10 +281,14 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         if (old != kOldNames.end()) {
             shader_name = old->second;
         }
-        if (shader_name.compare(0, 9, "envobject") == 0) {
+        const bool ours = shader_name.compare(0, 9, "envobject") == 0;
+        if (ours && pbr_always && shader_name.find("#PBR") == std::string::npos) {
             shader_name += " #PBR";
-        } else {
+        } else if (!ours) {
             pbr_always = false;
+        }
+        if (ours && rock && shader_name.find("#ROCK") == std::string::npos) {
+            shader_name += " #ROCK";
         }
     }
     if (pbr_map.empty()) {

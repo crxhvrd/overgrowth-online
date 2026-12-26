@@ -87,8 +87,11 @@ class SaveFile {
 
     bool SaveExist(const std::string campaign_id, const std::string save_category, const std::string save_name);
 
+    // Overgrowth Online: a save that can't be read is kept beside it as "_damaged", and the newest whole one is taken: what was being
+    // written ("_temp"), then the last start's ("_backup")
     bool ReadFromFile(const std::string& filepath);
-    bool LoadFromRAM(void* mem);
+    static bool Exists(const std::string& filepath);  // (it, or one of those)
+    bool LoadFromRAM(void* mem, int size);
     void Clear();
     void SetWriteFile(const std::string& filepath);
     bool WriteToFile(const std::string& filepath);
@@ -104,6 +107,6 @@ class SaveFile {
    private:
     std::vector<SavedLevel> levels_;
     std::string filepath_;
-    uint16_t loaded_version;
-    bool queue_write_in_place_;
+    uint16_t loaded_version = 0;
+    bool queue_write_in_place_ = false;
 };

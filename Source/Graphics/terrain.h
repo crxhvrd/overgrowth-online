@@ -79,7 +79,7 @@ class Terrain {
     TextureRef detail_texture_ref;         // array texture
     TextureRef detail_normal_texture_ref;  // array texture
     TextureRef detail_pbr_texture_ref;     // Overgrowth Online: the layers' material maps, an array (Graphics/pbr_material.h)
-    vec4 pbr_layer_roughness, pbr_layer_reflectance, pbr_layer_maps;  // (maps: the slice, -1 none)
+    vec4 pbr_layer_roughness, pbr_layer_reflectance, pbr_layer_maps, pbr_layer_tiles;  // (maps: the slice, -1 none; tiles: GroundTilesFor)
     std::vector<vec4> detail_texture_color;
     std::vector<vec4> detail_texture_color_srgb;
     TextureAssetRef detail_texture_weights;

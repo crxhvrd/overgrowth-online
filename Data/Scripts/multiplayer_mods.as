@@ -16,6 +16,8 @@ class GameMods {
     array<string> install;   // theirs, not on this machine
     array<string> enable;    // theirs, off here
     array<string> disable;   // on here, not theirs
+    array<string> update;    // on in both, in another version
+    array<string> pages;     // where to get install's and update's: "Workshop number=name"
 }
 
 array<string> ModNames(const string &in field) {
@@ -29,7 +31,7 @@ array<string> ModNames(const string &in field) {
     return names;
 }
 
-// The last four fields of a row, from `at`
+// The end of a row, from `at`: four fields, the game's marks, two more
 GameMods@ ReadGameMods(array<string>@ fields, uint at, const string &in match, const string &in version) {
     GameMods@ m = GameMods();
     m.match = match;
@@ -40,6 +42,10 @@ GameMods@ ReadGameMods(array<string>@ fields, uint at, const string &in match, c
         m.enable = ModNames(fields[at + 2]);
         m.disable = ModNames(fields[at + 3]);
     }
+    if(fields.length() >= at + 7) {
+        m.update = ModNames(fields[at + 5]);
+        m.pages = ModNames(fields[at + 6]);
+    }
     return m;
 }
 
@@ -49,6 +55,35 @@ bool WrongVersion(GameMods@ m) {
 
 bool CanJoin(GameMods@ m) {
     return m.match != "other" && !WrongVersion(m);
+}
+
+// The mod to get next, as "number=name": those whose page was opened come last, so that
+// each press shows another one while Steam still downloads the first
+array<string> pages_opened;
+
+string NextModPage(GameMods@ m) {
+    for(uint i = 0; i < m.pages.length(); ++i) {
+        if(pages_opened.find(m.pages[i]) < 0) {
+            return m.pages[i];
+        }
+    }
+    return m.pages.length() > 0 ? m.pages[0] : "";
+}
+
+string ModPageName(const string &in page) {
+    int at = page.findFirst("=");
+    return at < 0 ? "" : page.substr(at + 1);
+}
+
+bool OpenModPage(const string &in page) {
+    int at = page.findFirst("=");
+    if(at <= 0 || !Online_OpenModPage(page.substr(0, at))) {
+        return false;
+    }
+    if(pages_opened.find(page) < 0) {
+        pages_opened.insertLast(page);
+    }
+    return true;
 }
 
 // "Install: A, B, C, D, +2 more", all of them on hover
@@ -90,7 +125,10 @@ void DrawGameMods(GameMods@ m) {
         if(m.disable.length() > 0) {
             DrawModNames("Turn off", m.disable, kWarnColor);
         }
-        if(m.install.length() + m.enable.length() + m.disable.length() == 0) {
+        if(m.update.length() > 0) {
+            DrawModNames("Another version", m.update, kWarnColor);
+        }
+        if(m.install.length() + m.enable.length() + m.disable.length() + m.update.length() == 0) {
             ImGui_TextColored(kWarnColor, "Different mods: this game would turn you away");
         }
     }

@@ -22,9 +22,13 @@ namespace VkNrd {
 
 // NRD can run here: built with it, NRD.dll there and the version built against, its
 // passes made (why not is logged once)
-bool Available();
+// Its instances, each with its own images and history: the shadows (the sun's, the lights'), and the soft light (AO and GI) at the scene's
+// size or at half of it each way, one of those two at a time
+enum Set { kShadows, kLight, kHalfLight, kSets };
 
-// Its images (GENERAL layout), at the scene's size
+bool Available(Set set = kShadows);
+
+// Its images (GENERAL layout), at their set's size (kLight reads the shadows' first three)
 enum Image {
     kViewZ,              // R32F: view-space Z (negative ahead); the sky beyond the denoising range
     kNormalRoughness,    // A2B10G10R10: NRD_FrontEnd_PackNormalAndRoughness (oct-packed normal, linear roughness)
@@ -58,15 +62,15 @@ struct Frame {
 
 // The images at this size (made again on a change, the history then started over),
 // their layouts set in `cmd` the first time; false: NRD isn't available
-bool Prepare(VkCommandBuffer cmd, uint32_t width, uint32_t height);
-VkImageView View(Image image);
+bool Prepare(VkCommandBuffer cmd, Set set, uint32_t width, uint32_t height);
+VkImageView View(Image image, Set set = kShadows);
 // The frame index the next Denoise hands NRD (GI's checkerboard: the cells traced, BLACK
 // mode, are where (x + y + it) is even)
-uint32_t FrameIndex();
+uint32_t FrameIndex(Set set);
 
 // The denoisers' passes recorded into `cmd`, after PREPARE wrote the inputs (barriers
 // before, between and after: the outputs ready for compute reads). `ring` (0..3): which
 // part of the constants buffer, one the GPU is done with
-bool Denoise(VkCommandBuffer cmd, const Frame& frame, int ring);
+bool Denoise(VkCommandBuffer cmd, Set set, const Frame& frame, int ring);
 
 }  // namespace VkNrd

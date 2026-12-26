@@ -106,6 +106,12 @@ in vec2 tex_coord_attrib;
     in vec2 morph_tex_offset_attrib;
     in vec2 fur_tex_coord_attrib;
 
+    #if defined(FUR_SHELL)
+        #define FUR_VERTEX
+        #include "fur.glsl"
+        invariant gl_Position;
+    #endif
+
     #if defined(GPU_SKINNING)
 
         in vec4 bone_weights;
@@ -473,6 +479,16 @@ out vec3 world_vert;
     }
 #endif
 
+#if defined(CARD)
+    #include "tree_card.glsl"
+    uniform vec4 card_place;  // its middle in the model's space, how far it goes
+    uniform vec3 card_eye;
+    out vec3 card_spot;
+    flat out vec3 card_way;
+    flat out vec4 card_mid;
+    flat out vec4 card_turned;
+#endif
+
 const float water_height = 26.0;
 const float refract_amount = 0.6;
 
@@ -653,6 +669,12 @@ vec3 transform_vec3(vec3 scale, vec4 rotation_quat, vec3 translation, vec3 value
 }
 
 
+#if defined(MIRROR_PASS)  // Overgrowth Online (mirror_pass.glsl): the whole picture
+in vec2 corner;
+void main() {
+    gl_Position = vec4(corner, 0.5, 1.0);
+}
+#else
 void main() {
     #if defined(PARTICLE)
         #ifdef INSTANCED
@@ -681,7 +703,33 @@ void main() {
             instance_id = gl_InstanceID;
         #endif
     #elif defined(GPU_PARTICLE_FIELD)
-        instance_id = gl_InstanceID*1000 + (gl_VertexID/4);
+        // (Overgrowth Online: of a million only the flakes with a size are sent, KEEP of every OF, each the one it was before.
+        // particles.cpp FieldShare has the same numbers: change both)
+        #if defined(ASH) || defined(SANDSTORM)
+            const int KEEP = 16, OF = 83;
+        #elif defined(RAIN) && defined(HEAVEN_MIASMA)
+            const int KEEP = 1, OF = 83;
+        #elif defined(RAIN) && defined(MED)
+            const int KEEP = 8, OF = 83;
+        #elif defined(RAIN) && defined(LOW)
+            const int KEEP = 3, OF = 83;
+        #elif defined(RAIN)
+            const int KEEP = 1, OF = 1;
+        #elif defined(SNOW) && defined(MED)
+            const int KEEP = 11, OF = 83;  // (the eleventh: puffs metres wide, together a faint mist)
+        #elif defined(SNOW)
+            const int KEEP = 1, OF = 1;
+        #elif defined(BUGS) && defined(FIREFLY)
+            const int KEEP = 1, OF = 8;
+        #elif defined(BUGS) && defined(MOREBUGS)
+            const int KEEP = 1, OF = 4;
+        #elif defined(BUGS)
+            const int KEEP = 1, OF = 10;
+        #else
+            const int KEEP = 1, OF = 1;
+        #endif
+        int flake = gl_InstanceID*1000 + (gl_VertexID/4);
+        instance_id = flake/KEEP*OF + flake%KEEP;
         float speed = 0.0;
         float fall_speed = 0.0;
         float size = 0.005 * (sin(instance_id*1.327)*0.5+1.0);
@@ -927,7 +975,17 @@ void main() {
                 //alpha *= 0.2;
 
                 if(type == 10){
-                    alpha = 0.001;
+                    // (Overgrowth Online: the farther, the wider they are, and the fainter: envobject.frag has them gone at 16 m. Nearly all
+                    // of this field's time went there. So of the far ones only some, each as dense as those it stands for)
+                    float share = mix(1.0, 0.12, smoothstep(3.0, 11.0, dist));
+                    float which = fract(float(instance_id / 83) * 0.61803399);
+                    float blur = max(0.0001, 0.5 * share * (1.0 - share));  // (they come and go softly; `share` of them on the whole)
+                    float stays = clamp((share - which) / blur + 0.5, 0.0, 1.0);
+                    alpha = 0.001 * stays / share;
+
+                    if(stays <= 0.0 || dist > 16.0 + size * 1.5){
+                        size = 0.0;
+                    }
                 }
             #endif
 
@@ -1190,6 +1248,24 @@ void main() {
             #endif
         #endif
 
+        #if defined(FUR_SHELL) && defined(GPU_SKINNING)
+        {
+            // Overgrowth Online: one of the fur's layers
+            vec4 swung = vec4(0.0);
+            float wet = 0.0;
+            for (int i = 0; i < 4; i++) {
+                swung += bone_weights[i] * texelFetch(tex20, fur_base + 2 * int(bone_ids[i]));
+                wet += bone_weights[i] * texelFetch(tex20, fur_base + 2 * int(bone_ids[i]) + 1).x;
+            }
+            fur_wet = wet;
+            vec3 fur_out = FurOut(mat3(concat_bone), vertex_attrib, swung, wet);
+            transformed_vertex += fur_out;
+            #if defined(TEMPORAL_MV) && !defined(DEPTH_ONLY)
+                taa_prev_vertex += fur_out;
+            #endif
+        }
+        #endif
+
         mat4 projection_view_mat = mvp;
 
         // Set up varyings to pass bone matrix to fragment shader
@@ -1301,7 +1377,22 @@ void main() {
             transformed_vertex.xyz += quat_mul_vec3(GetInstancedModelRotationQuat(instance_id), vertex_offset);
         #endif
 
-        #if defined(PLANT) || defined(SWAYS)
+        #if defined(CARD)
+        {
+            vec3 size = GetInstancedModelScale(instance_id).xyz;
+            card_turned = GetInstancedModelRotationQuat(instance_id);
+            card_mid = vec4(transform_vec3(size, card_turned, model_translation_attrib, card_place.xyz), abs(size.y));
+            card_way = CardTurn(vec4(-card_turned.xyz, card_turned.w), normalize(card_eye - card_mid.xyz));
+            vec3 right = CardRight(card_way);
+            // (seen from above 34 degrees it is as wide as its u says: MapGen/card_baker.cpp)
+            card_spot = right * (card_way.y > 0.559 ? tex_coord_attrib.x : vertex_attrib.x) + cross(card_way, right) * vertex_attrib.y;
+            transformed_vertex = card_mid.xyz + CardTurn(card_turned, card_spot) * card_mid.w;
+            // (straight at the eye, to before all of the tree: what it draws is never nearer than this, so what stands in front of it hides it
+            // before it is shaded)
+            float off = distance(transformed_vertex, card_eye);
+            transformed_vertex = mix(card_eye, transformed_vertex, max(0.1, 1.0 - 1.02 * card_place.w * card_mid.w / off));
+        }
+        #elif defined(PLANT) || defined(SWAYS)
         {
             // (ray tracing has this too: rt_plant.comp, raytrace.cpp)
             vec3 size = GetInstancedModelScale(instance_id).xyz;
@@ -1390,3 +1481,4 @@ void main() {
     #endif
     #endif  // SHADOW_CASCADE
 }
+#endif  // MIRROR_PASS

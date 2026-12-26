@@ -75,6 +75,7 @@ struct ScriptFile {
     FileRangeList file_range;
     int64_t latest_modification;
     unsigned long hash;
+    int set = 0;  // Overgrowth Online: whose files it includes (ModGuard::ScriptSet)
 
     void ExpandIncludePaths();
     LineFile GetCorrectedLine(unsigned line) const;

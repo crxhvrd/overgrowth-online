@@ -105,9 +105,10 @@ BaseState<PendingConnection>* StateHandshake::OnUpdate() {
         }
 
         if (actor->active_mods_string != OnlineUtility::GetActiveModsString()) {
-            Online::Instance()->AddLocalChatMessage("\"" + actor->player_name + "\" tried to connect, but was rejected entry due to a mod mismatch");
-            Online::Instance()->AddLocalChatMessage(" - Expected mods: \"" + OnlineUtility::GetActiveModsString() + "\"");
-            Online::Instance()->AddLocalChatMessage(" - Client's mods: \"" + actor->active_mods_string + "\"");
+            const std::string ours = OnlineUtility::GetActiveModsString();
+            Online::Instance()->AddLocalChatMessage(actor->player_name + " couldn't join: other mods than yours");
+            Online::Instance()->AddLocalChatMessage(" - Yours: " + (ours.empty() ? "none" : ours));
+            Online::Instance()->AddLocalChatMessage(" - Theirs: " + (actor->active_mods_string.empty() ? "none" : actor->active_mods_string));
 
             Online::Instance()->CloseConnection(actor->net_connection_id, ConnectionClosedReason::MOD_MISMATCH);
             return new StateSuspended();

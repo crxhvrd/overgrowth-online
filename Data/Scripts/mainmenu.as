@@ -50,6 +50,10 @@ void Initialize() {
 	}
 	setBackGround();  // (Overgrowth Online: no black bar down the screen behind the buttons)
 	controller_wraparound = true;
+	string news = ModsNews();  // (Overgrowth Online: once for each choice of mods)
+	if(news != "") {
+		QueueBasicPopup("Mods made for the original game", news);
+	}
 }
 
 void BuildUI(){
@@ -122,7 +126,7 @@ void Update() {
         else if ( message.name == "Multiplayer")
         {
             if(Online_HasActiveIncompatibleMods()) {
-                QueueBasicPopup("Error", "Unsupported mods detected!\nPlease disable them before trying to play online!\n\n" + Online_GetActiveIncompatibleModsString());
+                QueueBasicPopup("Mods", "These mods change the game's own scripts, so they only work alone.\nTurn them off in Mods to play online:\n\n" + Online_GetActiveIncompatibleModsString());
             } else {
                 if(GetConfigValueInt("difficulty_preset_value") == 0){
                     this_ui.SendCallback( "multiplayer_menu.as" );

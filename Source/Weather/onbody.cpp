@@ -435,6 +435,23 @@ void SetBody(Shaders* shaders, int character, const Model& model) {
     shaders->SetUniformVec4("body_mud", vec4(body.legs_sand, body.legs_mud, body.fresh, body.mud + body.legs_mud));
 }
 
+float Soaked(int character, size_t bone) {
+    const auto found = g_bodies.find(character);
+    if (found == g_bodies.end()) {
+        return 0.0f;
+    }
+    const OnBody& body = found->second;
+    float wet = body.soak;
+    if (bone < body.washed.size()) {
+        const vec4& w = body.washed[bone];
+        wet = std::max(wet, std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]));
+    }
+    if (bone < body.muddy.size()) {
+        wet = std::max(wet, 0.8f * body.muddy[bone][3] * (0.4f + 0.6f * body.fresh));
+    }
+    return Clamp(wet);
+}
+
 void CopyTouched(int character, vec4* to, size_t bones) {
     const auto found = g_bodies.find(character);
     const std::vector<vec4>* of[kBoneTexels] = {};

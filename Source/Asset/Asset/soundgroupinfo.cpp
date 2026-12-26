@@ -36,7 +36,7 @@
 
 #include <sstream>
 
-SoundGroupInfo::SoundGroupInfo(AssetManager* owner, uint32_t asset_id) : AssetInfo(owner, asset_id) {
+SoundGroupInfo::SoundGroupInfo(AssetManager* owner, uint32_t asset_id) : AssetInfo(owner, asset_id), num_variants(1), delay(0.0f), volume(1.0f), max_distance(30.0f) {
 }
 
 bool SoundGroupInfo::ParseXML(const char* data) {

@@ -55,10 +55,10 @@ void AudioPlaySoundGroupVoiceMessage::Deserialize(void* object, binn* l) {
 
 void AudioPlaySoundGroupVoiceMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     AudioPlaySoundGroupVoiceMessage* t = static_cast<AudioPlaySoundGroupVoiceMessage*>(object);
-    if (!OnlineUtility::IsSafeAssetPath(t->path)) {
-        return;  // (a sound under Data/, nothing else)
+    if (!OnlineUtility::IsVoiceName(t->path) || !(t->delay >= 0.0f && t->delay <= 60.0f)) {
+        return;
     }
-    ObjectID object_id = Online::Instance()->GetOriginalID(t->id);
+    ObjectID object_id = Online::Instance()->GetObjectID(t->id);
 
     SceneGraph* scene_graph = Engine::Instance()->GetSceneGraph();
     if (scene_graph != nullptr) {
@@ -66,6 +66,7 @@ void AudioPlaySoundGroupVoiceMessage::Execute(const OnlineMessageRef& ref, void*
         if (obj != nullptr && obj->GetType() == _movement_object) {
             MovementObject* movement_object = (MovementObject*)obj;
             movement_object->PlaySoundGroupVoice(t->path, t->delay);
+            ++Online::Instance()->voices_from_others;
         } else {
             LOGW << "Unable to find movement object with ID: " << object_id << " (" << t->id << ")" << std::endl;
         }

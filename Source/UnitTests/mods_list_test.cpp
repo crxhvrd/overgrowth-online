@@ -127,4 +127,30 @@ void modslist::test<8>() {
     ensure_equals(d.theirs, std::string(""));
     ensure_equals(d.disable, std::string("Mine"));
 }
+
+template <>
+template <>
+void modslist::test<9>() {
+    set_test_name("another version of a mod, and where to get what's missing");
+    Mods theirs = {{"map", "Map", true, "aa11", "123"}, {"hat", "Hat", true, "bb22", "456"}, {"own", "Own", true, "cc33", ""}, {"same", "Same", true, "dd44", "789"}};
+    std::string list = OnlineUtility::MakeModsList(theirs);
+    ensure_equals(list, std::string("hat=Hat^bb22^456|map=Map^aa11^123|own=Own^cc33^|same=Same^dd44^789"));
+    Mods mine = {{"map", "Map", true, "aa12", "123"}, {"same", "Same", true, "dd44", ""}};
+    OnlineUtility::ModDifference d = OnlineUtility::CompareMods(list, mine);
+    ensure_equals(d.theirs, std::string("Hat|Map|Own|Same"));
+    ensure_equals(d.install, std::string("Hat|Own"));
+    ensure_equals(d.update, std::string("Map"));
+    ensure_equals(d.pages, std::string("456=Hat|123=Map"));
+    ensure_equals(d.disable, std::string(""));
+    ensure_equals(OnlineUtility::Explain(d), std::string("Get: Hat, Own\nAnother version than the host's: Map"));
+}
+
+template <>
+template <>
+void modslist::test<10>() {
+    set_test_name("a page's number is a number, whoever wrote the lobby's text");
+    OnlineUtility::ModDifference d = OnlineUtility::CompareMods("a=A^1f^12&x=http|b=B^zz^99999999999999999999999|c=C^^|d=D^|e=E^1^2^3", Mods());
+    ensure_equals(d.install, std::string("A|B|C|D|E"));
+    ensure_equals(d.pages, std::string(""));
+}
 }  // namespace tut

@@ -33,6 +33,7 @@
 #include <Math/ivec3.h>
 #include <Math/ivec4.h>
 
+#include <Internal/mod_guard.h>
 #include <Internal/config.h>
 #include <Internal/profiler.h>
 #include <Internal/modloading.h>
@@ -262,7 +263,7 @@ class CBytecodeStream : public asIBinaryStream {
 const uint32_t script_bytecode_ver = 10;
 const uint32_t script_bytecode_program_build_length = 512;
 
-int ASModule::CompileScript(const Path& path) {
+int ASModule::CompileScript(const Path& asked_path) {
     fast_var_ptr_map.clear();
     var_ptr_by_name.clear();
     func_map_.clear();
@@ -272,6 +273,12 @@ int ASModule::CompileScript(const Path& path) {
             asIScriptEngine* engine = module_->GetEngine();
             module_->Discard();
             AttachToEngine(engine);
+        }
+        // Overgrowth Online: from which files, with mods on (mod_guard.h); another set if one fails
+        Path path = asked_path;
+        if (asked_path.isValid()) {
+            const Path chosen = ModGuard::FindScript(asked_path.GetOriginalPathStr(), ModGuard::SetFor(asked_path.GetOriginalPathStr()));
+            path = chosen.isValid() ? chosen : asked_path;
         }
         // Load the script file, along with all its include files
         const ScriptFile& script_file = *ScriptFileUtil::GetScriptFile(path);
@@ -367,6 +374,9 @@ int ASModule::CompileScript(const Path& path) {
                     (showModPollution ? (script_file.GetModPollutionInformation() + "\n") : "") +
                     CorrectASError(*(active_angelscript_error_string),
                                    script_file);
+                if (ModGuard::ScriptFailed(path.GetOriginalPathStr(), corrected_error)) {
+                    continue;
+                }
                 ErrorResponse err;
                 err = DisplayError(title.c_str(),
                                    corrected_error.c_str(),
@@ -384,10 +394,14 @@ int ASModule::CompileScript(const Path& path) {
                     (showModPollution ? (script_file.GetModPollutionInformation() + "\n") : "") +
                     CorrectASError(*(active_angelscript_error_string),
                                    script_file);
-                ErrorResponse err;
-                err = DisplayError(title.c_str(),
-                                   corrected_error.c_str(),
-                                   _ok_cancel_retry);
+                ErrorResponse err = _continue;
+                if (ModGuard::SetFor(path.GetOriginalPathStr()) == ModGuard::kNormal) {
+                    err = DisplayError(title.c_str(),
+                                       corrected_error.c_str(),
+                                       _ok_cancel_retry);
+                } else {  // (Overgrowth Online: a mod's: for its author, not for who plays it)
+                    LOGW << corrected_error << std::endl;
+                }
                 if (err == _continue) {
                     retry = false;
                 }

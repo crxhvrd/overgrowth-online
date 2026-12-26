@@ -78,12 +78,12 @@ int Character::Load(const string& path, uint32_t load_flags) {
 
         TiXmlHandle h_doc(&doc);
         TiXmlHandle h_root = h_doc.FirstChildElement();
-        TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+        TiXmlElement* field = h_root.FirstChildElement().ToElement();
         for (; field; field = field->NextSiblingElement()) {
             string field_str(field->Value());
             if (field_str == "appearance") {
-                obj_path = field->Attribute("obj_path");
-                skeleton_path = field->Attribute("skeleton");
+                obj_path = OrEmpty(field->Attribute("obj_path"));
+                skeleton_path = OrEmpty(field->Attribute("skeleton"));
                 const char* fur_path_cstr = field->Attribute("fur");
                 if (fur_path_cstr) {
                     fur_path = fur_path_cstr;
@@ -121,7 +121,7 @@ int Character::Load(const string& path, uint32_t load_flags) {
                     attrib = attrib->Next();
                 }
             } else if (field_str == "voice") {
-                voice_path = field->Attribute("path");
+                voice_path = OrEmpty(field->Attribute("path"));
                 field->QueryFloatAttribute("pitch", &voice_pitch);
             } else if (field_str == "team") {
                 team.insert(field->GetText());

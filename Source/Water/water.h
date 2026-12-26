@@ -68,6 +68,8 @@ const std::vector<Thrown>& ThrownUp();
 float Top(float x, float z, float ground);
 // Is that ground under open water (not a brook)? `top`: the ice's over it, if it carries (else far below everything)
 bool Under(float x, float z, float ground, float* top);
+// How high a brook's water stands there, in its banks too (far below everything: no brook)
+float Brook(float x, float z);
 
 // Metres of ice; what it carries it carries from kCarries on
 const float kCarries = 0.045f;

@@ -258,9 +258,20 @@ void CalculateDecals(inout vec4 colormap, inout vec3 ws_normal, inout float spec
                     if(type == decalBlood){ // Decal is blood
                         float wetness_lifetime = 10.0;
                         float wetness = max(0.0, (spawn_time - time + wetness_lifetime)/wetness_lifetime);
+    #if defined(NATURAL)
+                        // (Overgrowth Online: measured blood, for light that is measured too: dark, wet rather than a mirror, and brown
+                        // once it dries; its colour is still the player's)
+                        float dry = clamp((time - spawn_time) / 90.0, 0.0, 1.0);
+                        spec_amount = mix(spec_amount, 0.04, decal_color.a * submix * mix(0.1, 0.3, wetness));
+                        roughness = mix(roughness, mix(0.65, 0.3, wetness), decal_color.a * submix);
+                        float strong = max(decal.tint.x, max(decal.tint.y, decal.tint.z));
+                        decal.tint.xyz = mix(decal.tint.xyz, vec3(strong) * vec3(0.62, 0.30, 0.18), 0.12 + 0.5 * dry);
+                        decal_color.xyz = min(decal_color.xyz, vec3(1.0)) * mix(0.15, 0.10, dry);
+    #else
                         spec_amount = mix(spec_amount, 0.05, decal_color.a * submix * mix(0.1, 0.3, wetness));
                         roughness = mix(roughness, 0.0, decal_color.a * submix * mix(0.5, 1.0, wetness));
                         decal_color.xyz *= mix(0.15, 0.4, wetness);
+    #endif
                     } else if(type == decalWatersplat){ // Decal is water
                         float water_drop_lifetime = 2.0;
                         decal_color.a *= pow(max(0.0, (spawn_time - time + water_drop_lifetime)/water_drop_lifetime), 0.5);

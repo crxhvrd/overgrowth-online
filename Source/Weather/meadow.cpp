@@ -15,6 +15,7 @@
 #include <Weather/gusts.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -50,6 +51,7 @@ TextureRef g_map;
 vec3 g_eye;
 float g_time = -1.0f;
 bool g_any = false;
+std::atomic<float> g_asked{-1000.0f};  // when grass was last drawn: without any there is nothing to push over
 bool g_drawn = false;             // (is the map made?)
 
 int Down(float x) { return (int)std::floor(x); }
@@ -322,7 +324,18 @@ void UpdateMeadow(SceneGraph* scenegraph, const vec3& eye) {
     }
     g_eye = eye;
     Follow(eye);
-    if (passed > 0.0f) {
+    if (g_asked > now) {
+        g_asked = now;  // (another level's time)
+    }
+    if (now - g_asked > 1.0f) {
+        for (Tile& t : g_tiles) {
+            if (t.awake) {
+                Lay(t);
+                t.awake = t.slow = false;
+                t.send = true;
+            }
+        }
+    } else if (passed > 0.0f) {
         Bodies(scenegraph, eye, passed);
         Twist(passed);
         for (Tile& t : g_tiles) {
@@ -350,9 +363,13 @@ void ClearMeadow() {
         t = Tile();
     }
     g_time = -1.0f;
+    g_asked = -1000.0f;
 }
 
-vec4 Meadow() { return vec4(1.0f / (kSide * kPlace), g_eye[0], g_eye[2], g_any ? 1.0f : 0.0f); }
+vec4 Meadow() {
+    g_asked = g_time;
+    return vec4(1.0f / (kSide * kPlace), g_eye[0], g_eye[2], g_any ? 1.0f : 0.0f);
+}
 
 vec2 Pushed(float x, float z) {
     const float off = std::max(std::fabs(x - g_eye[0]), std::fabs(z - g_eye[2]));

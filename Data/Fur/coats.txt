@@ -1,0 +1,118 @@
+# Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
+# SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+# Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
+#
+# Overgrowth Online: where characters have fur (Source/Graphics/fur.h). Whose object file has a colour map (PaletteMap) with a channel
+# labelled "Fur" needs nothing here: the map tells fur from clothes, the body how long it is. The others, and exceptions:
+#   kind <times> [name value ..] <words>
+#                               in a body's path one of the words: its fur is that many times as long as a rabbit's; what else is not a rabbit's:
+#                                 thick 1   how thick a hair is            dense 1   below 1 hairs are missing, above they stay thick to the end
+#                                 tufts 1   how wide and drawn together    flat 0    1: lies close to the skin; below 0: stands up
+#                                 gloss 1   how it shines                  uneven 1  how much the hairs differ in length
+#                                 under 0   1: short soft underfur, with a few long hairs over it
+#                                 mane 0    how much longer round the neck and over the shoulders
+#   on <files>                  whose the lines that follow are: colour textures, colour maps, or bodies
+#   map <colour map> <rgba>     it is dressed as the map says; which channels are fur
+#   all                         it has fur all over
+#   both <mm> x y x y ..        a shape: how long the fur is in it, millimetres (0: bare; "fur": as the body tells, and nowhere else), and its
+#                               corners, hundredths of the texture from its upper left; drawn on this half and, mirrored, on the other
+#   one <mm> x y x y ..         the same, only where it is
+# A later shape lies over an earlier one. Fur gets shorter by itself towards what is bare.
+
+kind 0.9 female_rabbit
+kind 0.7 thick 0.75 dense 1.2 tufts 0.35 flat 0.7 gloss 2.4 uneven 0.4 /cats/
+kind 0.55 thick 1.6 dense 0.62 tufts 1.2 flat 0.1 gloss 1.7 uneven 1.5 /rats/
+kind 0.9 thick 1.35 flat 0.15 uneven 1.15 mane 0.4 /dogs/
+kind 1.5 thick 1.45 tufts 2 flat -0.1 gloss 0.9 uneven 1.3 under 1 mane 0.6 wolf
+
+# guards: the same clothes in other colours
+on Data/Textures/Characters/IGF_Guard/IGF_Guard_Reddy.tga Data/Textures/Characters/beetle/beetle.tga Data/Textures/Characters/superpowers/commander_c.tga Data/Textures/Characters/superpowers/elke.tga Data/Textures/Characters/superpowers/iren.tga Data/Textures/Characters/superpowers/oren.tga Data/Textures/Characters/superpowers/unnamed1.tga Data/Textures/Characters/superpowers/unnamed2.tga Data/Textures/Characters/superpowers/unnamed3.tga Data/Textures/Characters/superpowers/wilen.tga Data/Textures/Characters/reaper/reaper_c.dds Data/Textures/Characters/guards/pale_cinderbreathe_guard.tga Data/Textures/Characters/guards/black_cinderbreathe_guard.tga Data/Textures/Characters/guards/brown_cinderbreathe_guard.tga Data/Textures/Characters/guards/old_cinderbreathe_guard.tga
+map Data/Textures/Characters/IGF_Guard/pale_guard_m.tga g
+# (a rope on one shin)
+on Data/Textures/Characters/guards/red_cinderbreathe_guard.tga
+map Data/Textures/Characters/IGF_Guard/pale_guard_m.tga g
+one 0 65 92 91 92 91 100 65 100
+# (in winter: shoes)
+on Data/Textures/Characters/guards/winter/red_cinderbreathe_guard.tga Data/Textures/Characters/guards/winter/pale_cinderbreathe_guard.tga Data/Textures/Characters/guards/winter/black_cinderbreathe_guard.tga Data/Textures/Characters/guards/winter/old_cinderbreathe_guard.tga Data/Textures/Characters/guards/winter/gray_cinderbreathe_guard.tga
+map Data/Textures/Characters/IGF_Guard/pale_guard_m.tga g
+both 0 0 0 17 0 17 26.5 0 26.5
+
+# cats (the male one's map has its fur in blue, whatever its labels say)
+on Data/Textures/Characters/cats/male_cat/male_cat_m.tga
+map Data/Textures/Characters/cats/male_cat/male_cat_m.tga b
+on Data/Textures/Characters/rogue/cobus_c.tga Data/Textures/Characters/rogue/cobus_c_wound.tga
+map Data/Textures/Characters/cats/male_cat/male_cat_m.tga b
+on Data/Textures/Characters/rogue/drika_c.tga Data/Textures/Characters/rogue/drika_c_wound.tga
+map Data/Textures/Characters/cats/female_cat/female_cat_m.tga ga
+on Data/Textures/Characters/rogue/ferdi_c.tga Data/Textures/Characters/rogue/ferdi_c_wound.tga Data/Textures/Characters/arliss/arliss_spy_dead_c.tga
+map Data/Textures/Characters/cats/striped_cat/striped_cat_m.tga ra
+on Data/Textures/Characters/cats/cat_calico_c.tga
+all
+both 0 3 0 10 0 10 4.5 3 4.5
+both 0 1 27 22 27 22 40 1 40
+one 0 45 0 55.5 0 55.5 10 45 10
+
+# rabbits
+on Data/Textures/Characters/bijou/bijou_c_fine.tga Data/Textures/Characters/bijou/bijou_c_jairo.tga
+map Data/Textures/Characters/rabbits/female_rabbit_3/female_rabbit_3_m.tga ra
+# (a bandage)
+on Data/Textures/Characters/bijou/bijou_c.tga
+map Data/Textures/Characters/rabbits/female_rabbit_3/female_rabbit_3_m.tga ra
+one 0 58 59 74 59 74 73.5 58 73.5
+on Data/Textures/Characters/IGF_RabbitCiv/IGF_RabbitCiv_Color.tga Data/Textures/Characters/jairo/jairo_c.tga Data/Textures/Characters/jairo/beaten_c.tga Data/Textures/Characters/jairo/jairo_bloody_c.tga
+map Data/Textures/Characters/IGF_RabbitCiv/pale_rabbit_civ_m.tga ra
+on Data/Textures/Characters/ghost/ghost.tga Data/Textures/Characters/ghost/heavyarmour/ghostheavyarmour.tga Data/Textures/Characters/ghost/injured/ghostinjured.tga
+map Data/Textures/Characters/raider_rabbit/raider_rabbit_pale_m.tga r
+# (wraps on both wrists)
+on Data/Textures/Characters/gunk/gunk_c.tga
+map Data/Textures/Characters/IGF_Turner/pale_turner_m.tga ra
+both 0 8 43.5 27 43.5 27 52.5 8 52.5
+
+# the wolf with bandaged arms
+on Data/Textures/Characters/IGF_Wolf/IGF_Wolf_Color.tga
+map Data/Textures/Characters/wolves/male_wolf/male_wolf_m.tga rgba
+both 0 3 6 25 6 25 19 3 19
+one 0 28 23 34 23 43 40 38 42 30 32
+
+# Turner
+on Data/Textures/Characters/IGF_Turner/IGF_Turner_color.tga
+# ears: outside, inside
+both 7 0 0 15 0 15 20 0 20
+both 2.5 3 3.5 6.6 3.5 6.6 17 2.5 17
+# toes, from the front
+both 6 1 20 13.5 20 13.5 29.5 1 29.5
+# fingers, hand, forearm; nails
+both 5 11 31 28 31 28 40 24 44 12 44
+both 9 11 43 24.5 43 24 47 24.5 60.3 17 60.7 12.5 59.8 8 57.6 9.5 50
+both 14 9.6 50 24.2 50 24.3 60.3 17 60.7 12.5 59.8 8 57.6
+both 0 17.9 33.3 19.8 33.3 19.8 35.4 17.9 35.4
+both 0 22 34 24 34 24 37 22 37
+both 0 24.5 37 27 37 27 38.6 24.5 38.6
+both 0 13 35.8 14.2 35.8 14.2 37.4 13 37.4
+# the leather on one wrist
+one 0 74.5 44.9 78 45.2 81 45.8 84 45.2 88.4 43 90 48 91.4 50.2 86 52 82 53.3 74.5 52.8
+# palm
+both 2.5 29.5 33 46 33 46 48 29.5 48
+# foot, seen from the side: the sole stays bare
+both 7 24 46 32.4 46.5 31 51 33 54.5 37 55 43.5 53.5 40 60 33 61.5 26 59 24 54
+both 0 27 42 32.5 43 32.6 46.2 26 45
+# tail
+both 30 17.1 26 18.4 26.1 20.8 27 22 28.7 22.6 30.3 23 31 22.6 31.8 20 31.6 18 31.4 16 30 16 28.5 16.6 27
+# upper arm
+both 17 4.4 63.2 8 65 13 66.8 16 67.6 23.4 66.5 24.2 72 19 74.6 14 75.2 3.5 74.8 1.5 66
+# shin
+both 12 1.5 77 18.8 77.4 17.6 85.3 13 87.4 9.5 88.4 6 88.4 2.6 86.8
+# chest and back, down to the bandage, under the cord
+both 20 20.4 75.5 28.4 73 28.8 78.4 30.2 81.6 33.2 84.7 37 86.1 41.5 86.1 45 84.7 50 84.8 50 93.6 40 93.4 33 93.7 25.8 94.4 24.4 88 21.6 81
+# throat, over the cord
+both 14 42 78 50 78 50 83.4 47.5 83.6 44.8 82.6 42.5 80.6
+# the back of the head
+both 13 40.2 43.5 50 43.5 50 61 45.5 60 41.5 52
+# the face: cheeks, brow, muzzle; round the eye, the eye, the nose and the mouth
+both 13 29.5 65.5 32 62 36 63.8 39 64.4 42.5 61.4 50 60.4 50 72 44 73 40.8 77.6 39.4 73.5
+both 6 42.6 62.6 50 61.5 50 76.5 47.4 76.5 43 72
+both 4 44 65 48.2 64.6 49 68 48.4 71.4 45 71
+both 0 45 66.6 45.9 65.1 46.7 65.8 47.4 69 46.8 70.2 45.8 69.3
+both 0 42.6 77 43.4 75.2 45 74.6 46.6 75.2 47.2 77 46.4 78.4 43.4 78.6
+both 2 48 71.8 50 71.2 50 76.4 48.4 76
+both 0 48.9 73.2 50 73 50 75 49.2 75

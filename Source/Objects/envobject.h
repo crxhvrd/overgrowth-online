@@ -134,6 +134,8 @@ class EnvObject : public Object {
 
     int model_id_;
     int gi_model_id_ = -1;  // (ObjectFile::gi_model's)
+    int card_model_id_ = -1;  // (ObjectFile::card's, and its pictures)
+    TextureAssetRef card_color_, card_normals_, card_shape_;
     bool added_to_physics_scene_;
     bool winding_flip;
     MovementObject *attached_;
@@ -148,15 +150,22 @@ class EnvObject : public Object {
     void GetShaderNames(std::map<std::string, int> &shaders) override;
     void Update(float timestep) override;
     void UpdateBoundingSphere();
-    bool InDrawRange(const vec3& eye) const {
+    bool InDrawRange(const vec3& eye, bool rays = false) const {
         float near_m, far_m;
-        DrawLimits(&near_m, &far_m);
+        DrawLimits(&near_m, &far_m, rays);
         const float d = distance_squared(sphere_center_, eye + lod_shift);
         return d >= near_m * near_m && (far_m <= 0.0f || d < far_m * far_m);
     }
     // The distances it is drawn between, the stretch over which it dissolves included (envobject.frag, LOD_FADE: the
     // version that comes takes the pixels the one that goes leaves). Far 0: no limit
-    void DrawLimits(float* near_m, float* far_m) const {
+    // Rays: what they meet knows nothing of cards, a far tree has its triangles there
+    void DrawLimits(float* near_m, float* far_m, bool rays = false) const {
+        const float card = rays ? -1.0f : CardAt();
+        if (card >= 0.0f && IsCard()) {
+            *near_m = card * (1.0f - lod_band);
+            *far_m = 0.0f;
+            return;
+        }
         const float band = ofr->crown_clusters > 0 ? 0.0f : lod_band;  // (a crown's versions are one and the same where they meet, envobject.vert's CrownPoint, and count from one point,
                                                                        // UpdateBoundingSphere: with both there, a leaf passes its own crown's nearest leaves for its light and the other's shaded it)
         *near_m = ofr->draw_near * (1.0f - band);
@@ -165,7 +174,19 @@ class EnvObject : public Object {
             *far_m = sphere_radius_ * kHideSmall;  // (a generated landscape has tens of thousands of small things: none is drawn once it is some 5 pixels)
         }
         *far_m *= 1.0f + band;
+        if (card > 0.0f) {
+            const float gone = card * (1.0f + lod_band);
+            *far_m = *far_m <= 0.0f || *far_m > gone || ofr->draw_far >= card || ofr->card_until ? gone : *far_m;
+            *near_m = *near_m < gone ? *near_m : gone;
+        }
     }
+    // Where one card takes over from all of a tree's parts (ObjectFile::card); below 0: nowhere
+    float CardAt() const {
+        return !cards || !hide_small || ofr->card_at < 0.0f ? -1.0f : ofr->card_at > 0.0f && card_from > 0.0f ? card_from : ofr->card_at;
+    }
+    bool IsCard() const { return card_model_id_ != -1 && card_color_.valid() && card_normals_.valid() && card_shape_.valid(); }
+    static bool cards;       // (config tree_cards)
+    static float card_from;  // (config tree_card_from: other metres than the files say, 0: theirs)
     static constexpr float kHideSmall = 230.0f;
     // Generated levels: models centred for certain. The engine keeps one copy of a model, centred or not as whoever loaded it first wanted (a grass
     // layer: not), and the caches shipped with the game are either. Levels made by hand were made round that; a generator counts on the centre.
@@ -176,7 +197,7 @@ class EnvObject : public Object {
 
     // What the rays meet: of a landscape's small things only those near enough to shade or light what is seen
     bool InRayRange(const vec3& eye) const {
-        return InDrawRange(eye) && (!hide_small || distance_squared(sphere_center_, eye) < sphere_radius_ * sphere_radius_ * (kRaySmall * kRaySmall));
+        return InDrawRange(eye, true) && (!hide_small || distance_squared(sphere_center_, eye) < sphere_radius_ * sphere_radius_ * (kRaySmall * kRaySmall));
     }
     // (gone all at once, a fern's or a stone's shade was seen to go, user 12-23: there it is smaller and smaller first)
     static constexpr float kRaySmall = 70.0f, kRayWhole = 48.0f;  // times its radius

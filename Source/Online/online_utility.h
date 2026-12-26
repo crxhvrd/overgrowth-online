@@ -33,6 +33,9 @@ class OnlineUtility {
     // Overgrowth Online: a path another machine sent: under Data/, no way up or out,
     // plain characters (it may end up in a script or an asset load)
     static bool IsSafeAssetPath(const std::string& path);
+    static bool IsSound(const std::string& path);       // (a safe path, and the file is here)
+    static bool IsSoundGroup(const std::string& path);  // (and its first sound is too)
+    static bool IsVoiceName(const std::string& name);     // (a word such as "attack": the character's own voice file says which sounds)
     static bool IsSafeCharacterPath(const std::string& path);  // ... and an existing .xml
     static std::string GetDefaultPlayerName();
     static std::string GetPlayerName();
@@ -42,25 +45,30 @@ class OnlineUtility {
     static std::string GetActiveModsDigest();  // (short: friends compare it before joining)
 
     // Overgrowth Online, the server browser: a host's mods as its lobby lists them
-    // ("id=name|id=name", by id; "|+3" at the end: three more that didn't fit), and
-    // what stands between a player and that list (mod names, joined by '|'). A
+    // ("id=name^digest^workshop id|...", by id; "|+3" at the end: three more that didn't
+    // fit), and what stands between a player and that list (mod names, joined by '|'). A
     // lobby's text comes from anyone: CompareMods cleans what it reads
     struct LocalMod {
         std::string id;
         std::string name;
         bool active;
+        std::string digest;    // (ModGuard::ContentDigest: the same files or another version; only of those that are on)
+        std::string workshop;  // (its Workshop page's number, "" for a mod of a folder)
     };
     struct ModDifference {
         std::string theirs;   // all of the list
         std::string install;  // on the list, not on this machine
         std::string enable;   // on the list, off here
         std::string disable;  // on here, not on the list
+        std::string update;   // on in both, with other files
+        std::string pages;    // where to get them: "number=name" of install's and update's that are on the Workshop
     };
     static const size_t kModsListMaxBytes = 8000;  // (Steam's limit for a lobby value is 8192)
     static std::vector<LocalMod> GetLocalMods();   // what can count online (no core mods)
     static std::string MakeModsList(std::vector<LocalMod> mods, size_t max_bytes = kModsListMaxBytes);
     static std::string GetActiveModsList();
     static ModDifference CompareMods(const std::string& list, const std::vector<LocalMod>& mine);
+    static std::string Explain(const ModDifference& difference);  // for the player, "" if nothing is known to differ
 
     static bool HasActiveIncompatibleMods();
     static std::string GetActiveIncompatibleModsString();

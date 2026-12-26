@@ -307,7 +307,7 @@ class SceneGraph {
     bool camera_list_dirty_ = false;
     bool visible_objects_need_sort = false;
     void PrepareVisibility();
-    std::vector<EnvObject *> &CullMeshes(const vec3 &eye, const vec4 *planes, int count, bool colour, bool prepass);
+    std::vector<EnvObject *> &CullMeshes(const vec3 &eye, const vec4 *planes, int count, bool colour, bool prepass, bool shadow = false);
     bool queued_level_reset_;
     typedef std::vector<Object *> IDMap;
     IDMap object_from_id_map_;

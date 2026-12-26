@@ -29,6 +29,7 @@
 #include <Graphics/shaders.h>
 #include <XML/xml_helper.h>
 #include <Main/engine.h>
+#include <Logging/logdata.h>
 
 #include <tinyxml.h>
 
@@ -55,7 +56,14 @@ int Material::Load(const std::string& path, uint32_t load_flags) {
     LoadXMLRetryable(doc, path, "Material");
     TiXmlHandle h_doc(&doc);
     TiXmlHandle h_root = h_doc.FirstChildElement();
-    TiXmlElement* events = h_root.ToElement()->FirstChild("events")->ToElement();
+    hardness = 1.0f;
+    friction = 1.0f;
+    sharp_penetration = 0.0f;
+    if (h_root.ToElement() == NULL) {  // (Overgrowth Online: a mod's level may name a material that isn't there: a plain one then, not a crash)
+        LOGE << "No material in \"" << path << "\"" << std::endl;
+        return kLoadOk;
+    }
+    TiXmlElement* events = h_root.FirstChildElement("events").ToElement();
     while (events) {
         const char* mod_cstr = events->Attribute("mod");
         std::string mod;
@@ -97,9 +105,9 @@ int Material::Load(const std::string& path, uint32_t load_flags) {
         TiXmlElement* decal = decals->FirstChildElement();
         for (; decal; decal = decal->NextSiblingElement()) {
             MaterialDecal md;
-            md.color_path = decal->Attribute("color");
-            md.normal_path = decal->Attribute("normal");
-            md.shader = decal->Attribute("shader");
+            md.color_path = OrEmpty(decal->Attribute("color"));
+            md.normal_path = OrEmpty(decal->Attribute("normal"));
+            md.shader = OrEmpty(decal->Attribute("shader"));
             decal_map[decal->Value()] = md;
         }
     }
@@ -110,7 +118,7 @@ int Material::Load(const std::string& path, uint32_t load_flags) {
         TiXmlElement* particle = particles->FirstChildElement();
         for (; particle; particle = particle->NextSiblingElement()) {
             MaterialParticle mp;
-            mp.particle_path = particle->Attribute("path");
+            mp.particle_path = OrEmpty(particle->Attribute("path"));
             particle_map[particle->Value()] = mp;
         }
     }

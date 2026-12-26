@@ -48,8 +48,8 @@ void AudioPlaySoundGroupRelativeMessage::Deserialize(void* object, binn* l) {
 
 void AudioPlaySoundGroupRelativeMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     AudioPlaySoundGroupRelativeMessage* t = static_cast<AudioPlaySoundGroupRelativeMessage*>(object);
-    if (!OnlineUtility::IsSafeAssetPath(t->path)) {
-        return;  // (a sound under Data/, nothing else)
+    if (!OnlineUtility::IsSoundGroup(t->path)) {
+        return;  // (a sound under Data/ that is here, nothing else)
     }
 
     SoundGroupRef sgr = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroup>(t->path);

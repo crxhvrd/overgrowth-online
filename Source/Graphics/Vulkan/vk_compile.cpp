@@ -485,7 +485,8 @@ bool Compile(const char* const sources[kStages], std::vector<uint32_t> out[kStag
             if ((v.first == "out_color" && location != 0) || (v.first == "out_vel" && location != 1) ||
                 (v.first == "out_mv" && location != 2) ||  // (Overgrowth Online TAA: the motion)
                 (v.first == "out_rr_albedo" && location != 3) || (v.first == "out_rr_specular" && location != 4) ||
-                (v.first == "out_rr_normal" && location != 5)) {  // (Overgrowth Online RT: Ray Reconstruction's guides)
+                (v.first == "out_rr_normal" && location != 5) ||
+                (v.first == "out_mirror_normal" && location != 3) || (v.first == "out_mirror_share" && location != 4)) {  // (Overgrowth Online RT: Ray Reconstruction's guides)
                 *error = v.first + " at location " + std::to_string(location);
                 return false;
             }

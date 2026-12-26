@@ -56,5 +56,7 @@ void SetBody(Shaders* shaders, int character, const Model& model);
 // `touched`, `washed`, `sandy` and `muddy` of that one, in turn, for as many bones
 const int kBoneTexels = 4;
 void CopyTouched(int character, vec4* to, size_t bones);
+// How wet its hair is at that bone, 0 .. 1: rained on, washed, muddy
+float Soaked(int character, size_t bone);
 
 }  // namespace Weather

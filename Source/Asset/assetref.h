@@ -26,6 +26,8 @@
 #include <Asset/assetbase.h>
 #include <Asset/assettypes.h>
 
+#include <type_traits>
+
 class AssetRefBase {
    protected:
     AssetRefBase();
@@ -111,6 +113,16 @@ class AssetRef : public AssetRefBase {
     }
 
     T* operator->() const {
-        return asset_ptr_;
+        // Overgrowth Online: what a mod names may not be there; used all the same, it is empty, not a crash
+        return asset_ptr_ != NULL ? asset_ptr_ : Missing(std::is_abstract<T>());
+    }
+
+   private:
+    static T* Missing(std::false_type) {
+        static T* const empty = new T(NULL, 0);
+        return empty;
+    }
+    static T* Missing(std::true_type) {  // (AnimationAsset: no such thing as an empty one)
+        return NULL;
     }
 };

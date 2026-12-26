@@ -60,7 +60,7 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
 
         TiXmlHandle h_doc(&doc);
         TiXmlHandle h_root = h_doc.FirstChildElement();
-        TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+        TiXmlElement* field = h_root.FirstChildElement().ToElement();
         for (; field; field = field->NextSiblingElement()) {
             std::string field_str(field->Value());
             switch (field_str[0]) {
@@ -94,7 +94,7 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
                             break;
                         case 'p':
                             if (field_str == "appearance") {
-                                obj_path = field->Attribute("obj_path");
+                                obj_path = OrEmpty(field->Attribute("obj_path"));
                             }
                             break;
                         case 't':
@@ -116,8 +116,8 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
                     break;
                 case 'g':
                     if (field_str == "grip") {
-                        attachment[_at_grip].ik_label = field->Attribute("ik_attach");
-                        attachment[_at_grip].anim = field->Attribute("anim");
+                        attachment[_at_grip].ik_label = OrEmpty(field->Attribute("ik_attach"));
+                        attachment[_at_grip].anim = OrEmpty(field->Attribute("anim"));
                         attachment[_at_grip].exists = true;
                         const char* str = field->Attribute("anim_base");
                         if (str) {
@@ -162,7 +162,7 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
                         if (sound_modifier_cstring) {
                             sound_modifier_ = sound_modifier_cstring;
                         }
-                        std::string mass_str = field->Attribute("mass");
+                        std::string mass_str = OrEmpty(field->Attribute("mass"));
                         std::transform(mass_str.begin(),
                                        mass_str.end(),
                                        mass_str.begin(),
@@ -209,8 +209,8 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
                     break;
                 case 's':
                     if (field_str == "sheathe") {
-                        attachment[_at_sheathe].ik_label = field->Attribute("ik_attach");
-                        attachment[_at_sheathe].anim = field->Attribute("anim");
+                        attachment[_at_sheathe].ik_label = OrEmpty(field->Attribute("ik_attach"));
+                        attachment[_at_sheathe].anim = OrEmpty(field->Attribute("anim"));
                         const char* str2 = field->Attribute("contains");
                         if (str2) {
                             contains = str2;

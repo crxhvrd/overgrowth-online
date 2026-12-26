@@ -18,6 +18,7 @@ struct View {
     int count;
     bool rays;
     vec3 shift;
+    bool triangles = false;  // (a shadow map: a far tree has its triangles there, not its card)
 
     bool Inside(const vec3& center, float radius) const {
         for (int p = 0; p < count; ++p) {
@@ -32,6 +33,7 @@ constexpr float kRayWhole2 = (48.0f * 48.0f) / (70.0f * 70.0f);  // (EnvObject::
 struct Entry {
     vec3 center;
     float radius, near2, far2, ray2;
+    float ray_near2, ray_far2;  // (what the rays meet: a far tree's triangles, not its card)
     EnvObject* object;
     uint32_t index, batch_order;
 };
@@ -47,12 +49,12 @@ struct Area {
             hi[i] = std::max(hi[i], e.center[i]);
         }
         radius = std::max(radius, e.radius);
-        min_near = std::min(min_near, e.near2);
-        max_near = std::max(max_near, e.near2);
-        min_far = std::min(min_far, e.far2);
-        max_far = std::max(max_far, e.far2);
-        min_ray = std::min(min_ray, std::min(e.far2, e.ray2));
-        max_ray = std::max(max_ray, std::min(e.far2, e.ray2));
+        min_near = std::min(min_near, std::min(e.near2, e.ray_near2));
+        max_near = std::max(max_near, std::max(e.near2, e.ray_near2));
+        min_far = std::min(min_far, std::min(e.far2, e.ray_far2));
+        max_far = std::max(max_far, std::max(e.far2, e.ray_far2));
+        min_ray = std::min(min_ray, std::min(e.ray_far2, e.ray2));
+        max_ray = std::max(max_ray, std::min(e.ray_far2, e.ray2));
     }
 
     void Refit() {
@@ -92,7 +94,7 @@ struct Area {
         for (const Entry& e : entries) {
             if (check_range) {
                 const float d = distance_squared(e.center, origin);
-                if (d < e.near2 || d >= e.far2 || (combined && d >= e.ray2)) continue;
+                if (d < (v.rays || v.triangles ? e.ray_near2 : e.near2) || d >= (v.rays || v.triangles ? e.ray_far2 : e.far2) || (combined && d >= e.ray2)) continue;
             }
             if (separate_ray_eye && distance_squared(e.center, v.eye) >= e.ray2) continue;
             if (check_planes && !v.Inside(e.center, e.radius)) continue;

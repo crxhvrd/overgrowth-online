@@ -638,8 +638,18 @@ void main() {
     if (q.x >= int(checkerboard ? (pc.info.x + 1u) / 2u : pc.info.x) || q.y >= int(pc.info.y)) {
         return;
     }
+    #if defined(HALF)
+        // (half size: a small pixel's light is traced from one of its four, rt_half.glsl)
+        if (any(greaterThanEqual(q, (ivec2(pc.info.xy) + 1) / 2))) {
+            return;
+        }
+        float depth;
+        int which;
+        ivec2 p = HalfPick(q, ivec2(pc.info.xy), depth, which);
+    #else
     ivec2 p = checkerboard ? ivec2(2 * q.x + int((uint(q.y) + pc.debug.y) & 1u), q.y) : q;
     float depth = p.x < int(pc.info.x) ? Depth(p) : 0.0;
+    #endif
     if (depth <= 0.0) {  // (the sky)
         imageStore(gi_out, q, vec4(0.0));
         imageStore(gi_dir, q, vec4(0.0));
@@ -691,6 +701,9 @@ void main() {
     // to it (a second ray: what that meets from the cache, or the sky). A quarter of the
     // pixels a frame always work it out and give it to the cache: enough to keep it fed, few
     // enough that the atomics don't crowd
+    #if defined(HALF)
+        checkerboard = true;  // (by the small pixel)
+    #endif
     bool update = checkerboard ? ((uint(q.x) + uint(q.y) * 2u + pc.info.z) & 3u) == 0u : ((uint(p.x) + uint(p.y) * 2u + pc.info.z) & 3u) == 0u;
     vec3 radiance;
     if ((h.flags & kEmitter) != 0u) {

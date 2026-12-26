@@ -111,6 +111,7 @@ class SnowGround {
     bool only_ice_ = false;            // ... for the ice's sake: only where there is water
     bool coming_ = false;              // it begins to lie: its maps are being made
     int near_left_ = 0, near_row_ = 0, far_left_ = 0, far_row_ = 0;  // rows to make anew, and the next one
+    int water_ = 0;                    // (Water::Found then)
     int ice_ = 0;                      // (Water::IceState then)
     size_t crowns_of_ = 0;             // Falling's, when the far map was made
     int x_ = 0, z_ = 0;                // the map's first place, of the world

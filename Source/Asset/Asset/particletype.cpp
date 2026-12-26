@@ -89,7 +89,7 @@ int ParticleType::Load(const std::string& path, uint32_t load_flags) {
 
         TiXmlHandle h_doc(&doc);
         TiXmlHandle h_root = h_doc.FirstChildElement();
-        TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+        TiXmlElement* field = h_root.FirstChildElement().ToElement();
         for (; field; field = field->NextSiblingElement()) {
             std::string field_str(field->Value());
             if (field_str == "textures") {

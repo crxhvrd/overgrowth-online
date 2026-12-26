@@ -35,6 +35,7 @@
 #include <Scripting/scriptfile.h>
 #include <Scripting/scriptlogging.h>
 
+#include <Internal/mod_guard.h>
 #include <Internal/common.h>
 #include <Internal/timer.h>
 #include <Internal/profiler.h>
@@ -355,6 +356,9 @@ bool ASContext::LoadScript(const Path &path) {
             if (expected_functions[i].mandatory && expected_functions[i].func_ptr == NULL) {
                 ss << expected_functions[i].definition << std::endl;
             }
+        }
+        if (ModGuard::ScriptFailed(path.GetOriginalPathStr(), "It lacks functions that the game calls:\n" + ss.str())) {
+            return LoadScript(path);
         }
         DisplayFormatError(_ok_cancel, true, "Error", "Could not initialize script %s, missing expected functions:\n%s", path.GetFullPath(), ss.str().c_str());
         return false;

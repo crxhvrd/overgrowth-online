@@ -422,6 +422,7 @@ void AddGraphicsScreen(){
     AddCheckBox("Simple GPU Particles", dual_columns.right, "particle_field_simple", 0.0f);
     AddCheckBox("Depth of field", dual_columns.left, "depth_of_field", 0.0f);
     AddCheckBox("Reduce depth of field", dual_columns.right, "depth_of_field_reduced", 0.0f);
+    AddCheckBox("Character Fur", dual_columns.left, "fur", 0.0f);
     //AddCheckBox("Use tet mesh lighting", dual_columns.left, "tet_mesh_lighting", 0.0f);
     //AddCheckBox("Use ambient light volumes", dual_columns.right, "light_volume_lighting", 0.0f);
     settings_content.append(dual_columns.main);

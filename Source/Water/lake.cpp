@@ -41,6 +41,7 @@ struct Sheet {
 };
 std::vector<Sheet> g_sheets;
 std::vector<std::vector<int>> g_near;
+std::vector<char> g_brooks;  // (is any of a square's a brook's?)
 int g_squares = 0;
 size_t g_count = 0;        // (how many things the level had when it was looked through)
 bool g_looked = false;
@@ -305,6 +306,7 @@ bool FindLake(SceneGraph* scenegraph, const SnowGround& land) {
     g_lake.from = -half;
     g_squares = (int)std::ceil(2.0f * half / kSquare);
     g_near.resize((size_t)g_squares * g_squares);
+    g_brooks.assign(g_near.size(), 0);
     g_lake.level.assign((size_t)kSide * kSide, kNone);
     g_lake.depth.assign((size_t)kSide * kSide, kNone);
     g_lake.flow.assign((size_t)kSide * kSide, vec2(0.0f));
@@ -316,6 +318,7 @@ bool FindLake(SceneGraph* scenegraph, const SnowGround& land) {
         for (int z = std::max(0, z0); z <= std::min(g_squares - 1, z1); ++z) {
             for (int x = std::max(0, x0); x <= std::min(g_squares - 1, x1); ++x) {
                 g_near[(size_t)z * g_squares + x].push_back((int)t);
+                g_brooks[(size_t)z * g_squares + x] |= s.brook ? 1 : 0;
             }
         }
         if (!s.brook) {
@@ -512,6 +515,19 @@ float Top(float x, float z, float ground) {
     }
     const float level = Surface(x, z, NULL, NULL);
     return level > ground && level < ground + 60.0f ? level : ground;
+}
+
+float Brook(float x, float z) {
+    if (!g_lake.any) {
+        return kNone;
+    }
+    const int sx = Down((x - g_lake.from) / kSquare), sz = Down((z - g_lake.from) / kSquare);
+    if (sx < 0 || sz < 0 || sx >= g_squares || sz >= g_squares || !g_brooks[(size_t)sz * g_squares + sx]) {
+        return kNone;
+    }
+    bool brook = false;
+    const float level = Surface(x, z, NULL, &brook);
+    return brook ? level : kNone;
 }
 
 bool Under(float x, float z, float ground, float* top) {

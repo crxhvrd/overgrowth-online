@@ -139,7 +139,8 @@ void OnSubmit(std::function<void()> before_submit);
 void OnShutdown(std::function<void()> before_shutdown);
 void OnFrameBegin(std::function<void()> frame_begin);  // (a new frame's commands open)
 // Runs before the renderer gives up (the GPU lost, a swapchain or frame it can't make)
-void OnFatal(std::function<void()> before_fatal);
+// and returns what the player is told about the next start
+void OnFatal(std::function<const char*()> before_fatal);
 void SetBeforeTransfer(std::function<void()> before_transfer);
 
 }  // namespace VkBackend

@@ -6,6 +6,7 @@
 //-----------------------------------------------------------------------------
 #include "raytrace.h"
 
+#include <Graphics/pbr_material.h>
 #include <Graphics/camera.h>
 #include <Graphics/detailobjectsurface.h>
 #include <Graphics/graphics.h>
@@ -76,6 +77,8 @@ struct State {
     // GI's (rt_gi): its raw result and directions (NRD's input), what the colour pass reads
     // (REBLUR's SH0 and SH1)
     TextureRef gi_raw, gi_dir, gi_sh0, gi_sh1;
+    TextureRef half_raw;      // (AO's raw result where it and GI are traced at half size)
+    bool gi_half = false;     // (gi_raw and gi_dir are half size)
     bool gi_ready = false;
     bool gi_wanted = false;  // (rt_gi: the crowns' stand-ins are gathered)
     bool reflections_wanted = false;  // (rt_reflections: what they shade things by is gathered)
@@ -325,6 +328,9 @@ void Shading(EnvObject* eo, const ShaderTraits& traits, VkRt::Surface& surface) 
     surface.normal_map = of(eo->normal_texture_ref_);
     for (int i = 0; i < 3; ++i) {
         surface.material[i] = eo->pbr_material_[i];
+    }
+    if (g_natural_level && g_pbr_level && eo->ofr->rock) {
+        surface.scan = RockScanColor();
     }
     if (traits.layered && eo->weight_map_ref_.valid()) {
         surface.kind = VkRt::Surface::kLayered;
@@ -1682,6 +1688,7 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
         s.gi_dir = TextureRef();
         s.gi_sh0 = TextureRef();
         s.gi_sh1 = TextureRef();
+        s.half_raw = TextureRef();
         s.width = width;
         s.height = height;
         s.have_prev = false;
@@ -1774,12 +1781,27 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     // that meet nothing, the sun's light as the colour pass has it
     // (or DLSS Ray Reconstruction denoises it, in the frame)
     p.gi_rr = Temporal::RayReconstruction();
-    if ((p.nrd || p.gi_rr) && config["rt_gi"].toNumber<bool>() && scenegraph->sky != NULL) {
+    const bool gi_wanted = (p.nrd || p.gi_rr) && config["rt_gi"].toNumber<bool>() && scenegraph->sky != NULL;
+    // The soft light (AO, GI) at half the size each way, scaled up along the surfaces: a quarter of the pixels
+    const bool half = p.nrd && !p.gi_rr && (p.ao_rays > 0 || gi_wanted) &&
+                      (!config.HasKey("rt_half_light") || config["rt_half_light"].toNumber<bool>()) && 
+                      VkRt::HalfLightAvailable(gi_wanted, graphics->multisample_framebuffer_exists);
+    if (!half) {
+        s.half_raw = TextureRef();
+    } else if (!s.half_raw.valid()) {
+        s.half_raw = MakeTarget((width + 1) / 2, (height + 1) / 2, GL_RGBA32F, GL_RGBA, "RT::HalfRaw");
+    }
+    p.half_raw = half ? textures->returnTexture(s.half_raw) : 0;
+    if (gi_wanted) {
         TextureRef sky = scenegraph->sky->GetSpecularCubeMapTexture();
         if (sky.valid()) {
+            if (!s.gi_raw.valid() || s.gi_half != half) {
+                const int w = half ? (width + 1) / 2 : width, h = half ? (height + 1) / 2 : height;
+                s.gi_half = half;
+                s.gi_raw = MakeTarget(w, h, GL_RGBA16F, GL_RGBA, "RT::GiRaw");
+                s.gi_dir = MakeTarget(w, h, GL_RGBA16F, GL_RGBA, "RT::GiDirection");
+            }
             if (!s.gi_sh0.valid()) {
-                s.gi_raw = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiRaw");
-                s.gi_dir = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiDirection");
                 s.gi_sh0 = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiSh0");
                 s.gi_sh1 = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiSh1");
             }

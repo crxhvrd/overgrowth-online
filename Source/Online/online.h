@@ -260,6 +260,7 @@ class Online {
     uint64_t snapshot_other_skeleton = 0;    // records of another body than this copy has (mid character switch)
     uint64_t net_malformed = 0;              // packages dropped unread
     uint64_t net_refused = 0;                // messages a guest may not send
+    uint64_t net_unread = 0;                 // (the same, left unread by the network thread)
     // A hotspot's script runs (enter/exit, its update: a lethal water's per-frame
     // kill): what it does to a character another machine runs is skipped (its
     // owner runs the same hotspot for it), and to one just revived (the
@@ -542,6 +543,7 @@ class Online {
     uint32_t RegisterMPState(const string& state);
     void SetTickperiod(const uint32_t& tickperiod);
     void GetConnectionStatus(const Peer& peer, ConnectionStatus* status) const;
+    size_t WaitingMessages() const { return net.WaitedMessages(); }  // (how many ever had to wait for a full connection)
 
     void RegisterHostObjectID(CommonObjectID hostid, ObjectID clientid);
     void DeRegisterHostClientIDTranslation(ObjectID clientid);
@@ -564,6 +566,7 @@ class Online {
     // (or what that holds); the host's own word and a client's view always pass
     bool PeerMayChange(PeerID from, ObjectID id) const;
     bool HostOnlyMessage(OnlineMessageType type) const;
+    bool MayUnpack(PeerID from, void* package) const;  // (host: the type of what a guest sent)
     void StreamCharacters(SceneGraph* scenegraph);
     void ReceiveSnapshots(PeerID from, const uint8_t* data, size_t size);
 
@@ -631,6 +634,11 @@ class Online {
     void AutosaveSoon() { last_autosave_ms_ = -1e9; autosave_mark_ = -1; }  // (the test bridge's)
     // A level loaded (the engine, with edit_sync.Reset): nothing saved, tallied or pending
     void NoteLevelLoaded(SceneGraph* sg);
+    // Where the level file puts each object: a joiner has the file, so it is sent only what is elsewhere since
+    void NoteLevelFile(SceneGraph* sg);
+    bool MovedSinceLevelFile(Object* env_object) const;
+    std::unordered_map<ObjectID, mat4> level_file_transforms_;
+    bool first_env_tick_ = true;
     // The host saved the level (MapEditor::SaveLevel): everyone told, the navmesh saved beside it
     // when it's current
     void NoteHostSaved(SceneGraph* sg);
@@ -773,6 +781,8 @@ class Online {
 
     // Sounds: scripts of characters this machine runs are playing (main thread)
     int owned_script_depth = 0;
+    std::atomic<uint64_t> voices_from_others{0};   // other machines' character voices played here
+    std::atomic<uint64_t> joiner_objects_sent{0};  // host: moved objects sent to joiners
     std::atomic<uint64_t> sounds_from_clients{0};  // host: client characters' sounds received
     // Sounds of characters this machine runs, from their scripts (level, hotspot and dialogue
     // scripts run on every machine: the host's copies doubled the guests' own)

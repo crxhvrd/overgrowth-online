@@ -51,6 +51,7 @@
 
 #include <Online/online_file_transfer_handler.h>
 #include <Online/online_utility.h>
+#include <Online/package_check.h>
 #include <MapGen/generated_arena.h>
 #include <Version/version.h>
 #include <Online/package_header.h>
@@ -507,11 +508,44 @@ void Online::GenerateStateForNewConnection(NetConnectionID conn) {
 
 void Online::GenerateEnvObjectSyncPackages(NetConnectionID conn, SceneGraph* graph) {
     std::vector<Object*> envobjects = graph->GetObjectsOfType(EntityType::_env_object);
+    int sent = 0;
 
+    // (every object used to go out: 15,000 messages at once from a generated map, more than the
+    // connection's queue holds, and what came after them was lost)
     for (const auto& it : envobjects) {
         EnvObject* eo = static_cast<EnvObject*>(it);
+        if (eo->online_local || (eo->parent != nullptr && eo->parent->GetType() == _movement_object) || !MovedSinceLevelFile(eo)) {
+            continue;
+        }
         SendTo<OnlineMessages::EnvObjectUpdate>(conn, eo);
+        ++sent;
     }
+    joiner_objects_sent += sent;
+    LOGI << "Overgrowth Online: a joiner gets " << sent << " moved object(s) of " << envobjects.size() << std::endl;
+}
+
+void Online::NoteLevelFile(SceneGraph* sg) {
+    level_file_transforms_.clear();
+    first_env_tick_ = true;
+    for (Object* obj : sg->objects_) {
+        if (obj->GetType() == _env_object) {
+            level_file_transforms_[obj->GetID()] = obj->GetTransform();
+        }
+    }
+}
+
+bool Online::MovedSinceLevelFile(Object* env_object) const {
+    auto it = level_file_transforms_.find(env_object->GetID());
+    if (it == level_file_transforms_.end()) {
+        return true;  // (made since)
+    }
+    const mat4 now = env_object->GetTransform();
+    for (int i = 0; i < 16; ++i) {
+        if (!(std::fabs(now.entries[i] - it->second.entries[i]) <= 0.0001f)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void Online::GenerateMovementSyncPackages(NetConnectionID conn, SceneGraph* graph) {
@@ -3404,11 +3438,13 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
                 Object* o = graph->GetObjectFromID(player_state.object_id);
                 if (o != nullptr) {
                     if (o->created_on_the_fly) {
-                        graph->map_editor->RemoveObject(o, graph);
+                        graph->map_editor->RemoveObject(o, graph);  // (deletes it)
                     } else {
                         online_session->free_avatars.push_back(player_state.object_id);
+                        if (o->GetType() == _movement_object) {
+                            ((MovementObject*)o)->remote = false;
+                        }
                     }
-                    ((MovementObject*)o)->remote = false;
                 }
             }
 
@@ -3470,7 +3506,13 @@ void Online::CheckPendingMessages() {
                     type != message_handler.GetMessageType<OnlineMessages::Pong>() &&
                     type != message_handler.GetMessageType<OnlineMessages::Ping>()) continue;
             }
-            message_handler.Execute(it.message, it.from);
+            try {
+                message_handler.Execute(it.message, it.from);
+            } catch (const std::exception& e) {  // (contents no check foresaw: that message is lost, not the game)
+                LOGE << "Overgrowth Online: a message from peer " << (int)it.from << " (type " << (int)message_handler.GetMessageType(it.message)
+                     << ") failed: " << e.what() << std::endl;
+                continue;
+            }
 
             // Overgrowth Online: a client's character sounds go to the other clients too
             if (IsHosting()) {
@@ -4686,7 +4728,9 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
                     case _env_object:
                         // (gear on a character follows its bones everywhere; what a script made
                         // here alone is each machine's own, under other ids there)
-                        if (o->online_transform_dirty && !o->online_local && (o->parent == nullptr || o->parent->GetType() != _movement_object)) {
+                        // (after a load every object is marked as moved: the first time only what really was)
+                        if (o->online_transform_dirty && !o->online_local && (o->parent == nullptr || o->parent->GetType() != _movement_object) &&
+                            (!first_env_tick_ || MovedSinceLevelFile(o))) {
                             Send<OnlineMessages::EnvObjectUpdate>(static_cast<EnvObject*>(o));
                         }
                         break;
@@ -4718,6 +4762,7 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
                 }
                 o->online_transform_dirty = false;
             }
+            first_env_tick_ = false;
         }
     } else if (IsClient()) {
         SendPendingItemLaunches(scenegraph_);
@@ -5357,6 +5402,23 @@ void Online::SendStateMessages() {
     }
 }
 
+namespace {
+// What a guest says before the host has let it in
+bool BeforeAdmission(OnlineMessageType type) {
+    return type == message_handler.GetMessageType<OnlineMessages::PCSBuildVersionMessage>() ||
+           type == message_handler.GetMessageType<OnlineMessages::PCSClientParametersMessage>();
+}
+}  // namespace
+
+// Host, network thread: looks at the message's type alone (CheckPendingMessages checks again as it runs them)
+bool Online::MayUnpack(PeerID from, void* package) const {
+    int8_t type = -1;
+    if (!binn_list_get_int8(package, 2, &type) || type < 0 || type >= OnlineMessageHandler::COUNT) {
+        return false;
+    }
+    return !HostOnlyMessage((OnlineMessageType)type) && (BeforeAdmission((OnlineMessageType)type) || lobby.Admitted(from));
+}
+
 int Online::CheckNewMessages() {
     int received = 0;
     // we are locking over a big segment and I/O, but it's not dangerous
@@ -5386,15 +5448,31 @@ int Online::CheckNewMessages() {
             PackageHeader package_header;
             static vector<char> data;
             size_t bytes = DecompressData(data, msg.GetData(), msg.GetSize());
-            int binn_bytes = (int)bytes;
-            if (bytes == 0 || !binn_is_valid_ex(data.data(), nullptr, nullptr, &binn_bytes)) {
+            if (data.size() < bytes + 4) {
+                data.resize(bytes + 4);  // (binn looks at four bytes of each part, the shortest has three)
+            }
+            if (bytes == 0 || !PackageCheck::Whole(data.data(), bytes)) {
                 if (net_malformed++ % 100 == 0) {
                     LOGW << "Overgrowth Online: a malformed package from peer " << (int)it.peer_id << " dropped" << endl;
                 }
                 msg.Release();
                 continue;  // (not parsed: the size and the structure are the sender's word)
             }
-            package_header.Deserialize(data.data());
+            // (a guest's message that it may not send isn't even unpacked)
+            if (IsHosting() && !MayUnpack(it.peer_id, data.data())) {
+                if (net_unread++ % 50 == 0) {
+                    LOGW << "Overgrowth Online: a message peer " << (int)it.peer_id << " may not send was left unread (" << net_unread << " so far)" << endl;
+                }
+                msg.Release();
+                continue;
+            }
+            try {
+                package_header.Deserialize(data.data());
+            } catch (const std::exception& e) {
+                LOGE << "Overgrowth Online: a package from peer " << (int)it.peer_id << " could not be unpacked: " << e.what() << endl;
+                msg.Release();
+                continue;
+            }
 
             if (package_header.package_type == PackageHeader::Type::MESSAGE_OBJECT) {
                 online_session->incoming_messages_lock.lock();

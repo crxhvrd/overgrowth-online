@@ -209,6 +209,10 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
             uniform vec4 pbr_layer_roughness;
             uniform vec4 pbr_layer_reflectance;
             uniform vec4 pbr_layer_maps;  // (the slice, below 0 none)
+            #if defined(TERRAIN)
+                uniform vec4 pbr_layer_tiles;  // (a layer's own size: GroundTilesFor)
+                #define LAYER_TILES(i) pbr_layer_tiles[i]
+            #endif
         #endif
     #endif
 
@@ -239,13 +243,21 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
 #else
     UNIFORM_COMMON_TEXTURES
 
-    #if defined(PBR) && !defined(DEPTH_ONLY)
+    #if defined(ROCK) && defined(NATURAL) && defined(PBR) && !defined(TERRAIN) && !defined(DEPTH_ONLY)
+        #define SCANNED_ROCK  // (rock_scan.glsl. It has one skin, not four: no more than 32 things can be declared here, read or not)
+    #endif
+
+    #if defined(PBR) && !defined(DEPTH_ONLY) && !defined(SCANNED_ROCK)
         uniform sampler2D tex24;  // Overgrowth Online: the material map (occlusion, roughness, metalness), where pbr_material.w
         #if defined(DETAILMAP4)
             uniform sampler2DArray tex25;  // ... the layers'
             uniform vec4 pbr_layer_roughness;
             uniform vec4 pbr_layer_reflectance;
             uniform vec4 pbr_layer_maps;  // (the slice, below 0 none)
+            #if defined(TERRAIN)
+                uniform vec4 pbr_layer_tiles;  // (a layer's own size: GroundTilesFor)
+                #define LAYER_TILES(i) pbr_layer_tiles[i]
+            #endif
         #endif
     #endif
 
@@ -255,7 +267,7 @@ vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
 
     UNIFORM_LIGHT_DIR
 
-    #if defined(DETAILMAP4)
+    #if defined(DETAILMAP4) && !defined(SCANNED_ROCK)
         UNIFORM_DETAIL4_TEXTURES
 
         UNIFORM_AVG_COLOR4
@@ -357,7 +369,10 @@ uniform mat4 projection_view_mat;
 #include "water_near.glsl"
     #if defined(NATURAL)
         #include "plant_green.glsl"
+        #include "far_meadow.glsl"
+        #include "rock_scan.glsl"
     #endif
+    #include "light_through.glsl"
     #include "weather_snow.glsl"
 #if defined(TERRAIN) && defined(DETAILMAP4) && !defined(DEPTH_ONLY)
 #include "weather_sand.glsl"
@@ -371,9 +386,16 @@ uniform mat4 projection_view_mat;
     #if defined(CHARACTER)
         #include "weather_body.glsl"
     #endif
+    #if defined(FUR_SHELL)
+        float fur_up = 1.0;  // (Overgrowth Online: how far up its hair this is, 0 .. 1, and which hair)
+        uint fur_id = 0u;
+        float fur_told = 1.0;       // (FurTold)
+    #endif
     float land_up = 1.0;            // the lie of the land here
+    float mossy = 0.0;              // how much of what is seen is moss (light_through.glsl)
     vec3 land_n = vec3(0.0, 1.0, 0.0);
     float rough_hollow = 0.0;       // (weather_rough.glsl)
+    float meadow_share = 0.0, meadow_lit = 1.0;  // (far_meadow.glsl)
     float rough_low = 0.0;          // 1 between the lumps on it, -1 on them (#ROUGH_GROUND)
 #endif
 
@@ -463,6 +485,10 @@ in vec3 world_vert;
 #elif defined(CHARACTER)
     uniform vec4 team_look;  // (Overgrowth Online: an arena team's light on the edges: colour, strength)
     in vec2 fur_tex_coord;
+
+    #if defined(FUR_SHELL)
+        #include "fur.glsl"
+    #endif
 
     #if defined(TANGENT)
         in mat3 tan_to_obj;
@@ -584,6 +610,17 @@ out vec4 out_color;
     out vec4 out_rr_albedo;
     out vec4 out_rr_specular;
     out vec4 out_rr_normal;
+#endif
+
+// Overgrowth Online (RT): the thin G-buffer, the scene target's fourth and fifth (locations 3 and 4): what mirror_pass.glsl traces reflections
+// from once all that is solid is drawn. Water and what is seen through trace their own here
+#if defined(MIRROR_GUIDES) && !defined(DEPTH_ONLY) && !defined(NO_VELOCITY_BUF) && !defined(WATER) && !defined(ALPHA)
+    #define MIRROR_WRITES
+    #if !defined(TAA_WRITES_MOTION)
+        out vec4 out_mv;
+    #endif
+    out vec4 out_mirror_normal;
+    out vec4 out_mirror_share;
 #endif
 
 #define shadow_tex_coords tc1
@@ -1383,11 +1420,22 @@ vec3 quat_mul_vec3(vec4 q, vec3 v) {
     flat in vec2 lod_fade;
     uniform float lod_frame;
 #endif
+#if defined(CARD)
+    #define CARD_LOOK
+    layout(depth_less) out float gl_FragDepth;  // (never nearer than its card: reversed depth, envobject.vert)
+    #include "tree_card.glsl"
+    vec3 card_world;
+    #define world_vert card_world  // (from here on: where the tree is, not its card)
+#endif
+
+#ifndef LAYER_TILES
+    #define LAYER_TILES(i) 1.0  // (no material maps here: every ground's picture as large as the game's own)
+#endif
 
 #if defined(PBR) && !defined(DEPTH_ONLY) && !defined(ALPHA) && !defined(PLANT)
     #if defined(TERRAIN) && defined(DETAILMAP4) && !defined(DETAIL_OBJECT) && !defined(NO_DETAILMAPS)
         #define POM_GROUND
-    #elif defined(INSTANCED_MESH) && !defined(DETAILMAP4) && !defined(WATER) && !defined(WATERFALL)
+    #elif defined(INSTANCED_MESH) && !defined(DETAILMAP4) && !defined(WATER) && !defined(WATERFALL) && !defined(SCANNED_ROCK)
         #define POM_SINGLE
     #endif
 #endif
@@ -1402,7 +1450,7 @@ float pomDepth(vec2 uv, vec2 dx, vec2 dy, vec4 w) {
     for (int i = 0; i < 4; ++i) {
         if (w[i] > 0.0) {
             z += w[i] * (1.0 - textureGrad(
-                tex25, vec3(uv, pbr_layer_maps[i]), dx, dy
+                tex25, vec3(uv * LAYER_TILES(i), pbr_layer_maps[i]), dx * LAYER_TILES(i), dy * LAYER_TILES(i)
             ).a);
         }
     }
@@ -1596,6 +1644,9 @@ vec3 RtGrassAbout(vec4 foot, vec4 sun, vec2 ndc, float rows, out vec4 sh0, out v
 }
 #endif
 
+#if defined(MIRROR_PASS)
+    #include "mirror_pass.glsl"
+#else
 void main() {
     float pomSunVisibility = 1.0;  // (Overgrowth Online: the sun inside parallax relief, 1 unshadowed)
 
@@ -1634,6 +1685,21 @@ void main() {
     #if defined(INVISIBLE) && !defined(COLLISION)
         discard;
     #endif
+    #if defined(CARD)
+        #if defined(LOD_FADE)
+            CardSeen card = CardLook(lod_frame);
+        #else
+            CardSeen card = CardLook(0.0);
+        #endif
+        card_world = card.world;
+        {
+            float card_depth = UnLinearizeDepth((projection_view_mat * vec4(card.world, 1.0)).w);
+            #if !defined(DEPTH_ONLY)
+                card_depth *= 1.00001;  // (nearer than its prepass by a hair: reversed depth)
+            #endif
+            gl_FragDepth = min(card_depth, gl_FragCoord.z);
+        }
+    #endif
     #ifdef LOD_FADE
         bool lod_gone = false;  // (discarded only once the colour map is read, below)
         if (lod_fade.x < 1.0 || lod_fade.y > 0.0) {
@@ -1660,6 +1726,13 @@ void main() {
         out_rr_albedo = vec4(0.5, 0.5, 0.5, 0.0);
         out_rr_specular = vec4(0.0);
         out_rr_normal = vec4(0.0);
+    #endif
+    #if defined(MIRROR_WRITES)
+        #if !defined(TAA_WRITES_MOTION)
+            out_mv = vec4(0.0);
+        #endif
+        out_mirror_normal = vec4(0.0);
+        out_mirror_share = vec4(0.0);
     #endif
 
     /*{
@@ -2380,14 +2453,16 @@ void main() {
                             shadow_tex.r = mix(at_sun.r, min(1.0, at_sun.r / 0.42), sqrt(rt_grass_up));
                             shadow_tex.r *= CloudShadow(world_vert);
                         }
-                        if (grass_tip < 0.0 && grass_over > 0.02) {
+                        // (from some 20 m on all of them fall on much the same few pixels, and it was a third of what grass costs)
+                        float rt_looks = 1.0 - smoothstep(15.0, 24.0, grass_clip.w);
+                        if (grass_tip < 0.0 && grass_over > 0.02 && rt_looks > 0.0) {
                             // (a broad plant, a fern: one pixel's light striped it wherever tufts of grass hid that ground on screen,
                             // blade by blade another place's, or none of the traced light at all, user 12-24. The mean of the ground about
                             // there and on the way from the foot, the sun without the plants. What lies on the ground has the ground's own)
                             vec4 sh0;
                             vec3 sh1, rt_soft = RtGrassAbout(grass_foot, grass_sun, grass_ndc, grass_y, sh0, sh1);
                             if (rt_soft.z > 0.0) {
-                                rt_mean = smoothstep(0.02, 0.10, grass_over);
+                                rt_mean = smoothstep(0.02, 0.10, grass_over) * rt_looks;
                                 rt_mean_ao = rt_soft.y;
                                 rt_mean_sh0 = sh0;
                                 rt_mean_sh1 = sh1;
@@ -2478,7 +2553,9 @@ void main() {
                         float against = pow(max(0.0, dot(normalize(ws_vertex), ws_light)), 4.0);
                         vec3 sun_in = GetDirectColor(shadow_tex.r) * primary_light_color.a;
                         diffuse_color = mix(diffuse_color, diffuse_color * 0.45 + sun_in * 0.30, 0.75);
-                        diffuse_color += sun_in * vec3(0.48, 0.52, 0.13) * (0.10 + 1.3 * against);
+                        // (down among the others the light has come through some of them first: less of it, and greener)
+                    float blade_up = clamp(grass_tip < 0.0 ? -1.0 - grass_tip : grass_tip, 0.0, 1.0);
+                    diffuse_color += sun_in * mix(vec3(0.34, 0.44, 0.09), vec3(0.54, 0.56, 0.15), blade_up) * (0.10 + 1.3 * against);
                         #if defined(PBR)
                             // (white ground lights them from below: against it a blade in its own shade was black)
                             diffuse_color += GetDirectColor(mix(0.5, 1.0, shadow_tex.r)) * (primary_light_color.a * 0.20 * snow_now.y);
@@ -2494,6 +2571,12 @@ void main() {
                 #if defined(NATURAL) && defined(PLANT)
                     {
                         // (living green has next to no blue in it; straw and seed heads have: without it they went orange)
+                        // (no two square metres of a meadow alike: tone drifts over it)
+                        float up = grass_tip < 0.0 ? clamp(-1.0 - grass_tip, 0.0, 1.0) : grass_tip;
+                        float drift = 0.6 * noise(world_vert.xz * 0.21) + 0.4 * noise(world_vert.xz * 1.3 + 17.0);
+                        #if !defined(FALLEN_LEAVES)
+                            colormap.xyz = GrassTone(colormap.xyz, base_color, up, drift, leafy);
+                        #else
                         float living = clamp((colormap.g / max(colormap.r, 0.001) - 1.0) * 7.0, 0.0, 1.0);
                         if (leafy > 0.5) {
                             colormap.xyz = LeafGreen(colormap.xyz * vec3(0.52, 0.61, 0.35));
@@ -2501,31 +2584,14 @@ void main() {
                             colormap.xyz *= mix(vec3(0.70, 0.72, 0.66), vec3(0.80, 0.76, 0.40), living);
                             colormap.xyz = GrassGreen(colormap.xyz);
                         }
-                        // (no two square metres of a meadow alike: tone drifts over it, blades are in each other's shade at
-                        // the root and gone dry at the tip)
-                        float up = grass_tip < 0.0 ? clamp(-1.0 - grass_tip, 0.0, 1.0) : grass_tip;
-                        float drift = 0.6 * noise(world_vert.xz * 0.21) + 0.4 * noise(world_vert.xz * 1.3 + 17.0);
-                        #if defined(FALLEN_LEAVES)
-                            colormap.xyz *= (1.0 + 0.30 * drift) * mix(0.42, 1.05, smoothstep(0.0, 0.55, up));
-                        #else
-                            // (the root comes out of its own soil: black feet stood on pale sand)
-                            colormap.xyz *= (1.0 + 0.30 * drift) * mix(0.60, 1.05, smoothstep(0.0, 0.55, up));
-                            colormap.xyz = mix(base_color * 0.62, colormap.xyz, smoothstep(-0.05, 0.38, up));
-                        #endif
+                        colormap.xyz *= (1.0 + 0.30 * drift) * mix(0.42, 1.05, smoothstep(0.0, 0.55, up));
                         float dry_tip = (1.0 - leafy) * living * smoothstep(0.35, 1.0, up) * clamp(0.28 + 0.65 * drift, 0.0, 0.62);
                         colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.34, 1.17, 0.50), dry_tip);
                         #if defined(PBR)
-                            // (the seasons: bright new green, yellow at the end of summer, dull in autumn; the leaves on the ground golden)
-                            #if defined(FALLEN_LEAVES)
-                                colormap.xyz *= mix(vec3(1.0), vec3(1.55, 1.18, 0.75), season_now.z);
-                            #else
-                                colormap.xyz *= mix(vec3(1.0), vec3(1.04, 1.10, 0.84), season_now.x * living * smoothstep(0.05, 0.6, up));
-                                float withers = (1.0 - 0.6 * leafy) * living * clamp(season_now.y * (0.60 + 0.7 * drift + 0.35 * up), 0.0, 0.90);
-                                colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.46, 1.13, 0.50), withers);
-                                colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.24, 1.04, 0.48), living * season_now.z * clamp(0.40 + 0.5 * drift, 0.0, 0.8));
-                            #endif
-                            // (dead in winter: pale straw)
+                            // (in autumn golden, in winter pale straw)
+                            colormap.xyz *= mix(vec3(1.0), vec3(1.55, 1.18, 0.75), season_now.z);
                             colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.42, 1.13, 0.72), 0.92 * snow_now.w);
+                        #endif
                         #endif
                     }
                 #endif
@@ -2843,7 +2909,19 @@ void main() {
             #endif
 
             #if defined(CHARACTER)
+                #if defined(FUR_SHELL) && defined(DEPTH_ONLY)
+                    float alpha = 1.0, hair_up;
+                    uint hair_id;
+                    if (!FurHair(texture(fur_tex, fur_tex_coord).r * kFurLongest, length(fwidth(fur_root.xyz)) * 0.7, fur_wet, hair_up, hair_id)) {
+                        discard;
+                    }
+                #elif defined(FUR_SHELL)
+                    const float alpha = 1.0;
+                    FurHair(texture(fur_tex, fur_tex_coord).r * kFurLongest, length(fwidth(fur_root.xyz)) * 0.7, fur_wet, fur_up, fur_id);
+                    fur_told = FurTold(length(fwidth(fur_root.xyz)) * 0.7) * FurSide(normalize(world_vert - cam_pos), normalize(fur_along));
+                #else
                 float alpha = texture(fur_tex, fur_tex_coord).a;
+                #endif
             #else
                 #if !defined(TERRAIN)
                     vec2 base_tex_coords = frag_tex_coords;
@@ -2877,7 +2955,12 @@ void main() {
                     vec4 colormap = meshColor;
 
                 #else
+                    #if defined(CARD)
+                        base_tex_coords = card.world.xy * 0.35 + card.world.zx * 0.21;  // (for the seasons' order of its leaves)
+                        vec4 colormap = card.color;
+                    #else
                     vec4 colormap = texture(tex0, base_tex_coords);
+                    #endif
                     #if defined(PLANT)
                         // Overgrowth Online: the seasons (Source/Weather/season.h, winter.h). In autumn the leaves turn, each tree in its own time and
                         // colour (season.cpp, Late and Autumn), then fall, a few at a time, the twigs stay; in spring they come back bright green, by the
@@ -2905,7 +2988,12 @@ void main() {
                         }
                     #endif
                 #endif
-                #ifdef CROWN_LOD
+                #if defined(CARD)
+                    leaf_turned.a *= 1.0 - card.wood;
+                    leaf_new *= 1.0 - card.wood;
+                    leaf_old *= 1.0 - card.wood;
+                    colormap.a = mix(colormap.a, card.color.a, step(0.5, card.wood));
+                #elif defined(CROWN_LOD)
                     // (a far crown's clusters go leaf by leaf: envobject.vert, CrownPoint. The spots lie on the leaves, so nothing crawls)
                     if (crown_there < 0.999) {
                         vec2 leaf_at = floor(base_tex_coords * 22.0 + 0.6 * sin(base_tex_coords.yx * 37.0));
@@ -2990,9 +3078,13 @@ void main() {
                         return;
                     #endif
 
+                    #if defined(SCANNED_ROCK)
+                        vec4 weight_map = vec4(1.0, 0.0, 0.0, 0.0);  // (it has one skin. And no more than 32 things can be read here)
+                    #else
                     vec4 weight_map = textureGrad(
                         weight_tex, base_tex_coords, pomDx, pomDy
                     );
+                    #endif
 
                     weight_map.w = max(
                         0.0, 1.0 - (weight_map.x + weight_map.y + weight_map.z)
@@ -3007,8 +3099,8 @@ void main() {
                         for(int i=0; i<4; ++i){
                             #ifdef TERRAIN
                                 heights[i] = weight_map[i] + textureGrad(
-                                    detail_normal, vec3(detail_coords, i),
-                                    groundDx, groundDy
+                                    detail_normal, vec3(detail_coords * LAYER_TILES(i), i),
+                                    groundDx * LAYER_TILES(i), groundDy * LAYER_TILES(i)
                                 ).a;
                             #else
                                 heights[i] = weight_map[i] + texture(detail_normal, vec3(detail_coords, i)).a;
@@ -3033,8 +3125,15 @@ void main() {
                     #ifdef POM_GROUND
                         // Layers without a material map contribute zero depth.
                         vec4 groundW = weight_map * step(vec4(0.0), pbr_layer_maps);
+                        #ifdef NATURAL
+                            // (turf and sand: a centimetre or two, under grass or the sand's own shapes. Half of what the relief cost)
+                            groundW.x = 0.0;
+                            if (sand_map.w > 0.0) {
+                                groundW.w = 0.0;
+                            }
+                        #endif
 
-                        if (any(greaterThan(groundW, vec4(0.0)))) {
+                        if (any(greaterThan(groundW, vec4(0.02)))) {
                             pomTrace(
                                 detail_coords, groundDx, groundDy, pomPx, pomPy,
                                 ws_vertex, groundW, 1.0 - detail_fade,
@@ -3112,7 +3211,7 @@ void main() {
                         base_bitangent,
                         base_normal);
 
-                    #if defined(PBR) && !defined(DEPTH_ONLY) && !defined(TERRAIN) && !defined(AXIS_UV) && !defined(AXIS_BLEND) && !defined(NO_DETAILMAPS)
+                    #if defined(PBR) && !defined(DEPTH_ONLY) && !defined(TERRAIN) && !defined(AXIS_UV) && !defined(AXIS_BLEND) && !defined(NO_DETAILMAPS) && !defined(SCANNED_ROCK)
 
                         {
                             // Overgrowth Online (user 12-21): parallax, by Astra (handoff_codex/parallax_answer.md). The layers' heights
@@ -3310,6 +3409,9 @@ void main() {
 
                     vec3 ws_normal;
                     vec4 normalmap;
+                    #if defined(SCANNED_ROCK)
+                        RockSeen rock;
+                    #endif
 
                     {
                         #if defined(TERRAIN)
@@ -3320,17 +3422,19 @@ void main() {
                                     if(weight_map[i] > 0.0){
                                         #if defined(SAND_GRAINS)
                                             if (i == 3 && sand_map.w > 0.0) {
-                                                normalmap += SandGrainsNormal(detail_normal, detail_coords, groundDx, groundDy, world_vert.xz) * weight_map[i];
+                                                normalmap += SandGrainsNormal(detail_normal, detail_coords * LAYER_TILES(i), groundDx * LAYER_TILES(i), groundDy * LAYER_TILES(i), world_vert.xz) * weight_map[i];
                                                 continue;
                                             }
                                         #endif
                                         normalmap += textureGrad(
-                                            detail_normal, vec3(detail_coords, i),
-                                            groundDx, groundDy
+                                            detail_normal, vec3(detail_coords * LAYER_TILES(i), i),
+                                            groundDx * LAYER_TILES(i), groundDy * LAYER_TILES(i)
                                         ) * weight_map[i];
                                     }
                                 }
                             }
+                        #elif defined(SCANNED_ROCK)
+                            normalmap = vec4(0.5, 0.5, 1.0, 0.0);
                         #elif defined(AXIS_UV)
                             normalmap = vec4(0.0);
 
@@ -3395,6 +3499,14 @@ void main() {
                         #else
                             ws_normal = normalize(quat_mul_vec3(GetInstancedModelRotationQuat(instance_id), ws_from_ns * normalmap.xyz));
                         #endif
+                        #if defined(SCANNED_ROCK)
+                        {
+                            // (Overgrowth Online: a scan by the place in the world; a big model made small is a stone)
+                            vec3 rock_size = abs(GetInstancedModelScale(instance_id));
+                            rock = LookAtRock(world_vert, ws_normal, max(rock_size.x, max(rock_size.y, rock_size.z)) < 0.6 ? kRockStone : kRockFace, length(ws_vertex));
+                            ws_normal = rock.n;
+                        }
+                        #endif
                     }
 
                     // Get color
@@ -3406,6 +3518,7 @@ void main() {
 
                     vec4 tint;
 
+                    #if !defined(SCANNED_ROCK)
                     {
                         vec4 average_color = avg_color0 * weight_map[0] +
                         avg_color1 * weight_map[1] +
@@ -3419,6 +3532,7 @@ void main() {
                             base_color[3] = average_color[3];
                         #endif
                     }
+                    #endif
 
                     #if defined(TERRAIN)
                         colormap = vec4(0.0);
@@ -3432,22 +3546,23 @@ void main() {
                             for(int i=0; i<4; ++i){
                                 if(weight_map[i] > 0.0){
                                     vec3 average = max((i == 0 ? avg_color0 : i == 1 ? avg_color1 : i == 2 ? avg_color2 : avg_color3).xyz, vec3(0.01));
+                                    vec2 at = detail_coords * LAYER_TILES(i), at_dx = groundDx * LAYER_TILES(i), at_dy = groundDy * LAYER_TILES(i);
                                     vec4 near_one = textureGrad(
                                         detail_color,
-                                        vec3(detail_coords, detail_color_indices[i]),
-                                        groundDx, groundDy
+                                        vec3(at, detail_color_indices[i]),
+                                        at_dx, at_dy
                                     );
                                     #if defined(SAND_GRAINS)
                                         if (i == 3 && sand_map.w > 0.0) {
-                                            near_one = SandGrains(detail_color, detail_color_indices[i], detail_coords, groundDx, groundDy, world_vert.xz);
+                                            near_one = SandGrains(detail_color, detail_color_indices[i], at, at_dx, at_dy, world_vert.xz);
                                         }
                                     #endif
 
                                     vec3 far_one = textureGrad(
                                         detail_color,
-                                        vec3(detail_coords.yx * 0.137 + 0.31, detail_color_indices[i]),
-                                        groundDx.yx * 0.137,
-                                        groundDy.yx * 0.137
+                                        vec3(at.yx * 0.137 + 0.31, detail_color_indices[i]),
+                                        at_dx.yx * 0.137,
+                                        at_dy.yx * 0.137
                                     ).xyz;
                                     float height = clamp(dot(near_one.xyz, vec3(0.3, 0.6, 0.1)) / dot(average, vec3(0.3, 0.6, 0.1)), 0.2, 2.2);
                                     float meeting = 4.0 * weight_map[i] * (1.0 - weight_map[i]);
@@ -3465,13 +3580,15 @@ void main() {
                                 if(weight_map[i] > 0.0){
                                     colormap += textureGrad(
                                         detail_color,
-                                        vec3(detail_coords, detail_color_indices[i]),
-                                        groundDx, groundDy
+                                        vec3(detail_coords * LAYER_TILES(i), detail_color_indices[i]),
+                                        groundDx * LAYER_TILES(i), groundDy * LAYER_TILES(i)
                                     ) * weight_map[i];
                                 }
                             }
                         }
                         #endif
+                    #elif defined(SCANNED_ROCK)
+                        colormap = vec4(base_color.xyz * rock.shade, base_color.a);
                     #elif defined(AXIS_UV)
                         colormap = vec4(0.0);
 
@@ -3522,7 +3639,9 @@ void main() {
                         }
                     #endif
 
-                    colormap = mix(colormap * tint, base_color, detail_fade);
+                    #if !defined(SCANNED_ROCK)
+                        colormap = mix(colormap * tint, base_color, detail_fade);
+                    #endif
                     #if defined(TERRAIN) && defined(NATURAL)
                         // (the soil between the blades is in their shade; farther off, where they thin out, it is the field)
                         colormap.xyz *= mix(vec3(1.0), vec3(0.70, 0.62, 0.60), weight_map[0] * (1.0 - smoothstep(16.0, 46.0, length(ws_vertex))));
@@ -3533,8 +3652,21 @@ void main() {
                             float tussock = 0.40 * noise(world_vert.xz * 0.16) + 0.65 * noise(world_vert.xz * 0.6) * (1.0 - smoothstep(0.5, 1.5, step_))
                                           + 0.80 * noise(world_vert.xz * 1.9) * (1.0 - smoothstep(0.16, 0.5, step_));
                             tussock *= smoothstep(12.0, 42.0, length(ws_vertex)) * (weight_map[0] + 0.5 * weight_map[2]);
+                            #if defined(FAR_MEADOW)
+                                meadow_share = weight_map[0] * smoothstep(far_meadow.z, far_meadow.w, length(ws_vertex));
+                                tussock *= 1.0 - meadow_share;
+                            #endif
                             colormap.xyz *= max(vec3(0.3), 1.0 + vec3(0.52, 0.46, 0.38) * tussock);
                         }
+                        #if defined(FAR_MEADOW)
+                            vec2 meadow_dx = dFdx(world_vert.xz), meadow_dy = dFdy(world_vert.xz);
+                            if (meadow_share > 0.01) {
+                                // (the land where its grass is no longer drawn: a turf that stands on it)
+                                MeadowSeen turf = LookAtMeadow(world_vert.xz, normalize(land_n), normalize(ws_vertex), ws_light, meadow_dx, meadow_dy);
+                                colormap.xyz = mix(colormap.xyz, GrassTone(base_color.xyz, base_color.xyz, turf.up, turf.drift, 0.0), meadow_share);
+                                meadow_lit = turf.lit;
+                            }
+                        #endif
                     #endif
 
                     #if defined(NO_DETAILMAPS)
@@ -3557,9 +3689,7 @@ void main() {
                         float along = world_vert.x * 0.8 - world_vert.z * 0.6;
                         float streak = noise(vec2(along * 0.55, world_vert.y * 0.035)) * 0.6 + noise(vec2(along * 1.7, world_vert.y * 0.09)) * 0.4;
                         float steep = 1.0 - clamp(ws_normal.y, 0.0, 1.0);
-                        // (the game's lichen is violet and blue: the stone's own warm grey instead, a trace of it left)
-                        float stone = dot(colormap.xyz, vec3(0.3, 0.6, 0.1));
-                        colormap.xyz = mix(stone * vec3(1.05, 1.0, 0.90), min(colormap.xyz, colormap.ggg * vec3(1.15, 1.0, 0.98)), 0.40);
+                        colormap.xyz = RockTone(colormap.xyz);
                         colormap.xyz *= vec3(0.90, 0.87, 0.82) * (1.0 + 0.22 * broad);
                         colormap.xyz *= 1.0 - 0.42 * smoothstep(0.10, 0.75, streak) * smoothstep(0.35, 0.8, steep);
                         float grain = clamp(dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) / 0.13, 0.4, 1.8);
@@ -3576,6 +3706,7 @@ void main() {
                         float turf = smoothstep(0.60, 0.80, ws_normal.y + 0.14 * fine + 0.06 * broad);
                         #if defined(PBR)
                             pbr_cover = max(moss, turf);
+                            mossy = moss;
                         #endif
                         colormap.xyz = mix(colormap.xyz, turf_color * mix(1.0, grain, 0.5), turf);
                     }
@@ -3686,6 +3817,11 @@ void main() {
                     mix(vec3(0.0), tint_palette[3], tintmap.a) +
                     mix(vec3(0.0), tint_palette[4], 1.0-(tintmap.r+tintmap.g+tintmap.b+tintmap.a));
                     colormap.xyz *= tint_mult;
+                    #if defined(FUR_SHELL)
+                        colormap.xyz = FurColor(colormap.xyz, fur_up, fur_id, fur_told);
+                        vec3 fur_skin_n = ws_normal;  // (a hair faces every way about itself: its light is the skin's, turned a little to its own side)
+                        ws_normal = normalize(ws_normal + (FurSpot(fur_id) - 0.5) * (0.36 * fur_told) + normalize(fur_along) * 0.25);
+                    #endif
 
                     CALC_BLOOD_ON_COLOR_MAP
                 #else
@@ -3720,6 +3856,20 @@ void main() {
                             }
                             #endif
                             WaterHere water_here = WaterLook(world_vert.xz, length(ws_vertex));
+                            #if defined(BROOK)
+                            // (it goes on over the lake it runs into. Where that is frozen it ends at the ice, with a melted edge; it was
+                            // an open sheet with straight sides on it, user 12-25)
+                            float brook_frozen = 0.0;
+                            if (water_here.ice > 0.0) {
+                                vec4 brook_lake = WaterMap(world_vert.xz);
+                                float ragged = WaterNoise(world_vert.xz * 1.6);
+                                brook_frozen = water_here.ice * smoothstep(-0.5, 0.3, brook_lake.y + 0.5 * ragged) * smoothstep(0.17, 0.07, world_vert.y - brook_lake.x + 0.05 * ragged);
+                                if (brook_frozen > 0.5) {
+                                    discard;
+                                }
+                                water_here.ice *= smoothstep(0.0, 0.5, brook_frozen);
+                            }
+                            #endif
                         #endif
                     #endif
 
@@ -3861,7 +4011,16 @@ void main() {
                         vec3 os_normal = UnpackObjNormal(normalmap);
                         vec3 ws_normal = quat_mul_vec3(GetInstancedModelRotationQuat(instance_id), os_normal);
                     #endif
+                    #if defined(CARD)
+                        ws_normal = card.normal;
+                    #endif
 
+                    #if defined(SCANNED_ROCK)
+                        // (Overgrowth Online: loose stones. Theirs is their shape and whether they are light or dark, the scan's the stone)
+                        RockSeen rock = LookAtRock(world_vert, normalize(ws_normal), kRockStone, length(ws_vertex));
+                        ws_normal = rock.n;
+                        colormap.xyz = RockTone(mix(colormap.xyz, textureLod(tex0, vec2(0.5), 20.0).xyz, 0.65)) * rock.shade;
+                    #endif
                     #if !defined(WATER)
                         colormap.xyz *= instance_color_tint.xyz;
                     #endif
@@ -3990,6 +4149,7 @@ void main() {
                         roughness = 0.0;
                         pbr_reflect = 0.0;
                         pbr_metal = 0.0;
+                        #if !defined(SCANNED_ROCK)
                         for (int i = 0; i < 4; ++i) {
                             if (weight_map[i] > 0.0) {
                                 float layer_roughness = pbr_layer_roughness[i];
@@ -3997,8 +4157,8 @@ void main() {
                                     #if defined(TERRAIN)
                                         vec3 m = textureGrad(
                                             tex25,
-                                            vec3(detail_coords, pbr_layer_maps[i]),
-                                            groundDx, groundDy
+                                            vec3(detail_coords * LAYER_TILES(i), pbr_layer_maps[i]),
+                                            groundDx * LAYER_TILES(i), groundDy * LAYER_TILES(i)
                                         ).xyz;
                                     #else
                                         float s = GetInstancedDetailScale(instance_id)[i];
@@ -4012,10 +4172,19 @@ void main() {
                                 pbr_reflect += weight_map[i] * pbr_layer_reflectance[i];
                             }
                         }
+                        #endif
                         #if !defined(TERRAIN)
+                            #if !defined(SCANNED_ROCK)
                             if (pbr_material.w > 0.0) {
                                 pbr_ao *= textureGrad(tex24, frag_tex_coords.xy, pomDx, pomDy).x;
                             }
+                            #endif
+                            #if defined(SCANNED_ROCK)
+                                roughness = rock.rough;
+                                pbr_reflect = 0.04;
+                                pbr_metal = 0.0;
+                                pbr_ao *= mix(rock.open, 1.0, pbr_cover);
+                            #endif
                             roughness = mix(roughness, 0.92, pbr_cover);
                             pbr_reflect = mix(pbr_reflect, 0.022, pbr_cover);
                         #endif
@@ -4038,6 +4207,10 @@ void main() {
                         #else
                             roughness = pbr_material.x;
                         #endif
+                        #if defined(SCANNED_ROCK)
+                            pbr_ao = rock.open;
+                            roughness = rock.rough;
+                        #else
                         if (pbr_material.w > 0.0) {
                             #ifdef POM_SINGLE
                                 vec3 m = textureGrad(
@@ -4051,8 +4224,14 @@ void main() {
                             roughness = m.y;
                             pbr_metal = m.z;
                         }
+                        #endif
                     #endif
                     roughness = clamp(roughness, kPbrLeastRoughness, 1.0);
+                    #if defined(FUR_SHELL)
+                        pbr_ao *= FurOpen(fur_up, fur_told);
+                        roughness = 0.85;
+                        pbr_reflect = 0.015;
+                    #endif
                 #endif
 
                 // wet character
@@ -4107,6 +4286,9 @@ void main() {
                         if (snow_now.w + dot(season_now, vec4(1.0)) > 0.0) {
                             // (as the grass on it: new, dry, dull, dead in winter)
                             float living = clamp((colormap.g / max(colormap.r, 0.001) - 0.95) * 6.0, 0.0, 1.0);
+                            #if defined(FAR_MEADOW)
+                                living *= 1.0 - meadow_share;  // (GrassTone has its season)
+                            #endif
                             float drift = 0.6 * noise(world_vert.xz * 0.21) + 0.4 * noise(world_vert.xz * 1.3 + 17.0);
                             colormap.xyz *= mix(vec3(1.0), vec3(1.03, 1.07, 0.86), season_now.x * living);
                             colormap.xyz = mix(colormap.xyz, dot(colormap.xyz, vec3(0.3, 0.6, 0.1)) * vec3(1.40, 1.10, 0.52), living * clamp(season_now.y * (0.72 + 0.7 * drift), 0.0, 0.85));
@@ -4116,6 +4298,9 @@ void main() {
                     #endif
                     #if defined(CHARACTER)
                         snow_white = BodySnow(orig_vert, normalize(unrigged_normal), normalize(ws_normal), body_touch, length(ws_vertex));
+                        #if defined(FUR_SHELL)
+                            snow_white *= smoothstep(0.10, 0.55, fur_up + 0.35 * (snow_white - 0.5));  // (it lies on the ends of the hairs, the deeper the more there is)
+                        #endif
                         ws_normal = normalize(mix(ws_normal, vec3(0.0, 1.0, 0.0), 0.25 * snow_white));
                         body_dull = snow_white;
                     #endif
@@ -4294,6 +4479,34 @@ void main() {
                     // own pixels then take the closest of all 25, however far: its fur's tufts
                     // stand off further still, and the surface RT saw beside them is its body
                     // or what it stands against, never the shadow map's sun
+                    #if defined(FUR_SHELL)
+                        // (the skin's, that the rays saw, for the fur over it: the mean of what lies about there, as wide as the fur is deep. Each hair
+                        // with the closest one's, a shadow's edge was a grain of hairs in the light and hairs out of it)
+                        float fur_sun = 0.0, fur_ao = 0.0, fur_seen = 0.0, fur_near = 1e30;
+                        {
+                            ivec2 rt_size = textureSize(tex21, 0);
+                            float deep = 1.0 / gl_FragCoord.w, wide = clamp(0.0045 / max(length(fwidth(fur_root.xyz)) * 0.7, 0.00001), 1.0, 5.0);
+                            for (int i = 0; i < 25; ++i) {
+                                vec2 to = vec2(i % 5 - 2, i / 5 - 2);
+                                ivec2 q = clamp(ivec2(gl_FragCoord.xy + to * wide), ivec2(0), rt_size - 1);
+                                vec4 n = texelFetch(tex21, q, 0);
+                                float under = n.g > 0.0 ? deep * (gl_FragCoord.z / n.g - 1.0) : 1e30;  // (metres behind this)
+                                if (under < -0.03 || under > 0.09) {
+                                    continue;
+                                }
+                                float much = exp(-0.30 * dot(to, to)), plants = mod(floor(n.b * (1.0 / 256.0)), 256.0) * (1.0 / 255.0);
+                                fur_sun += much * (n.r < 0.0 ? n.r : min(n.r, max(n.r, floor(n.a * 0.5) * (1.0 / 255.0)) * plants));
+                                fur_ao += much * mod(n.b, 256.0) * floor(n.b * (1.0 / 65536.0)) * (1.0 / 65025.0);
+                                fur_seen += much;
+                                if (dot(to, to) < fur_near) {
+                                    fur_near = dot(to, to);
+                                    rt_lighting = n;
+                                    rt_texel = q;
+                                    rt_here = true;
+                                }
+                            }
+                        }
+                    #endif
                     if (!rt_here && rt_borrow) {
                         ivec2 rt_size = textureSize(tex21, 0);
                         for (int ring = 1; ring <= 2 && !rt_here; ++ring) {
@@ -4337,6 +4550,12 @@ void main() {
                         rt_lighting.a -= 2.0 * floor(rt_lighting.a * 0.5);
                         rt_ao = mod(rt_lighting.b, 256.0) * floor(rt_lighting.b * (1.0 / 65536.0)) * (1.0 / 65025.0);
                         rt_light_ratio = rt_lighting.a;
+                        #if defined(FUR_SHELL)
+                            if (fur_seen > 0.0) {
+                                rt_lighting.r = fur_sun / fur_seen;
+                                rt_ao = fur_ao / fur_seen;
+                            }
+                        #endif
                     }
                     #if defined(RT_GI)
                         // (the traced light in place of the ambient light. Its occlusion is in
@@ -4723,12 +4942,16 @@ void main() {
                         roughness *= mix(0.3, 1.0, 1.0 - preserve_wetness);
                     #endif
                     #if defined(PLANT)
+                        #if defined(CARD)
+                            vec3 card_bark = colormap.xyz, translucent_map = colormap.xyz * card_through.xyz;
+                        #else
                         vec3 translucent_map = texture(translucency_tex, frag_tex_coords).xyz;
+                        #endif
                         #if defined(NATURAL)
                             // (several bushes and weeds come with an all but black picture of it: a thin leaf lets light through all the same)
                             translucent_map = max(translucent_map, colormap.xyz * 0.42);
                             colormap.xyz = LeafGreen(colormap.xyz * vec3(0.56, 0.66, 0.38));
-                            translucent_map = LeafThrough(translucent_map * vec3(0.62, 0.78, 0.30)) * (0.40 + 1.3 * pow(max(0.0, dot(-pbr_view, ws_light)), 4.0));
+                            translucent_map = LeafThrough(translucent_map * vec3(0.62, 0.78, 0.30)) * LeafLets(dot(pbr_normal, ws_light), dot(-pbr_view, ws_light));
                         #endif
                         #if defined(NATURAL)
                             colormap.xyz *= LeafTint(instance_color_tint.xyz);
@@ -4755,6 +4978,10 @@ void main() {
                                 translucent_map *= mix(vec3(1.0), vec3(1.22, 1.16, 0.86), leaf_new);
                             }
                         #endif
+                        #if defined(CARD)
+                            colormap.xyz = mix(colormap.xyz, card_bark, card.wood);
+                            translucent_map *= 1.0 - card.wood;
+                        #endif
                     #elif defined(METALNESS_PBR)
                         colormap.xyz *= instance_color_tint.xyz;
                     #elif !defined(ALPHA) && !defined(DETAILMAP4) && !defined(CHARACTER) && !defined(ITEM)
@@ -4770,6 +4997,7 @@ void main() {
                             float moss = smoothstep(0.25, 0.95, 0.75 * ws_normal.y + 0.30 * shade + 0.75 * patches) * 0.62;
                             // (the stock mossy logs are green all round already: no more on top, and theirs less bright)
                             float green = smoothstep(0.12, 0.45, (colormap.g - max(colormap.r, colormap.b)) / max(colormap.g, 0.001));
+                            mossy = max(moss, green);
                             moss *= 1.0 - green;
                             colormap.xyz *= mix(vec3(1.0), vec3(0.88, 0.68, 0.72), green);
                             colormap.xyz = mix(colormap.xyz, vec3(0.040, 0.054, 0.014) * clamp(lum / 0.12, 0.45, 1.7), moss);
@@ -4808,8 +5036,30 @@ void main() {
                             // (white ground lights it from below)
                             diffuse_color += GetDirectColor(mix(0.5, 1.0, shadow_tex.r)) * (primary_light_color.a * 0.16 * snow_now.y);
                         #endif
-                        diffuse_color *= 1.0 - snow_hollow;
+                        #if !defined(PLANT)
+                        {
+                            // (into it and out again a little farther on: softer shades, the blue goes farthest)
+                            vec3 sun_in = GetDirectColor(shadow_tex.r) * primary_light_color.a;
+                            diffuse_color += sun_in * SunSpread(dot(ws_normal, ws_light), kSnowSpread) * snow_white;
+                            diffuse_color += sun_in * (SnowOnward(dot(-pbr_view, ws_light), clamp(dot(ws_normal, pbr_view), 0.0, 1.0)) * snow_white);
+                        }
+                        #endif
+                        diffuse_color *= SnowHollow(snow_hollow);
                     }
+                    #if defined(NATURAL) && !defined(PLANT)
+                        if (mossy > 0.0) {
+                            diffuse_color += GetDirectColor(shadow_tex.r) * primary_light_color.a * SunSpread(dot(ws_normal, ws_light), kMossSpread) * (mossy * (1.0 - snow_white));
+                        }
+                    #endif
+                    #if defined(FAR_MEADOW)
+                        if (meadow_share > 0.01) {
+                            // (lit as its tufts are, above: from both sides alike, the sun through the blades)
+                            vec3 meadow_sun = GetDirectColor(shadow_tex.r) * primary_light_color.a;
+                            float against = pow(max(0.0, dot(-pbr_view, ws_light)), 4.0);
+                            vec3 through = mix(diffuse_color, diffuse_color * 0.45 + meadow_sun * 0.30, 0.75) + meadow_sun * vec3(0.48, 0.52, 0.13) * (0.10 + 1.3 * against);
+                            diffuse_color = mix(diffuse_color, through * meadow_lit, meadow_share * (1.0 - snow_white));
+                        }
+                    #endif
                     #if defined(TERRAIN) && defined(DETAILMAP4) && !defined(SNOW_SHELL)
                         diffuse_color *= 1.0 - sand_hollow * (1.0 - snow_white);
                         #if defined(ROUGH_GROUND)
@@ -4921,7 +5171,16 @@ void main() {
                         }
                     #endif
                     pbr_around *= pbr_dim * PbrSpecularOcclusion(pbr_nv, rt_ao, roughness);
-                    #if defined(RT_REFLECTIONS) && !defined(PLANT)
+                    #if defined(MIRROR_WRITES) && !defined(PLANT) && !defined(SAND_SHELL)
+                        // (traced later, from what is left here: its part of the surroundings is left out; a ray that meets nothing gets the sky, as shut out as here)
+                        float mirrored = RtReflectWeight(roughness);
+                        if (mirrored > 0.0) {
+                            const vec3 kLumaHere = vec3(0.2126, 0.7152, 0.0722);
+                            out_mirror_normal = vec4(pbr_normal, roughness);
+                            out_mirror_share.a = sqrt(clamp(dot(pbr_around, kLumaHere) / max(dot(textureLod(spec_cubemap, spec_map_vec, roughness * 5.0).xyz, kLumaHere), 0.00001), 0.0, 1.0));
+                            pbr_around *= 1.0 - mirrored;
+                        }
+                    #elif defined(RT_REFLECTIONS) && !defined(PLANT)
                         pbr_around = RtReflection(over_ground, pbr_normal, spec_map_vec, roughness, pbr_around);
                     #endif
                     #if defined(PUDDLE_MIRROR)
@@ -4934,11 +5193,21 @@ void main() {
                     #endif
                     vec3 pbr_back = PbrSurroundings(pbr_f0, roughness, pbr_nv);
                     spec_color += pbr_around * pbr_back;
+                    #if defined(MIRROR_WRITES) && !defined(PLANT) && !defined(SAND_SHELL)
+                        out_mirror_share.rgb = sqrt(clamp(pbr_back * mirrored, vec3(0.0), vec3(1.0)));
+                    #endif
 
                     // what isn't reflected goes in, and comes out in the surface's colour; nothing does out of metal
                     vec3 color = diffuse_color * colormap.xyz * (1.0 - pbr_metal) * (1.0 - pbr_back);
                     #if defined(PLANT)
                         vec3 translucent_lighting = pbr_sun + ambient_color * GetAmbientContrib(shadow_tex.g) * ambient_mult * env_ambient_mult * rt_ao;
+                        #if defined(CROWN_LIGHT) && defined(NATURAL)
+                            if (shadow_tex.r < 0.9 && translucent_map.g > 0.002) {
+                                // (a leaf just inside the crown is lit through those over it, and theirs is a yellower green)
+                                vec3 leaf_dye = mix(vec3(1.0), translucent_map / max(translucent_map.g, 0.001), 0.3);
+                                translucent_lighting += GetDirectColor(CrownLight(tex4, world_vert, ws_light) * (1.0 - shadow_tex.r) * CloudShadow(world_vert)) * primary_light_color.a * leaf_dye;
+                            }
+                        #endif
                         color += translucent_lighting * GammaCorrectFloat(0.6) * translucent_map * (1.0 - pbr_back);
                     #endif
                     #if defined(WATER_HORIZON) || defined(SNOW_EVERYWHERE) || defined(MORE_REFLECT) || defined(BEACH) || defined(SKY_ARK) || defined(WATERFALL_ARENA)
@@ -4955,7 +5224,11 @@ void main() {
                     vec3 translucent_lighting = GetDirectColor(shadow_tex.r) * primary_light_color.a;
                     translucent_lighting += ambient_color * GetAmbientContrib(shadow_tex.g) * ambient_mult * env_ambient_mult * rt_ao;
                     translucent_lighting *= GammaCorrectFloat(0.6);
+                    #if defined(CARD)
+                        vec3 translucent_map = colormap.xyz * card_through.xyz * (1.0 - card.wood);
+                    #else
                     vec3 translucent_map = texture(translucency_tex, frag_tex_coords).xyz;
+                    #endif
                     #if defined(NATURAL)
                         colormap.xyz = LeafGreen(colormap.xyz * vec3(0.56, 0.66, 0.38));
                         translucent_map = LeafThrough(translucent_map * vec3(0.62, 0.78, 0.30)) * (0.40 + 1.3 * pow(max(0.0, dot(normalize(ws_vertex), ws_light)), 4.0));
@@ -5447,7 +5720,11 @@ void main() {
                     float back_lit = max(0.0,dot(normalize(ws_vertex),ws_light));
                     float rim_lit = max(0.0,(1.0-dot(view,ws_normal)));
                     rim_lit *= pow((dot(ws_light,ws_normal)+1.0)*0.5,0.5);
+                    #if defined(FUR_SHELL)
+                        color += FurShine(normalize(fur_along), fur_skin_n, view, ws_light, GetDirectColor(shadow_tex.r) * primary_light_color.a, colormap.xyz, fur_up, fur_id, 0.35 * (1.0 - body_dull), fur_told) * (1.0 - 0.8 * body_dull);
+                    #else
                     color += vec3(back_lit*rim_lit) * (1.0 - body_dull) * (1.0 - blood_amount) * normalmap.a * primary_light_color.xyz * primary_light_color.a * shadow_tex.r * mix(vec3(1.0), colormap.xyz, 0.8);
+                    #endif
 
                     // (an arena team's: a little light of its own for dark places, more where there's light)
                     if(team_look.a > 0.0) {
@@ -5548,6 +5825,8 @@ void main() {
                             #endif
                             vec3 through = exp(-takes * (seen + deep));
                             vec3 body = bed * through + diffuse_color * gives * (1.0 - exp(-takes * 2.2 * seen)) / takes * 0.42;
+                            // (a wave between the eye and the sun is lit through)
+                            body += GetDirectColor(shadow_tex.r) * primary_light_color.a * gives / takes * exp(-takes * 0.6) * (1.6 * WaveLets(water_here.slope, water_way, ws_light) * (1.0 - water_here.ice));
                             float froth = texture(tex1, world_vert.xz * 0.23 + water_here.slope * 0.05).r;
                             // (at the rim of a wave that runs up the bank)
                             float rim = water_here.wash * mix(0.42, 0.80, noise(world_vert.xz * 0.9)) * smoothstep(0.085, 0.012, deep);
@@ -5575,12 +5854,10 @@ void main() {
                             if (extra > 0.01) {
                                 whole = mix(whole, diffuse_color * 0.46, WaterFoam(extra, froth, world_vert.xz, water_here) * 0.90);
                             }
-                            #if !defined(BROOK)
                             if (water_here.ice > 0.0) {
-                                vec3 frozen = mix(WaterIce(body, world_vert.xz, water_here, diffuse_color), color.xyz, spec_val * (1.0 - smoothstep(0.25, 0.7, water_ice.z)));
+                                vec3 frozen = mix(WaterIce(body, world_vert.xz, water_here, diffuse_color, water_way, ws_light, shadow_tex.r), color.xyz, spec_val * (1.0 - smoothstep(0.25, 0.7, water_ice.z)));
                                 whole = mix(whole, frozen, water_here.ice);
                             }
-                            #endif
                             // (at its very edge there is nothing of it left: no line along the bank)
                             color.xyz = mix(water_bed, whole, smoothstep(0.0, mix(0.05, 0.012, water_here.wash), deep));
                         } else if (ws_vertex.y > 0.0) {
@@ -5829,6 +6106,9 @@ void main() {
 
                 #if defined(FIRE_DECAL_ENABLED) && !defined(NO_DECALS)
                     color.xyz = mix(color.xyz, flame_final_color, flame_final_contrib);
+                    #if defined(MIRROR_WRITES)
+                        out_mirror_share.rgb *= 1.0 - clamp(flame_final_contrib, 0.0, 1.0);
+                    #endif
                 #endif // FIRE_DECAL_ENABLED
 
                 #if defined(CHARACTER)
@@ -5924,6 +6204,9 @@ void main() {
 
                 #if defined(TERRAIN) && !defined(TERRAIN_NO_EDGE_FADE)
                     out_color.a *= (1.0 - terrain_edge_fade);
+                    #if defined(MIRROR_WRITES)
+                        out_mirror_share.rgb *= terrain_edge_fade > 0.0 ? 0.0 : 1.0;  // (blended there)
+                    #endif
                 #endif
 
                 //out_color.xyz = vec3(1.0)
@@ -5957,3 +6240,4 @@ void main() {
     // #if !defined(DEPTH_ONLY) && defined(YOUR_OBJECT_TYPE)
     // #endif
 }
+#endif  // MIRROR_PASS

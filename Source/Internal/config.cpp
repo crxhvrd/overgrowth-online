@@ -26,6 +26,7 @@
 #include <Internal/path_utility.h>
 #include <Internal/filesystem.h>
 #include <Internal/datemodified.h>
+#include <Internal/file_descriptor.h>
 
 #include <Compat/fileio.h>
 #include <Logging/logdata.h>
@@ -34,6 +35,7 @@
 #include <vector>
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 
 Config config;
 Config default_config;
@@ -511,11 +513,7 @@ class ConfigValCompare {
 bool Config::Save(const std::string& filename) {
     LOGI << "Saving config to: " << filename << std::endl;
     CreateParentDirs(filename.c_str());
-    std::ofstream file;
-    my_ofstream_open(file, filename);
-
-    if (!file.is_open())
-        return false;
+    std::ostringstream file;
 
     std::vector<std::pair<std::string, ConfigVal> > vec(map_.begin(), map_.end());
     std::sort(vec.begin(), vec.end(), ConfigValCompare());
@@ -524,7 +522,30 @@ bool Config::Save(const std::string& filename) {
         file << i.first << ": " << i.second.data.str() << "\n";
     }
 
-    file.close();
+    // Overgrowth Online: written beside the old one, which it replaces once it is whole and on the disk (a crash, a power cut or a full
+    // disk in the middle of it lost every setting)
+    const std::string text = file.str(), temp = filename + "_temp";
+    auto write = [&text](const std::string& path) {
+        DiskFileDescriptor out;
+        if (text.empty() || !out.Open(path, "w")) {
+            return false;
+        }
+        const bool written = out.WriteBytes(text.data(), (int)text.size()) && out.Flush();
+        return out.Close() && written;
+    };
+    if (!write(temp)) {
+        LOGE << "The settings couldn't be saved (is the disk full?), the last ones stay: " << filename << std::endl;
+        deletefile(temp.c_str());
+        return false;
+    }
+    if (movefile(temp.c_str(), filename.c_str()) != 0) {  // (something else holds the file)
+        const bool written = write(filename);
+        deletefile(temp.c_str());
+        if (!written) {
+            LOGE << "The settings couldn't be saved: " << filename << std::endl;
+            return false;
+        }
+    }
 
     has_changed_since_save = false;
 

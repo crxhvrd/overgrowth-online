@@ -69,7 +69,14 @@ struct State {
     bool clear_history = true;  // (new images: their contents cleared too)
     uint32_t frame_index = 0;
 };
-State s;
+State states[kSets];
+
+// Which of the images a set has for its own (the whole-size light reads the shadows' guides)
+bool Has(Set set, Image image) {
+    const bool guide = image == kViewZ || image == kNormalRoughness || image == kMotion;
+    const bool light = image == kAoHitDist || image == kAoOut || image == kGiSh0In || image == kGiSh1In || image == kGiSh0Out || image == kGiSh1Out;
+    return set == kShadows ? !light : set == kHalfLight ? guide || light : light;
+}
 
 VkFormat ImageFormat(Image image) {
     switch (image) {
@@ -199,7 +206,7 @@ void FreeImage(Img* img, bool now) {
     *img = Img();
 }
 
-void FreeImages(bool now) {
+void FreeImages(State& s, bool now) {
     for (Img& img : s.images) {
         FreeImage(&img, now);
     }
@@ -214,9 +221,9 @@ void FreeImages(bool now) {
     s.width = s.height = 0;
 }
 
-void Shutdown() {
+void ShutdownSet(State& s) {
     VkDevice dev = VkBackend::Device();
-    FreeImages(true);
+    FreeImages(s, true);
     for (Pipeline& p : s.pipelines) {
         if (p.pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(dev, p.pipeline, NULL);
@@ -251,8 +258,15 @@ void Shutdown() {
     s.tried = true;  // (not again: the device is going)
 }
 
+void Shutdown() {
+    for (State& s : states) {
+        ShutdownSet(s);
+    }
+}
+
 // The library (delay-loaded: the game starts without it), the denoisers, their passes
-bool Start() {
+bool Start(Set set) {
+    State& s = states[set];
     s.tried = true;
     // (from the game's own folder, not the DLL search path: the delay-load helper then finds
     // this module already loaded by its name)
@@ -279,15 +293,17 @@ bool Start() {
         LOGI << "NRD: the device's push constants are too small for our passes" << std::endl;
         return false;
     }
-    const nrd::DenoiserDesc denoisers[] = {
+    const nrd::DenoiserDesc shadows[] = {
         {kSun, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY},
         {kLights, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY},
+    };
+    const nrd::DenoiserDesc light[] = {
         {kAo, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION},
         {kGi, nrd::Denoiser::REBLUR_DIFFUSE_SH},
     };
     nrd::InstanceCreationDesc ci = {};
-    ci.denoisers = denoisers;
-    ci.denoisersNum = 4;
+    ci.denoisers = set == kShadows ? shadows : light;
+    ci.denoisersNum = 2;
     if (nrd::CreateInstance(ci, s.instance) != nrd::Result::SUCCESS || s.instance == NULL) {
         LOGE << "NRD: couldn't make its instance" << std::endl;
         s.instance = NULL;
@@ -304,8 +320,7 @@ bool Start() {
           (d.resourcesSpaceIndex == 1 && d.constantBufferAndSamplersSpaceIndex == 0)) ||
         d.samplersNum > (uint32_t)nrd::Sampler::MAX_NUM) {
         LOGE << "NRD: register spaces not as expected" << std::endl;
-        Shutdown();
-        s.tried = true;
+        ShutdownSet(s);
         return false;
     }
     VkDevice dev = VkBackend::Device();
@@ -321,8 +336,7 @@ bool Start() {
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.maxLod = 0.0f;
         if (vkCreateSampler(dev, &si, NULL, &s.samplers[i]) != VK_SUCCESS) {
-            Shutdown();
-            s.tried = true;
+            ShutdownSet(s);
             return false;
         }
         VkDescriptorSetLayoutBinding b = {};
@@ -359,8 +373,7 @@ bool Start() {
     if (vkCreateDescriptorSetLayout(dev, &sli, NULL, &s.shared_layout) != VK_SUCCESS || vkCreateDescriptorPool(dev, &pi, NULL, &s.pool) != VK_SUCCESS ||
         vmaCreateBuffer(VkBackend::Allocator(), &bi, &bai, &s.constants, &s.constants_alloc, &bainfo) != VK_SUCCESS || bainfo.pMappedData == NULL) {
         LOGE << "NRD: couldn't make its constants" << std::endl;
-        Shutdown();
-        s.tried = true;
+        ShutdownSet(s);
         return false;
     }
     s.constants_mapped = (uint8_t*)bainfo.pMappedData;
@@ -369,8 +382,7 @@ bool Start() {
     dai.descriptorSetCount = 1;
     dai.pSetLayouts = &s.shared_layout;
     if (vkAllocateDescriptorSets(dev, &dai, &s.shared_set) != VK_SUCCESS) {
-        Shutdown();
-        s.tried = true;
+        ShutdownSet(s);
         return false;
     }
     VkDescriptorBufferInfo cbi = {s.constants, 0, std::max<VkDeviceSize>(d.constantBufferMaxDataSize, 16)};
@@ -402,8 +414,7 @@ bool Start() {
         }
         if (bindings.size() > VkBackend::MaxPushDescriptors()) {
             LOGE << "NRD: a pass needs more pushed descriptors than the device has (" << bindings.size() << ")" << std::endl;
-            Shutdown();
-            s.tried = true;
+            ShutdownSet(s);
             return false;
         }
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -413,8 +424,7 @@ bool Start() {
         VkDescriptorSetLayout sets[2];
         sets[d.resourcesSpaceIndex] = VK_NULL_HANDLE;
         if (vkCreateDescriptorSetLayout(dev, &li, NULL, &out.set_layout) != VK_SUCCESS) {
-            Shutdown();
-            s.tried = true;
+            ShutdownSet(s);
             return false;
         }
         sets[d.resourcesSpaceIndex] = out.set_layout;
@@ -429,8 +439,7 @@ bool Start() {
         if (pd.computeShaderSPIRV.bytecode == NULL || vkCreatePipelineLayout(dev, &pli, NULL, &out.layout) != VK_SUCCESS ||
             vkCreateShaderModule(dev, &mi, NULL, &module) != VK_SUCCESS) {
             LOGE << "NRD: couldn't make pass " << pd.shaderIdentifier << std::endl;
-            Shutdown();
-            s.tried = true;
+            ShutdownSet(s);
             return false;
         }
         VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -444,26 +453,26 @@ bool Start() {
         if (made != VK_SUCCESS) {
             LOGE << "NRD: couldn't make pass " << pd.shaderIdentifier << std::endl;
             out.pipeline = VK_NULL_HANDLE;
-            Shutdown();
-            s.tried = true;
+            ShutdownSet(s);
             return false;
         }
     }
     s.available = true;
     LOGI << "NRD " << (int)s.library->versionMajor << "." << (int)s.library->versionMinor << "." << (int)s.library->versionBuild << ": "
-         << d.pipelinesNum << " passes (SIGMA for the sun's and the lights' shadows, REBLUR for the AO and GI)" << std::endl;
+         << d.pipelinesNum << (set == kShadows ? " passes (SIGMA for the sun's and the lights' shadows)" : set == kHalfLight ? " passes (REBLUR for the AO and GI, half size)" : " passes (REBLUR for the AO and GI)") << std::endl;
     return true;
 }
 
 // The image a pass's resource names (NULL: none)
-VkImageView Resolve(nrd::Identifier id, const nrd::ResourceDesc& r) {
+VkImageView Resolve(Set set, nrd::Identifier id, const nrd::ResourceDesc& r) {
+    const State& s = states[set];
     switch (r.type) {
         case nrd::ResourceType::IN_MV:
-            return s.images[kMotion].view;
+            return View(kMotion, set);
         case nrd::ResourceType::IN_NORMAL_ROUGHNESS:
-            return s.images[kNormalRoughness].view;
+            return View(kNormalRoughness, set);
         case nrd::ResourceType::IN_VIEWZ:
-            return s.images[kViewZ].view;
+            return View(kViewZ, set);
         case nrd::ResourceType::IN_PENUMBRA:
             return s.images[id == kSun ? kSunPenumbra : kLightPenumbra].view;
         case nrd::ResourceType::IN_TRANSLUCENCY:
@@ -505,22 +514,29 @@ void ComputeBarrier(VkCommandBuffer cmd) {
 
 }  // namespace
 
-bool Available() {
-    if (!s.tried) {
-        Start();
+bool Available(Set set) {
+    if (!states[set].tried) {
+        Start(set);
     }
-    return s.available;
+    return states[set].available;
 }
 
-bool Prepare(VkCommandBuffer cmd, uint32_t width, uint32_t height) {
-    if (!Available() || width == 0 || height == 0) {
+bool Prepare(VkCommandBuffer cmd, Set set, uint32_t width, uint32_t height) {
+    if (!Available(set) || width == 0 || height == 0) {
         return false;
     }
+    State& s = states[set];
+    if (set != kShadows) {
+        State& other = states[set == kLight ? kHalfLight : kLight];  // (one of the two at a time: the other's memory back)
+        if (other.width != 0) {
+            FreeImages(other, false);
+        }
+    }
     if (width != s.width || height != s.height) {
-        FreeImages(false);
+        FreeImages(s, false);
         bool ok = true;
         for (int i = 0; i < kImages && ok; ++i) {
-            ok = MakeImage(width, height, ImageFormat((Image)i), &s.images[i]);
+            ok = !Has(set, (Image)i) || MakeImage(width, height, ImageFormat((Image)i), &s.images[i]);
         }
         const nrd::InstanceDesc& d = *s.desc;
         for (uint32_t i = 0; i < d.permanentPoolSize && ok; ++i) {
@@ -535,7 +551,7 @@ bool Prepare(VkCommandBuffer cmd, uint32_t width, uint32_t height) {
         }
         if (!ok) {
             LOGE << "NRD: couldn't make its images at " << width << "x" << height << std::endl;
-            FreeImages(false);
+            FreeImages(s, false);
             return false;
         }
         s.width = width;
@@ -547,6 +563,9 @@ bool Prepare(VkCommandBuffer cmd, uint32_t width, uint32_t height) {
         // (every image to GENERAL, where it stays; NRD clears its history the first time)
         std::vector<VkImageMemoryBarrier2> barriers;
         auto add = [&barriers](const Img& img) {
+            if (img.image == VK_NULL_HANDLE) {
+                return;
+            }
             VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
             b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
             b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -576,16 +595,17 @@ bool Prepare(VkCommandBuffer cmd, uint32_t width, uint32_t height) {
     return true;
 }
 
-VkImageView View(Image image) {
-    return image >= 0 && image < kImages ? s.images[image].view : VK_NULL_HANDLE;
+VkImageView View(Image image, Set set) {
+    return image >= 0 && image < kImages ? states[Has(set, image) ? set : kShadows].images[image].view : VK_NULL_HANDLE;
 }
 
-uint32_t FrameIndex() {
-    return s.frame_index;
+uint32_t FrameIndex(Set set) {
+    return states[set].frame_index;
 }
 
-bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
-    if (!s.available || s.width != f.width || s.height != f.height || (!f.sun_shadow && !f.ao && !f.lights && !f.gi)) {
+bool Denoise(VkCommandBuffer cmd, Set set, const Frame& f, int ring) {
+    State& s = states[set];
+    if (!s.available || s.width != f.width || s.height != f.height || (set == kShadows ? !f.sun_shadow && !f.lights : !f.ao && !f.gi)) {
         return false;
     }
     nrd::CommonSettings common = {};
@@ -617,25 +637,31 @@ bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
     ao.hitDistanceParameters.A = std::max(0.01f, f.ao_range);
     ao.hitDistanceParameters.B = 0.0f;
     ao.hitDistanceParameters.C = 1.0f;
-    nrd::SetDenoiserSettings(*s.instance, kSun, &sun);
-    nrd::SetDenoiserSettings(*s.instance, kLights, &lights);
-    nrd::SetDenoiserSettings(*s.instance, kAo, &ao);
     nrd::ReblurSettings gi = {};  // (its hit distances normalized as rt_nrd.comp #PREPARE does: the defaults)
-    gi.checkerboardMode = nrd::CheckerboardMode::BLACK;  // (rt_gi.comp traces half the pixels, packed to the left half)
-    nrd::SetDenoiserSettings(*s.instance, kGi, &gi);
+    if (set == kLight) {
+        gi.checkerboardMode = nrd::CheckerboardMode::BLACK;  // (rt_gi.comp traces half the pixels, packed to the left half)
+    }
+    if (set == kShadows) {
+        nrd::SetDenoiserSettings(*s.instance, kSun, &sun);
+        nrd::SetDenoiserSettings(*s.instance, kLights, &lights);
+    } else {
+        nrd::SetDenoiserSettings(*s.instance, kAo, &ao);
+        nrd::SetDenoiserSettings(*s.instance, kGi, &gi);
+    }
 
     nrd::Identifier ids[4];
     uint32_t n = 0;
-    if (f.sun_shadow) {
+    const bool shadows = set == kShadows;
+    if (shadows && f.sun_shadow) {
         ids[n++] = kSun;
     }
-    if (f.lights) {
+    if (shadows && f.lights) {
         ids[n++] = kLights;
     }
-    if (f.ao) {
+    if (!shadows && f.ao) {
         ids[n++] = kAo;
     }
-    if (f.gi) {
+    if (!shadows && f.gi) {
         ids[n++] = kGi;
     }
     const nrd::DispatchDesc* dispatches = NULL;
@@ -655,7 +681,7 @@ bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
     for (uint32_t i = 0; i < count; ++i) {
         const nrd::DispatchDesc& dd = dispatches[i];
         for (uint32_t r = 0; r < dd.resourcesNum; ++r) {
-            if (Resolve(dd.identifier, dd.resources[r]) == VK_NULL_HANDLE) {
+            if (Resolve(set, dd.identifier, dd.resources[r]) == VK_NULL_HANDLE) {
                 static bool logged = false;
                 if (!logged) {
                     logged = true;
@@ -683,7 +709,7 @@ bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
         for (uint32_t r = 0; r < dd.resourcesNum; ++r) {
             const nrd::ResourceDesc& rd = dd.resources[r];
             const bool storage = rd.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE;
-            infos[r] = {VK_NULL_HANDLE, Resolve(dd.identifier, rd), VK_IMAGE_LAYOUT_GENERAL};
+            infos[r] = {VK_NULL_HANDLE, Resolve(set, dd.identifier, rd), VK_IMAGE_LAYOUT_GENERAL};
             ok = ok && infos[r].imageView != VK_NULL_HANDLE;
             VkWriteDescriptorSet& w = writes[r];
             w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -722,23 +748,23 @@ bool Denoise(VkCommandBuffer cmd, const Frame& f, int ring) {
 
 namespace VkNrd {
 
-bool Available() {
+bool Available(Set) {
     return false;
 }
 
-bool Prepare(VkCommandBuffer, uint32_t, uint32_t) {
+bool Prepare(VkCommandBuffer, Set, uint32_t, uint32_t) {
     return false;
 }
 
-VkImageView View(Image) {
+VkImageView View(Image, Set) {
     return VK_NULL_HANDLE;
 }
 
-uint32_t FrameIndex() {
+uint32_t FrameIndex(Set) {
     return 0;
 }
 
-bool Denoise(VkCommandBuffer, const Frame&, int) {
+bool Denoise(VkCommandBuffer, Set, const Frame&, int) {
     return false;
 }
 

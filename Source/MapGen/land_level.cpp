@@ -82,16 +82,16 @@ static string header(const string& name, const Land& l) {
                "    <DetailMap></DetailMap>\n    <ColorMap>" +
                t + "_c.png</ColorMap>\n    <WeightMap>" + t + "_w.png</WeightMap>\n    <DetailMaps>\n";
     auto detail = [&](string c, string n, string m) {
-        string d = "Data/Textures/Terrain/DetailTextures/";
+        string d = "Data/Textures/OvergrowthOnline/ground/";  // (scans, at their true size: Tools/materials/make_ground.py)
         s += "        <DetailMap colorpath=\"" + d + c + "\" normalpath=\"" + d + n + "\" materialpath=\"Data/Materials/" + m + ".xml\" />\n";
     };
-    detail("grass.tga", "grass_normal.png", "grass");
-    detail("chipped_rock.tga", "chipped_rock_normal.tga", "rock");
-    detail("dead_leaves_c.tga", "dead_leaves_n.tga", "dirt");
+    detail("turf_200cm_c.png", "turf_200cm_n.png", "grass");
+    detail("rock_540cm_c.png", "rock_540cm_n.png", "rock");
+    detail("litter_230cm_c.png", "litter_230cm_n.png", "dirt");
     if (l.sand > 0 || l.blown > 0)
-        detail("pebbly_sand.tga", "pebbly_sand_normal.tga", "sand");
+        detail("sand_180cm_c.png", "sand_180cm_n.png", "sand");
     else
-        detail("dirt_rubble.tga", "dirt_rubble_normal.tga", "gravel");
+        detail("gravel_290cm_c.png", "gravel_290cm_n.png", "gravel");
     s += "    </DetailMaps>\n    <DetailObjects>\n";
     for (auto a : layers) {
         if (!l.baked && string(a.file).find("Forest/") == 0) continue;

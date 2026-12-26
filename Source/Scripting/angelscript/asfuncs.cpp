@@ -61,6 +61,7 @@
 #include <Math/ivec4.h>
 
 #include <MapGen/generated_arena.h>
+#include <Internal/mod_guard.h>
 #include <Internal/common.h>
 #include <Internal/file_descriptor.h>
 #include <Internal/stopwatch.h>
@@ -6163,6 +6164,20 @@ std::string AS_Online_PublicGames() {
     return Online::Instance()->PublicGames();
 }
 
+// Overgrowth Online: a mod's Workshop page, in Steam's overlay. Its number comes from another player's lobby: digits, nothing else;
+// getting the mod is the player's own click there
+bool AS_Online_OpenModPage(const std::string& number) {
+#if ENABLE_STEAMWORKS
+    if (number.empty() || number.size() > 20 || number.find_first_not_of("0123456789") != std::string::npos || !Steamworks::Instance()->IsConnected()) {
+        return false;
+    }
+    Steamworks::Instance()->OpenWebPage(("https://steamcommunity.com/sharedfiles/filedetails/?id=" + number).c_str());
+    return true;
+#else
+    return false;
+#endif
+}
+
 std::string AS_Online_GetVersion() {
     return OnlineUtility::GetOvergrowthOnlineVersion();
 }
@@ -6461,6 +6476,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("bool Online_JoinFriend(const string &in steam_id)", asFUNCTION(AS_Online_JoinFriend), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_RequestPublicGames()", asFUNCTION(AS_Online_RequestPublicGames), asCALL_CDECL);
     context->RegisterGlobalFunction("string Online_PublicGames()", asFUNCTION(AS_Online_PublicGames), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_OpenModPage(const string &in number)", asFUNCTION(AS_Online_OpenModPage), asCALL_CDECL);
     context->RegisterGlobalFunction("string Online_GetVersion()", asFUNCTION(AS_Online_GetVersion), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_JoinPublicGame(const string &in lobby)", asFUNCTION(AS_Online_JoinPublicGame), asCALL_CDECL);
     // Overgrowth Online lobbies, "the camp" (docs_lobby_plan.md)
@@ -7475,6 +7491,16 @@ static bool ASModGetSupportsOnline(ModID& sid) {
     }
 }
 
+// Overgrowth Online: what a mod for the original game changes here (mod_guard.h)
+static std::string ASModGetEffects(ModID& sid) {
+    ModInstance* mod = ModLoading::Instance().GetMod(sid);
+    return mod ? ModGuard::Describe(*mod) : std::string();
+}
+
+static std::string ASModsNews() {
+    return ModGuard::NewsForMenu();
+}
+
 static bool ASModGetSupportsCurrentVersion(ModID& sid) {
     ModInstance* mod = ModLoading::Instance().GetMod(sid);
     if (mod) {
@@ -8187,6 +8213,8 @@ void AttachModding(ASContext* context) {
     context->RegisterGlobalFunction("string ModGetID(ModID& id)", asFUNCTION(ASModGetID), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetName(ModID& id)", asFUNCTION(ASModGetName), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModGetSupportsOnline(ModID& id)", asFUNCTION(ASModGetSupportsOnline), asCALL_CDECL);
+    context->RegisterGlobalFunction("string ModGetEffects(ModID& id)", asFUNCTION(ASModGetEffects), asCALL_CDECL);
+    context->RegisterGlobalFunction("string ModsNews()", asFUNCTION(ASModsNews), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModGetSupportsCurrentVersion(ModID& id)", asFUNCTION(ASModGetSupportsCurrentVersion), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetAuthor(ModID& id)", asFUNCTION(ASModGetAuthor), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetVersion(ModID& id)", asFUNCTION(ASModGetVersion), asCALL_CDECL);
@@ -8199,6 +8227,7 @@ void AttachModding(ASContext* context) {
     context->RegisterGlobalFunction("array<SpawnerItem>@ ModGetSpawnerItems(ModID& sid)", asFUNCTION(ASModGetSpawnerItems), asCALL_CDECL);
     context->RegisterGlobalFunction("array<SpawnerItem>@ ModGetAllSpawnerItems(bool only_include_active = true)", asFUNCTION(ASModGetAllSpawnerItems), asCALL_CDECL);
     context->RegisterGlobalFunction("array<ModLevel>@ ModGetCampaignLevels(ModID& sid)", asFUNCTION(ASModGetModCampaignLevels), asCALL_CDECL);
+    context->RegisterGlobalFunction("array<Campaign>@ ModGetCampaigns(ModID& sid)", asFUNCTION(ASModGetCampaigns), asCALL_CDECL);
     context->RegisterGlobalFunction("array<ModLevel>@ ModGetSingleLevels(ModID& sid)", asFUNCTION(ASModGetModSingleLevels), asCALL_CDECL);
     context->RegisterGlobalFunction("UserVote ModGetUserVote(ModID& sid)", asFUNCTION(ASModGetModUserVote), asCALL_CDECL);
     context->RegisterGlobalFunction("void RequestModSetUserVote(ModID& id, bool voteup)", asFUNCTION(ASRequestModSetUserVote), asCALL_CDECL);

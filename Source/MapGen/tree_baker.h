@@ -25,6 +25,8 @@ struct Tree {
 std::vector<Tree> bake_trees(const std::string& game, const std::string& out, std::string* problem);
 // Patches of the game's grasses and fallen leaves, into the same folders (plant_baker.cpp)
 bool bake_plants(const std::string& game, const std::string& out, std::string* problem);
+// The game's fallen logs, stumps, roots and branches in our bark (bark.h), into the same folders
+bool bake_logs(const std::string& game, const std::string& out, std::string* problem);
 bool write_tree_list(const std::vector<Tree>& trees, const std::string& path);  // trees.json
 
 }  // namespace mapgen

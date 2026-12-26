@@ -30,6 +30,7 @@
 #include <Main/engine.h>
 
 #include <tinyxml.h>
+#include <algorithm>
 #include <sstream>
 
 SoundGroup::SoundGroup(AssetManager* owner, uint32_t asset_id) : Asset(owner, asset_id), sub_error(0) {
@@ -43,7 +44,8 @@ int SoundGroup::Load(const std::string& path, uint32_t load_flags) {
     // SoundGroupInfoCollection::Instance()->ReturnRef(path);
     sound_group_info = Engine::Instance()->GetAssetManager()->LoadSync<SoundGroupInfo>(path);
 
-    history_size = int(float(sound_group_info->GetNumVariants()) / 2.0f);
+    // (Overgrowth Online: without its file it stays a group of one sound that isn't there; it was a null reference)
+    history_size = int(float(GetNumVariants()) / 2.0f);
     history.clear();
     history.resize(history_size, -1);
     history_index = 0;
@@ -71,7 +73,7 @@ std::string SoundGroup::GetSoundPath() {
     bool bad_choice = true;
     int choice;
     while (bad_choice) {
-        choice = rand() % (sound_group_info->GetNumVariants());
+        choice = rand() % GetNumVariants();
         bad_choice = false;
         for (int i = 0; i < history_size; ++i) {
             if (choice == history[i]) {
@@ -86,7 +88,7 @@ std::string SoundGroup::GetSoundPath() {
         history_index = history_index % history_size;
     }
 
-    return sound_group_info->GetSoundPath(choice);
+    return sound_group_info.valid() ? sound_group_info->GetSoundPath(choice) : std::string();
 }
 
 std::string SoundGroup::GetPath() const {
@@ -94,19 +96,19 @@ std::string SoundGroup::GetPath() const {
 }
 
 int SoundGroup::GetNumVariants() const {
-    return sound_group_info->GetNumVariants();
+    return sound_group_info.valid() ? std::max(1, sound_group_info->GetNumVariants()) : 1;
 }
 
 float SoundGroup::GetVolume() const {
-    return sound_group_info->GetVolume();
+    return sound_group_info.valid() ? sound_group_info->GetVolume() : 1.0f;
 }
 
 float SoundGroup::GetDelay() const {
-    return sound_group_info->GetDelay();
+    return sound_group_info.valid() ? sound_group_info->GetDelay() : 0.0f;
 }
 
 float SoundGroup::GetMaxDistance() const {
-    return sound_group_info->GetMaxDistance();
+    return sound_group_info.valid() ? sound_group_info->GetMaxDistance() : 30.0f;
 }
 
 AssetLoaderBase* SoundGroup::NewLoader() {

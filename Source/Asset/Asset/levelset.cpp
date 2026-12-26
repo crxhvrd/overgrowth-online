@@ -49,7 +49,7 @@ int LevelSet::Load(const std::string& path, uint32_t load_flags) {
             std::string field_str(field->Value());
             if (field_str == "Level") {
                 const char* path;
-                path = field->Attribute("path");
+                path = OrEmpty(field->Attribute("path"));
                 if (path) {
                     level_paths_.push_back(path);
                 }

@@ -84,6 +84,8 @@
 #define TEX_ROUGH 41         // ... and the ground's finer relief there (Source/Weather/rough.h)
 #define TEX_LAST_PICTURE 42  // Overgrowth Online: the last frame and its depth (last_frame.h)
 #define TEX_LAST_DEPTH 43
+#define TEX_FAR_MEADOW 44    // Overgrowth Online: a turf, for the land beyond the grass that is drawn (Source/Weather/far_meadow.h)
+#define TEX_ROCK 45          // Overgrowth Online: 45-47 the scan the rocks of our own maps are laid with (pbr_material.h: BindRockScan)
 #define TEX_FOG 30           // Overgrowth Online: the fog's volume (Source/Weather/fogbank.cpp)
 #define TEX_RT_GI_SH1 23    // ... and its SH1 (the colour pass resolves the two with its own normals)
 
@@ -93,7 +95,7 @@
 namespace PhoenixTextures {
 const unsigned int INVALID_ID = UINT_MAX;
 const unsigned int UNLOADED_ID = UINT_MAX - 1;
-const unsigned int _texture_units = 44;
+const unsigned int _texture_units = 48;
 
 const int _default_wrap = GL_REPEAT;
 const int _default_min = GL_LINEAR_MIPMAP_LINEAR;

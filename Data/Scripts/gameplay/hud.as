@@ -208,6 +208,28 @@ class HudChar {
     float hit_time = -10.0f;
     bool seen = false;
     HudGauge@ gauge = HudGauge();  // (hud_art.as)
+    // (looked up now and then, a different moment for each: HudLookAgain)
+    float look_next = -1.0f;
+    bool ally = false;
+    vec3 color;
+    uint dot = 0;             // that colour, for the map
+    float sight_next = -1.0f;
+    bool hidden = false;      // something stands between it and the camera
+}
+
+// This frame's characters in the engine's order, read once by HudTrack for all that is drawn of them
+// (null: a static one)
+array<HudChar@> hud_now;
+array<vec3> hud_now_pos;
+HudChar@ hud_me;
+int hud_looked_as = -2;       // whose teams the records know
+float hud_looked_opacity = -1.0f;
+
+void HudLookAgain(HudChar@ rec, MovementObject@ char, MovementObject@ player) {
+    rec.look_next = the_time + 0.2f + 0.01f * (rec.id % 10);
+    rec.ally = player !is null && player.OnSameTeam(char);
+    rec.color = HudColorOf(char, player);
+    rec.dot = HudCol(rec.color, 1.0f);
 }
 
 int hud_next_key = 0;  // (the text layer's labels follow these, not array slots)
@@ -430,16 +452,35 @@ void HudTrack(MovementObject@ player, int player_id) {
         hud_chars[i].seen = false;
     }
     hud_cursor = 0;
+    @hud_me = null;
+    int count = GetNumCharacters();
+    hud_now.resize(count);
+    hud_now_pos.resize(count);
+    bool all = hud_looked_as != player_id || hud_looked_opacity != hud_opacity;
+    hud_looked_as = player_id;
+    hud_looked_opacity = hud_opacity;
 
-    for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
+    for(int i = 0; i < count; ++i) {
         MovementObject@ char = ReadCharacter(i);
 
         if(char.static_char) {
+            @hud_now[i] = null;
             continue;
         }
 
         HudChar@ rec = HudCharFor(char);
         rec.seen = true;
+        @hud_now[i] = rec;
+        hud_now_pos[i] = char.position;
+
+        if(rec.id == player_id) {
+            @hud_me = rec;
+        }
+
+        if(all || the_time >= rec.look_next || the_time < rec.look_next - 1.0f) {
+            HudLookAgain(rec, char, player);
+        }
+
         float temp = char.GetFloatVar("temp_health");
         float blood = char.GetFloatVar("blood_health");
         int ko = char.GetIntVar("knocked_out");
@@ -943,8 +984,11 @@ void HudDraw() {
     }
 
     if(shown && hud_health && player !is null && player.GetIntVar("knocked_out") == _awake) {
-        hud_cursor = 0;
-        HudDrawPlayer(player, HudCharFor(player).gauge);
+        if(hud_me is null) {  // (a static one)
+            hud_cursor = 0;
+            @hud_me = HudCharFor(player);
+        }
+        HudDrawPlayer(player, hud_me.gauge);
     }
 
     if(cine > 0.0f) {

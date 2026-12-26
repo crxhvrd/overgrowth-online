@@ -43,7 +43,9 @@ There are nine forms: river valley, lake basin, rolling woods, lone mountain, dr
 5. **The mesh.** The ground is thinned from two million triangles to about 300,000. Trees and stones are then set down on that final surface, so they neither float nor sink.
 6. **The check.** A landscape is refused if, for example, the path is too steep, a brook runs uphill or dry, a tree's root is out of the ground, or something blocks the way.
 
-**Trees and plants.** The game's tree prefabs are 6 to 51 objects each, drawn whole at any distance. They are rebuilt once on your PC into a trunk, leaves, and simpler versions for further away. That is why the first generated map takes longer.
+**Trees and plants.** The game's tree prefabs are 6 to 51 objects each, drawn whole at any distance. They are rebuilt once on your PC into a trunk, leaves, and simpler versions for further away. That is why the first generated map takes longer. Their bark, and that of fallen logs and stumps, is laid on at its true size from photo scans by [Poly Haven](https://polyhaven.com).
+
+**Ground.** Grass, leaves, soil, sand, gravel and rock are photo scans from [Poly Haven](https://polyhaven.com), shown at their true size, with their own relief and roughness. The arenas and the camp use them too.
 
 ## The same map for everyone
 

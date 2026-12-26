@@ -65,6 +65,8 @@
 #include <tinyxml.h>
 
 #include <cassert>
+#include <cmath>
+#include <cstring>
 
 extern std::string script_dir_path;
 extern Timer game_timer;
@@ -92,6 +94,25 @@ extern bool g_particle_field_simple;
 extern char* global_shader_suffix;
 
 TextureAssetRef smoke_texture;
+
+// Overgrowth Online: how many of the field's million flakes have a size at all (envobject.vert KEEP / OF, by the same words of the
+// shader's name: change both). The others were sent too, 87% of them for a light snow, and cost more than the picture did
+static float FieldShare(const char* shader_name) {
+    auto has = [shader_name](const char* word) {
+        const size_t length = strlen(word);
+        for (const char* at = strstr(shader_name, word); at; at = strstr(at + length, word)) {
+            if (at[length] == ' ' || at[length] == '\0') {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (has("#ASH") || has("#SANDSTORM")) return 16.0f / 83.0f;
+    if (has("#RAIN")) return has("#HEAVEN_MIASMA") ? 1.0f / 83.0f : has("#MED") ? 8.0f / 83.0f : has("#LOW") ? 3.0f / 83.0f : 1.0f;
+    if (has("#SNOW")) return has("#MED") ? 11.0f / 83.0f : 1.0f;
+    if (has("#BUGS")) return has("#FIREFLY") ? 1.0f / 8.0f : has("#MOREBUGS") ? 1.0f / 4.0f : 1.0f / 10.0f;
+    return 1.0f;
+}
 
 void DrawGPUParticleField(SceneGraph* scenegraph, const char* type) {
     if (g_debug_runtime_disable_gpu_particle_field_draw) {
@@ -121,6 +142,7 @@ void DrawGPUParticleField(SceneGraph* scenegraph, const char* type) {
     graphics->setAdditiveBlend(false);
     Graphics::Instance()->setAlphaToCoverage(false);
 
+    int thousands;  // (of flakes)
     int shader_id;
     {
         // Get shader id with flags
@@ -130,6 +152,7 @@ void DrawGPUParticleField(SceneGraph* scenegraph, const char* type) {
         } else {
             FormatString(shader_name, ParticleType::kMaxNameLen, "envobject #GPU_PARTICLE_FIELD %s %s", type, global_shader_suffix);
         }
+        thousands = (int)std::ceil(1000.0f * FieldShare(shader_name));
         shader_id = shaders->returnProgram(shader_name);
     }
     shaders->setProgram(shader_id);
@@ -276,7 +299,7 @@ void DrawGPUParticleField(SceneGraph* scenegraph, const char* type) {
     CHECK_GL_ERROR();
     {
         PROFILER_ZONE(g_profiler_ctx, "glDrawElementsInstanced");
-        graphics->DrawElementsInstanced(GL_TRIANGLES, 6000, GL_UNSIGNED_INT, 0, 1000);
+        graphics->DrawElementsInstanced(GL_TRIANGLES, 6000, GL_UNSIGNED_INT, 0, thousands);
     }
     graphics->EndVertexLayout();
     graphics->ResetVertexAttribArrays();

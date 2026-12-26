@@ -41,6 +41,7 @@ rt_plant_range:         25
 rt_grass:               1
 clouds:                 2
 colour_preset:          0
+fur:                    1
 rt_grass_range:         25
 rt_grass_seen:          45
 rt_grass_max:           40000

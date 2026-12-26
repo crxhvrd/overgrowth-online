@@ -60,4 +60,9 @@ class XmlHelper {
     static bool getNodeValue(TiXmlDocument &doc, TiXmlElement *element, const char *item, float &f);
 };
 
+// Overgrowth Online: an attribute that isn't there is "", not a crash (a mod's file may lack any)
+inline const char *OrEmpty(const char *text) {
+    return text ? text : "";
+}
+
 void LoadAttribIntoString(TiXmlElement *el, const char *attrib, std::string &str);

@@ -66,6 +66,7 @@ struct AssetInstanceCounter {
     AssetLoadingState load_state;
     char rel_name[kPathSize];
     bool load_warning;
+    bool load_failed;  // Overgrowth Online: asked for again, it fails again (it came back empty before, and a level with a missing object in it twice crashed)
 };
 
 class AssetLoadedCallbackInterface {
@@ -176,6 +177,7 @@ class AssetManager {
         asset_list[asset_list_count].id = asset_id;
         asset_list[asset_list_count].count = 0;
         asset_list[asset_list_count].load_state = ASSET_LOADING_UNLOADED;
+        asset_list[asset_list_count].load_failed = false;
         asset_list[asset_list_count].load_warning = has_warning;
         strncpy(asset_list[asset_list_count].rel_name, rel_path.c_str(), kPathSize);
 
@@ -369,7 +371,9 @@ class AssetManager {
 #endif
             asset_list[internal_id].modified = GetDateModifiedInt64(str.c_str());
             asset_list[internal_id].load_state = ASSET_LOADING_LOADED;
+            asset_list[internal_id].load_failed = failed_load;
         } else if (asset_list[internal_id].load_state == ASSET_LOADING_LOADED) {
+            failed_load = failed_load || asset_list[internal_id].load_failed;
         } else {
             LOGE << "Unknown load state for asset" << std::endl;
         }

@@ -109,7 +109,7 @@ string FriendGamesText() {
     if(Sample()) {
         string me = Online_GetVersion();
         return "11\tFason7\thost\tCamp, next: Lugaru Story: Village\t3\tsame\t" + me + "\n" +
-            "12\tdekstrus\thost\tArena: Magma Arena\t2\tother\t" + me + "\tHats Galore\tHats Galore\t\t\n" +
+            "12\tdekstrus\thost\tArena: Magma Arena\t2\tother\t" + me + "\tHats Galore|Old Mill\tHats Galore\t\t\t\tOld Mill\t1204988136=Hats Galore\n" +
             "13\tcrow\tplaying\tOvergrowth Story: Slaver Path\t4\tsame\t" + me + "\n" +
             "14\tturner\tgame\t\t\tsame\t" + me;
     }
@@ -377,7 +377,7 @@ void BuildUI() {
 
     list_column.appendSpacer(20.0f);
     list_column.append(IMText("Everyone in a game needs the same mods on:", info_dim_font));
-    list_column.append(IMText("change yours in Mods on the main menu.", info_dim_font));
+    list_column.append(IMText("pick a game to see what differs.", info_dim_font));
 
     main_div.appendSpacer(40.0f);
     AddInspector(main_div, games[selected]);
@@ -600,7 +600,18 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
     IMDivider side("inspector_side", DOVertical);
     side.setAlignment(CALeft, CACenter);
     top.append(side);
-    AddJoinButton(side, joinable, g.marks.findFirst("Ask") >= 0);
+    // (in Join's place, what helps: the page of a mod that's missing, or the Mods menu)
+    string page = NextModPage(g.mods);
+    bool mods_differ = !WrongVersion(g.mods) && g.mods.match == "other" && (tab != "friends" || g.state == "host");
+    if(mods_differ && page != "") {
+        AddButton("Get mod", side, "null", button_background_diamond, true, kButtonSize.x, text_trailing_space,
+                  move_button_background, IMMessage("get_mod"));
+    } else if(mods_differ && g.mods.enable.length() + g.mods.disable.length() > 0) {
+        AddButton("Mods", side, "null", button_background_diamond, true, kButtonSize.x, text_trailing_space,
+                  move_button_background, IMMessage("open_mods"));
+    } else {
+        AddJoinButton(side, joinable, g.marks.findFirst("Ask") >= 0);
+    }
     side.appendSpacer(25.0f);
     IMText who(Cut(PlayersText(g), 30), row_host_font);
     side.append(who);
@@ -654,7 +665,7 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
         AddDetail(lines, "To join", "Overgrowth Online " + g.mods.version + " (update, or ask the host to)", info_warn_font);
     } else if(g.mods.match == "other") {
         if(g.mods.install.length() > 0) {
-            AddDetail(lines, "Install", ModList(g.mods.install), info_warn_font);
+            AddDetail(lines, "Get", ModList(g.mods.install), info_warn_font);
         }
         if(g.mods.enable.length() > 0) {
             AddDetail(lines, "Turn on", ModList(g.mods.enable), info_warn_font);
@@ -662,7 +673,10 @@ void AddInspector(IMDivider@ parent, PublicGame@ g) {
         if(g.mods.disable.length() > 0) {
             AddDetail(lines, "Turn off", ModList(g.mods.disable), info_warn_font);
         }
-        if(g.mods.install.length() + g.mods.enable.length() + g.mods.disable.length() == 0) {
+        if(g.mods.update.length() > 0) {
+            AddDetail(lines, "Another version", ModList(g.mods.update) + " (let Steam update it, or ask the host to)", info_warn_font);
+        }
+        if(g.mods.install.length() + g.mods.enable.length() + g.mods.disable.length() + g.mods.update.length() == 0) {
             AddDetail(lines, "Mods", "different from yours: this game would turn you away", info_warn_font);
         }
     }
@@ -1008,6 +1022,15 @@ void Update() {
                 inspector_fadein = true;
                 BuildUI();
             }
+        } else if(message.name == "get_mod") {
+            if(selected >= 0 && selected < int(games.length())) {
+                string page = NextModPage(games[selected].mods);
+                notice = OpenModPage(page) ? ModPageName(page) + ": press Subscribe on its page. It turns on when it's downloaded." :
+                    "Its page needs the Steam overlay.";
+                BuildUI();
+            }
+        } else if(message.name == "open_mods") {
+            this_ui.SendCallback("mods");
         } else if(message.name == "join") {
             Join(message.getInt(0));
         } else if(message.name == "tab") {

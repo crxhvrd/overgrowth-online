@@ -33,7 +33,7 @@ struct RtMaterial {
     uint weights;   // how much of each layer; leaves: what light comes through; grass: the land's colour; else roughness and metal
     uint pad;
     vec4 surface;   // roughness, metalness, reflectance; leaves: the turn the wind's copy has in it; grass: height, how much brighter, 1 a plant
-    uint layer[4];
+    uint layer[4];  // (kRtRock: the first its scan's colour)
     vec4 more;      // layers: their sizes; leaves: their season; grass: its average colour, how much of the ground's it takes
 };
 layout(std430) readonly buffer RtMaterials {
@@ -53,7 +53,7 @@ vec3 GetFogColorMult();  // (envobject.frag's, further on)
 vec3 GetAmbientColor(vec3 world_vert, vec3 ws_normal);
 
 const uint kRtNoTexture = 0xFFFFFFFFu;
-const uint kRtAlphaTested = 1u, kRtEmitter = 2u, kRtWaterfall = 4u;
+const uint kRtAlphaTested = 1u, kRtEmitter = 2u, kRtWaterfall = 4u, kRtRock = 128u;
 
 // A hit's uv (as envobject.vert hands its draw the uvs: scrolled, flipped)
 vec2 RtHitUv(RtMaterial m, uint primitive, vec2 bary) {

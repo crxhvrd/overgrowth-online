@@ -54,8 +54,8 @@ void AudioPlaySoundLoopAtLocationMessage::Deserialize(void* object, binn* l) {
 
 void AudioPlaySoundLoopAtLocationMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     AudioPlaySoundLoopAtLocationMessage* t = static_cast<AudioPlaySoundLoopAtLocationMessage*>(object);
-    if (!OnlineUtility::IsSafeAssetPath(t->path)) {
-        return;  // (a sound under Data/, nothing else)
+    if (!OnlineUtility::IsSound(t->path)) {
+        return;  // (a sound under Data/ that is here, nothing else)
     }
 
     SoundPlayInfo spi;

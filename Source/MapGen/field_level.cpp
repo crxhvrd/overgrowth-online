@@ -250,7 +250,7 @@ static void forest(const Field& f, Objects& out) {
     struct Plant { const char* file; double h, lo, hi, tint[3]; };
     static const Plant plants[] = {{"Plants/Trees/temperate/thick_bush.xml", 4.59, .5, .95, {.78, .91, .71}}, {"Plants/Trees/temperate/short_bush.xml", 3.78, .45, .85, {.78, .91, .71}},
                                    {"Plants/Trees/temperate/young_evergreen.xml", 3.77, .6, 1.15, {1, 1, 1}}, {"Plants/Trees/temperate/tall_fern_green.xml", 1.54, .5, .85, {1.8, 1.5, 1.1}},
-                                   {"Plants/Trees/temperate/evergreen_roots_mossy.xml", 1.52, .6, .9, {1, 1, 1}}, {"Environment/Rocks/medium_lichen_rock.xml", 1.0, .7, 1.3, {.85, .88, .82}}};
+                                   {"Forest/evergreen_roots_mossy.xml", 1.52, .6, .9, {1, 1, 1}}, {"Environment/Rocks/medium_lichen_rock.xml", 1.0, .7, 1.3, {.85, .88, .82}}};
     int planted = 0;
     for (int n = 0; n < 7000 && planted < 620; ++n) {
         const double x = roll(-100, 100), z = roll(-100, 100), in = f.inside(x, z);
@@ -299,12 +299,12 @@ bool write_field(const Layout& l, const std::string& folder, const std::string& 
     forest(f, o);
 
     auto detail = [&](const char* c, const char* n, const char* m) {
-        const std::string d = "Data/Textures/Terrain/DetailTextures/";
+        const std::string d = "Data/Textures/OvergrowthOnline/ground/";  // (as land_level.cpp)
         return "        <DetailMap colorpath=\"" + d + c + "\" normalpath=\"" + d + n + "\" materialpath=\"Data/Materials/" + m + ".xml\" />\n";
     };
     std::string xml = "<?xml version=\"2.0\" ?>\n<Type>saved</Type>\n<Name>" + name + "</Name>\n<Title>" + title + "</Title>\n<Description></Description>\n<Shader>post</Shader>\n<Terrain>\n    <Heightmap>" + t +
                       "_hm.png</Heightmap>\n    <DetailMap></DetailMap>\n    <ColorMap>" + t + "_c.png</ColorMap>\n    <WeightMap>" + t + "_w.png</WeightMap>\n    <DetailMaps>\n" +
-                      detail("grass.tga", "grass_normal.png", "grass") + detail("chipped_rock.tga", "chipped_rock_normal.tga", "rock") + detail("dead_leaves_c.tga", "dead_leaves_n.tga", "dirt") + detail("dirt.tga", "dirt_normal.png", "dirt") +
+                      detail("turf_200cm_c.png", "turf_200cm_n.png", "grass") + detail("rock_540cm_c.png", "rock_540cm_n.png", "rock") + detail("litter_230cm_c.png", "litter_230cm_n.png", "dirt") + detail("soil_130cm_c.png", "soil_130cm_n.png", "dirt") +
                       "    </DetailMaps>\n    <DetailObjects>\n";
     for (const Layer& a : kLayers)
         xml += fmt("        <DetailObject obj_path=\"Data/Objects/%s\" weight_path=\"%s_%s.png\" normal_conform=\"%.2f\" density=\"%.2f\" min_embed=\"0\" max_embed=\"0.06\" min_scale=\"%.2f\" max_scale=\"%.2f\" view_distance=\"%d\" jitter_degrees=\"9\" overbright=\"0.08\" tint_weight=\"%.2f\" />\n",

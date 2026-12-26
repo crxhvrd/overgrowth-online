@@ -27,6 +27,12 @@
 
 #include <cstring>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 bool DiskFileDescriptor::ReadBytes(void* dst, int num_bytes) {
     int elements_read = fread(dst, num_bytes, 1, file_);
     if (ferror(file_)) {
@@ -51,6 +57,17 @@ bool DiskFileDescriptor::Close() {
     int ret = fclose(file_);
     file_ = 0;
     return ret == 0;
+}
+
+bool DiskFileDescriptor::Flush() {
+    if (fflush(file_) != 0 || ferror(file_)) {
+        return false;
+    }
+#ifdef _WIN32
+    return _commit(_fileno(file_)) == 0;
+#else
+    return fsync(fileno(file_)) == 0;
+#endif
 }
 
 int DiskFileDescriptor::GetSize() {
@@ -78,9 +95,12 @@ bool MemReadFileDescriptor::ReadBytes(void* dst, int num_bytes) {
     if (num_bytes == 0) {
         return true;
     }
+    if (num_bytes < 0 || num_bytes > size_ - index_) {
+        return false;
+    }
     memcpy(dst, (char*)ptr_ + index_, num_bytes);
     index_ += num_bytes;
-    return true;  // memcpy performs no error checking
+    return true;
 }
 
 bool MemWriteFileDescriptor::WriteBytes(const void* src, int num_bytes) {

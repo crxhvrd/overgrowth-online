@@ -39,6 +39,11 @@ NetFrameworkConnectionState MapState(ESteamNetworkingConnectionState state) {
     }
 }
 
+// What one connection holds ready to send; reliable messages beyond it wait here (SendWaiting), up to
+// what a link that slow can't catch up on any more
+const int kSendBufferBytes = 4096 * 60;
+const size_t kMaxWaitingBytes = 32u << 20;
+
 void DebugOutput(ESteamNetworkingSocketsDebugOutputType type, const char* msg) {
     LOGI << "GNS: " << msg << std::endl;
 }
@@ -144,7 +149,7 @@ void GNSNetFramework::Initialize() {
     // home uploads and relays that keeps bandwidth estimation from backing off,
     // and a congested link drops everything, keepalives too (friend timeouts)
     utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_MTU_PacketSize, 1300);
-    utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, 4096 * 60);
+    utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendBufferSize, kSendBufferBytes);
     utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendRateMin, 128 * 1024);
     utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_SendRateMax, 1024 * 1024 * 10);
     utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_TimeoutConnected, 30000);  // (10 s by default)
@@ -167,12 +172,14 @@ void GNSNetFramework::Dispose() {
 
     connection_id_map.clear();
     connection_id_map_reverse.clear();
+    waiting_lines.clear();
     listen_socket_map.clear();
 }
 
 void GNSNetFramework::Update() {
     if (isns != nullptr) {
         isns->RunCallbacks();  // connection state changes -> OnStatusChanged, on this (network) thread
+        SendWaiting();
     }
 }
 
@@ -247,6 +254,7 @@ void GNSNetFramework::CloseListenSocket(NetListenSocketID listen_socket_id) {
 
 void GNSNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason, const char* detail) {
     std::lock_guard<std::recursive_mutex> guard(maps_lock);
+    waiting_lines.erase(conn_id);
     auto it = connection_id_map.find(conn_id);
 
     if (it != connection_id_map.end()) {
@@ -264,6 +272,7 @@ void GNSNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClosedR
 
 void GNSNetFramework::GetConnectionStatus(NetConnectionID conn_id, ConnectionStatus* status) const {
     *status = ConnectionStatus();
+    std::lock_guard<std::recursive_mutex> guard(maps_lock);
     HSteamNetConnection handle = Handle(conn_id);
 
     if (isns == nullptr || handle == k_HSteamNetConnection_Invalid) {
@@ -287,6 +296,10 @@ void GNSNetFramework::GetConnectionStatus(NetConnectionID conn_id, ConnectionSta
     status->send_rate_bytes_per_second = s.m_nSendRateBytesPerSecond;
     status->pending_unreliable = s.m_cbPendingUnreliable;
     status->pending_reliable = s.m_cbPendingReliable;
+    auto line = waiting_lines.find(conn_id);
+    if (line != waiting_lines.end()) {
+        status->pending_reliable += (int)line->second.bytes;
+    }
     status->sent_unacked_reliable = s.m_cbSentUnackedReliable;
     // (with lanes the connection's own queue time is undefined: the control lane's, where
     // the game's ordered events wait; the pending byte totals cover every lane)
@@ -343,6 +356,7 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
             // main thread, but nothing may send or receive on the ended socket any more: a
             // host goes on after one guest leaves
             connection_id_map[changed.conn_id] = k_HSteamNetConnection_Invalid;
+            waiting_lines.erase(changed.conn_id);
             connection_id_map_reverse.erase(it);
         }
     }
@@ -479,33 +493,94 @@ void GNSNetFramework::SendMessageToConnection(NetConnectionID conn_id, char* buf
         flags |= k_nSteamNetworkingSend_NoNagle;
     }
 
-    EResult result;
+    auto line = waiting_lines.find(conn_id);
+    const bool others_wait = line != waiting_lines.end();
+    EResult result = k_EResultLimitExceeded;
+    if (!reliable || !others_wait) {  // (reliable ones keep their order behind those that wait)
+        result = static_cast<EResult>(SendNow(handle, buffer, bytes, flags, lane));
+    }
 
-    if (lane == 0) {
-        result = isns->SendMessageToConnection(handle, buffer, bytes, flags, nullptr);
-    } else {
-        SteamNetworkingMessage_t* message = utils->AllocateMessage(bytes);
-
-        if (message == nullptr) {
+    if (result == k_EResultLimitExceeded) {
+        if (!reliable) {
+            return;  // (a full connection: a newer pose or the next sound comes)
+        }
+        if (bytes <= (uint32_t)kSendBufferBytes && (!others_wait || line->second.bytes + bytes <= kMaxWaitingBytes)) {
+            WaitingLine& waiting = waiting_lines[conn_id];
+            if (waiting.messages.empty()) {
+                LOGI << "GNS: connection " << (int)conn_id << " is full, what follows waits its turn" << std::endl;
+            }
+            waiting.messages.push_back({std::vector<char>(buffer, buffer + bytes), flags, lane});
+            waiting.bytes += bytes;
+            ++waited_messages;
             return;
         }
-
-        memcpy(message->m_pData, buffer, bytes);
-        message->m_conn = handle;
-        message->m_nFlags = flags;
-        message->m_idxLane = (uint16)lane;
-        int64 number = 0;
-#if defined(OVERHAUL_STEAM_SOCKETS)
-        isns->SendMessages(1, &message, &number, true);  // (Steam's: takes the message, failed or not, when asked)
-#else
-        isns->SendMessages(1, &message, &number);  // takes the message, failed or not
-#endif
-        result = number >= 0 ? k_EResultOK : static_cast<EResult>(-number);
     }
 
     // NoConnection: the peer just dropped; the close is on its way (no spam)
     if (result != k_EResultOK && result != k_EResultIgnored && result != k_EResultNoConnection) {
-        LOGE << "GNS: send failed on connection " << (int)conn_id << ": EResult " << (int)result << std::endl;
+        LOGE << "GNS: send failed on connection " << (int)conn_id << ": EResult " << (int)result << " (" << bytes << " bytes)" << std::endl;
+    }
+}
+
+int GNSNetFramework::SendNow(HSteamNetConnection handle, const char* buffer, uint32_t bytes, int flags, int lane) {
+    if (lane == 0) {
+        return (int)isns->SendMessageToConnection(handle, buffer, bytes, flags, nullptr);
+    }
+
+    SteamNetworkingMessage_t* message = utils->AllocateMessage(bytes);
+    if (message == nullptr) {
+        return (int)k_EResultFail;
+    }
+
+    memcpy(message->m_pData, buffer, bytes);
+    message->m_conn = handle;
+    message->m_nFlags = flags;
+    message->m_idxLane = (uint16)lane;
+    int64 number = 0;
+#if defined(OVERHAUL_STEAM_SOCKETS)
+    isns->SendMessages(1, &message, &number, true);  // (Steam's: takes the message, failed or not, when asked)
+#else
+    isns->SendMessages(1, &message, &number);  // takes the message, failed or not
+#endif
+    return number >= 0 ? (int)k_EResultOK : (int)-number;
+}
+
+// Network thread, every pass: as much of what waits as each connection takes now
+void GNSNetFramework::SendWaiting() {
+    std::lock_guard<std::recursive_mutex> guard(maps_lock);
+
+    for (auto it = waiting_lines.begin(); it != waiting_lines.end();) {
+        WaitingLine& line = it->second;
+        HSteamNetConnection handle = Handle(it->first);
+        SteamNetConnectionRealTimeStatus_t s{};
+
+        if (handle == k_HSteamNetConnection_Invalid || isns->GetConnectionRealTimeStatus(handle, &s, 0, nullptr) != k_EResultOK) {
+            it = waiting_lines.erase(it);  // (gone: nobody to send to)
+            continue;
+        }
+
+        int64 room = (int64)kSendBufferBytes - s.m_cbPendingReliable - s.m_cbPendingUnreliable;
+        while (!line.messages.empty() && (int64)line.messages.front().data.size() <= room) {
+            const Waiting& next = line.messages.front();
+            const size_t bytes = next.data.size();
+            EResult result = static_cast<EResult>(SendNow(handle, next.data.data(), (uint32_t)bytes, next.flags, next.lane));
+            if (result == k_EResultLimitExceeded) {
+                break;
+            }
+            if (result != k_EResultOK && result != k_EResultIgnored && result != k_EResultNoConnection) {
+                LOGE << "GNS: send failed on connection " << (int)it->first << ": EResult " << (int)result << std::endl;
+            }
+            room -= (int64)bytes;
+            line.bytes -= bytes;
+            line.messages.pop_front();
+        }
+
+        if (line.messages.empty()) {
+            LOGI << "GNS: connection " << (int)it->first << " has room again, nothing waits" << std::endl;
+            it = waiting_lines.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 

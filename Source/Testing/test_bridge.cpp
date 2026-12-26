@@ -415,6 +415,9 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         o["takeovers"] = (Json::UInt64)online->takeovers.load();
         o["item_launches"] = (Json::UInt64)online->item_launches.load();
         o["item_hits"] = (Json::UInt64)online->item_hits.load();
+        o["voices_from_others"] = (Json::UInt64)online->voices_from_others.load();
+        o["joiner_objects_sent"] = (Json::UInt64)online->joiner_objects_sent.load();
+        o["waiting_messages"] = (Json::UInt64)online->WaitingMessages();
         o["sounds_from_clients"] = (Json::UInt64)online->sounds_from_clients.load();
         o["overrides"] = (int)online->owner_overrides.size();
         o["positions_sent"] = (Json::UInt64)online->snapshot_positions_sent.load();
@@ -866,7 +869,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             next_drop_ = game_timer.game_time + 1.25f;
             engine->user_paused = req.get("pause", true).asBool();
             // Shaders' time held at a value of the test's (grass, sky, water the same every run)
-            game_timer.frozen_render_time = req.get("time", 100.0).asFloat();
+            // ("time": else the time it is; let go of again, the clock must not run behind where it was: all white)
+            game_timer.frozen_render_time = req.isMember("time") ? req["time"].asFloat() : game_timer.GetRenderTime();
             game_timer.render_time_frozen = req.get("freeze", true).asBool();
         }
         out["view"] = engine->view_override_;

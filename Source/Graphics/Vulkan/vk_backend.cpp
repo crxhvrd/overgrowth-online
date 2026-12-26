@@ -388,7 +388,7 @@ struct State {
     VkInstance instance = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     bool labels = false;  // VK_EXT_debug_utils enabled: labels for capture tools
-    std::function<void()> on_fatal;
+    std::function<const char*()> on_fatal;
     // Vsync pacing (VK_KHR_present_id + VK_KHR_present_wait): each present waits until the
     // frame before it is on screen, as GL's swap blocks. Without it the GPU was held back
     // only by the display handing images back in bursts: a run of fast frames, then a
@@ -442,21 +442,22 @@ struct State {
 
 State s;
 
-// The renderer gives up: the next start is OpenGL's (OnFatal), then the game ends
+// The renderer gives up: what the next start is is OnFatal's, then the game ends
 void Fatal(const char* what, const char* arg) {
     if (VkFrame::Replaying()) {
         char reason[512];
         snprintf(reason, sizeof(reason), what, arg);
         throw std::runtime_error(reason);  // config, dialog and termination on SDL thread
     }
+    const char* next = "";
     if (s.on_fatal) {
-        std::function<void()> before = std::move(s.on_fatal);
+        std::function<const char*()> before = std::move(s.on_fatal);
         s.on_fatal = nullptr;
-        before();
+        next = before();
     }
     char buf[512];
     snprintf(buf, sizeof(buf), what, arg);
-    FatalError("Error", "Vulkan: %s. The game will start with OpenGL next time (Settings, Graphics, Renderer chooses again).", buf);
+    FatalError("Error", "Vulkan: %s. %s", buf, next);
 }
 int load_result = -1;  // LoadVulkan: -1 not tried, 0 failed, 1 loaded
 std::atomic<int> validation_problems(0);
@@ -1735,7 +1736,7 @@ void OnShutdown(std::function<void()> before_shutdown) {
     s.before_shutdown.push_back(std::move(before_shutdown));
 }
 
-void OnFatal(std::function<void()> before_fatal) {
+void OnFatal(std::function<const char*()> before_fatal) {
     s.on_fatal = std::move(before_fatal);
 }
 

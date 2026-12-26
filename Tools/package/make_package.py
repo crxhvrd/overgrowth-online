@@ -46,7 +46,7 @@ for f in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
     shutil.copy2(f"{crt}/{f}", online)
 
 # Our Data overlay: scripts, shaders and the small files at the top
-for d in ["Scripts", "Fonts", "GLSL", "Levels/OvergrowthOnline", "Objects/spawn", "Items/arena", "Particles/weather", "Textures/OvergrowthOnline",
+for d in ["Scripts", "Fonts", "Fur", "GLSL", "Levels/OvergrowthOnline", "Objects/spawn", "Items/arena", "Particles/weather", "Textures/OvergrowthOnline",
           "Textures/Terrain/OvergrowthOnline", "Models/OvergrowthOnline", "Objects/OvergrowthOnline"]:  # (Levels/OvergrowthOnline and the last three: the lobby's camp)
     shutil.copytree(f"{ROOT}/Data/{d}", f"{online}/Data/{d}", ignore=shutil.ignore_patterns("*.bytecode"))
 for f in os.listdir(ROOT + "/Data"):

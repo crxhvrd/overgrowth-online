@@ -1,4 +1,6 @@
 #include "tree_baker.h"
+#include "card_baker.h"
+#include "bark.h"
 
 #include <algorithm>
 #include <array>
@@ -116,6 +118,13 @@ bool read_obj(const std::string& path, Mesh* m) {
 }
 
 struct Object { std::string xml, color, shader; Mesh mesh; };
+
+void dress(std::vector<Tri>* tris, const Bark& bark, double scale) {
+    std::vector<BarkCorner> c;
+    for (const Tri& t : *tris) for (const Corner& k : t.c) c.push_back({k.p.x, k.p.y, k.p.z, k.u, k.v});
+    lay_bark(&c, bark, scale);
+    for (size_t i = 0; i < c.size(); ++i) { Corner& k = (*tris)[i / 3].c[i % 3]; k.u = c[i].u; k.v = c[i].v; }
+}
 
 struct Group { std::string xml; bool plant = false, turned = false; std::vector<Tri> tris; int clusters = 0; double area = 0, tint[3] = {0, 0, 0}; };
 
@@ -378,6 +387,37 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
             xml.insert(xml.rfind("</Object>"), "\t<GiModel x=\"" + fmt("%.4f", d.x) + "\" y=\"" + fmt("%.4f", d.y) + "\" z=\"" + fmt("%.4f", d.z) + "\"" + gain + ">Data/Models/Forest/" + tree.name + "_gi.obj</GiModel>\n");
             return xml;
         };
+        // All of the tree on a card, for afar. (Its picture missing: the tree goes on as it did, triangles however far off)
+        std::vector<Tri> leaves = crown->tris; round_light(&leaves, 0.6);  // (all versions lit alike)
+        Card card; V3 card_middle;
+        std::vector<CardTri> all_of_it; std::vector<CardPart> all_parts;
+        auto on_card = [&](const Group& g, const std::vector<Tri>& tris) {
+            CardPart p; p.color = node(g.xml, "ColorMap"); p.through = node(g.xml, "TranslucencyMap"); p.wood = !g.plant;
+            for (int k = 0; k < 3; ++k) p.tint[k] = (float)(g.tint[k] / std::max(g.area, 1e-9));
+            for (const Tri& t : tris) {
+                CardTri a; a.part = (int)all_parts.size();
+                for (int w = 0; w < 3; ++w) { const Corner& c = t.c[w]; a.c[w] = {{(float)c.p.x, (float)c.p.y, (float)c.p.z}, {(float)c.n.x, (float)c.n.y, (float)c.n.z}, (float)c.u, (float)c.v}; }
+                all_of_it.push_back(a);
+            }
+            all_parts.push_back(p);
+        };
+        const auto aside = [&](const Group& g) { return &g != trunk && &g != crown && g.area > (g.plant ? crown->area * 0.1 : wood * 0.1); };
+        on_card(*trunk, trunk->tris); on_card(*crown, leaves);
+        for (const auto& g : groups) if (aside(g.second)) on_card(g.second, g.second.tris);
+        const std::string card_file = "Data/Models/Forest/" + tree.name + "_card";
+        const bool carded = bake_card(game, out + "/" + card_file, all_of_it, all_parts, &card);
+        if (carded) card_middle = {card.centre[0], card.centre[1], card.centre[2]};
+        auto with_card = [&](std::string xml, const char* what, const V3& c) {
+            if (!carded) return xml;
+            std::string tag = "\t<Card at=\"" + std::to_string(card.at) + (strcmp(what, "leaves_mid") ? "\"/>\n" : "\" until=\"1\"/>\n");
+            if (!strncmp(what, "far", 3)) {
+                const V3 d = card_middle - c;
+                tag = "\t<Card at=\"" + std::to_string(strcmp(what, "far") ? 0 : card.at) + "\" x=\"" + fmt("%.4f", d.x) + "\" y=\"" + fmt("%.4f", d.y) + "\" z=\"" + fmt("%.4f", d.z) + "\" radius=\"" + fmt("%.4f", card.radius) +
+                      "\" r=\"" + fmt("%.3f", card.through[0]) + "\" g=\"" + fmt("%.3f", card.through[1]) + "\" b=\"" + fmt("%.3f", card.through[2]) + "\">" + card_file + "</Card>\n";
+            }
+            xml.insert(xml.rfind("</Object>"), tag);
+            return xml;
+        };
         auto part = [&](const char* what, const Group& g, std::vector<Tri> tris, int near_m, int far_m) {
             const V3 c = box_of(tris).middle();
             for (Tri& t : tris) for (Corner& k : t.c) k.p = k.p - c;
@@ -385,17 +425,24 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
             TreePart p; p.file = "Data/Objects/Forest/" + id + ".xml"; p.near_m = near_m; p.far_m = far_m; p.tris = (int)tris.size();
             p.centre[0] = c.x - origin.x; p.centre[1] = c.y - origin.y; p.centre[2] = c.z - origin.z;
             for (int k = 0; k < 3; ++k) p.tint[k] = g.tint[k] / std::max(g.area, 1e-9);
-            written = written && write_obj(out + "/" + model, tris) && write_text(out + "/" + p.file, &g == crown ? with_gi(object_xml(g.xml, model, near_m, far_m), c) : object_xml(g.xml, model, near_m, far_m));
+            written = written && write_obj(out + "/" + model, tris) && write_text(out + "/" + p.file, with_card(&g == crown ? with_gi(object_xml(g.xml, model, near_m, far_m), c) : object_xml(g.xml, model, near_m, far_m), what, c));
             tree.parts.push_back(p);
         };
+        // (the cards keep the game's bark: in our pictures it has the same mean colour)
+        const auto wooden = [&](Group* g) {
+            const Bark* bark = strstr(want.name, "_dead") ? nullptr : bark_for(node(g->xml, "ColorMap"));  // (bare wood has none)
+            if (!bark) return;
+            dress(&g->tris, *bark, strcmp(want.name, "elm_large") ? strcmp(want.name, "pine") ? 0.8 : 0.5 : 0.42);
+            g->xml = bark_xml(node(g->xml, "Model"), *bark);
+        };
+        for (auto& g : groups) if (&g.second == trunk || (aside(g.second) && !g.second.plant)) wooden(&g.second);
         part("trunk", *trunk, trunk->tris, 0, 1000);  // (as far as one sees: crowns on the horizon hung in the air)
         int extra = 0;
-        for (const auto& g : groups) if (&g.second != trunk && &g.second != crown && g.second.area > (g.second.plant ? crown->area * 0.1 : wood * 0.1)) part(("more" + std::to_string(++extra)).c_str(), g.second, g.second.tris, 0, kFar);
+        for (const auto& g : groups) if (aside(g.second)) part(("more" + std::to_string(++extra)).c_str(), g.second, g.second.tris, 0, kFar);
         // (envobject.vert's CrownPoint: past 50 m the share of its clusters that is there falls with the distance ^ 1.85, to 0.0435 at 272 m, and
         // those of the next 0.3 of that share are on their way out. Each of these has all that may still be seen where it begins, 4 % nearer)
         const std::vector<int> order = crown_order(crown->tris, crown->clusters);
         const double all_of = 1.01, mid_of = 1.3 * std::pow(50.0 / (kMid * 0.95), 1.85), least = 0.0436 * std::min(3.5, 1 + spread.across / 0.035), away_of = 1.3 * least;  // (large boughs, a fir's: with as few left as of a pine's hundreds of small ones it was a thin pale pole)
-        std::vector<Tri> leaves = crown->tris; round_light(&leaves, 0.6);  // (all three lit alike)
         std::vector<Tri> mid = crown_of(leaves, crown->clusters, order, spread, mid_of, std::sqrt(1 / mid_of)), away = crown_of(leaves, crown->clusters, order, spread, away_of, std::sqrt(1 / away_of));
         leaves = crown_of(leaves, crown->clusters, order, spread, all_of, 1);
         auto crowned = [&](double share, double grow) { return "\t<Crown clusters=\"" + std::to_string(crown->clusters) + "\" share=\"" + fmt("%.5f", share) + "\" least=\"" + fmt("%.5f", least) + "\" size=\"" + fmt("%.5f", grown(spread.across, grow).size) + "\" in=\"" + fmt("%.5f", grown(spread.across, grow).in) + "\" size_up=\"" + fmt("%.5f", grown(spread.up, grow).size) + "\" in_up=\"" + fmt("%.5f", grown(spread.up, grow).in) + "\""; };
@@ -410,6 +457,24 @@ std::vector<Tree> bake_trees(const std::string& game, const std::string& out, st
         trees.push_back(tree);
     }
     return trees;
+}
+
+bool bake_logs(const std::string& game, const std::string& out, std::string* problem) {
+    static const struct { const char* name; double scale; } kLogs[] = {{"broken_branch", 0.5}, {"evergreen_log", 0.4}, {"small_evergreen_log", 0.5}, {"evergreen_roots", 0.85}, {"evergreen_stump", 0.21}};
+    for (const auto& log : kLogs) for (const char* wood : {"_mossy", "_rotting"}) {
+        const std::string id = std::string(log.name) + wood;
+        Object o;
+        if (!read_text(game + "/Data/Objects/Plants/Trees/temperate/" + id + ".xml", &o.xml)) {
+            if (problem) *problem = "no " + id;
+            return false;
+        }
+        const Bark* bark = bark_for(node(o.xml, "ColorMap"));
+        const std::string model = "Data/Models/Forest/" + id + ".obj";
+        if (!bark || !read_obj(game + "/" + node(o.xml, "Model"), &o.mesh)) { if (problem) *problem = "no bark or model for " + id; return false; }
+        dress(&o.mesh.tris, *bark, log.scale);
+        if (!write_obj(out + "/" + model, o.mesh.tris) || !write_text(out + "/Data/Objects/Forest/" + id + ".xml", bark_xml(model, *bark))) { if (problem) *problem = "can't write " + id; return false; }
+    }
+    return true;
 }
 
 bool write_tree_list(const std::vector<Tree>& trees, const std::string& path) {

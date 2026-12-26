@@ -24,9 +24,12 @@
 #include <isteamnetworkingsockets.h>
 #include <isteamnetworkingutils.h>
 
+#include <atomic>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // The other frameworks export these; online code relies on them unqualified
 using std::map;
@@ -68,6 +71,21 @@ class GNSNetFramework {
     mutable std::recursive_mutex maps_lock;  // main thread connects/listens, the network thread sends/receives
     std::mutex status_lock;  // status changes one at a time (Steam may deliver them on the main thread too)
 
+    // Reliable messages a full connection didn't take: sent in their order as soon as it does
+    struct Waiting {
+        std::vector<char> data;
+        int flags;
+        int lane;
+    };
+    struct WaitingLine {
+        std::deque<Waiting> messages;
+        size_t bytes = 0;
+    };
+    std::map<NetConnectionID, WaitingLine> waiting_lines;
+    std::atomic<size_t> waited_messages{0};
+    int SendNow(HSteamNetConnection handle, const char* buffer, uint32_t bytes, int flags, int lane);
+    void SendWaiting();
+
     ISteamNetworkingSockets* isns;
     ISteamNetworkingUtils* utils;
     Online* online;
@@ -107,6 +125,7 @@ class GNSNetFramework {
     int ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* msg);
     bool AcceptConnection(NetConnectionID conn_id, int* result);
     std::string GetResultString(int result);
+    size_t WaitedMessages() const { return waited_messages.load(); }
     void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
 };
 #endif

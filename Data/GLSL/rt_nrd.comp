@@ -223,6 +223,9 @@ layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D gi_final1;
 
 layout(push_constant) uniform Params {
     uvec4 info;  // width, height, signals denoised (kSun, kAo, kLights), 1: plants' shade is there
+    #if defined(HALF)
+        mat4 inv_view_proj;  // (AO and GI at half size: rt_half.glsl)
+    #endif
 } pc;
 
 void main() {
@@ -240,8 +243,10 @@ void main() {
         return;
     }
     if ((pc.info.z & kGi) != 0u) {
-        imageStore(gi_final0, p, imageLoad(gi_sh0, p));
-        imageStore(gi_final1, p, imageLoad(gi_sh1, p));
+        #if !defined(HALF)
+            imageStore(gi_final0, p, imageLoad(gi_sh0, p));
+            imageStore(gi_final1, p, imageLoad(gi_sh1, p));
+        #endif
     }
     float sun = cur.r, world_sun = WorldSunOf(cur.a);
     if ((pc.info.z & kSun) != 0u) {
@@ -251,8 +256,29 @@ void main() {
     }
     float ao = AoOf(cur.b);
     if ((pc.info.z & kAo) != 0u) {
-        ao = imageLoad(ao_out, p).r;
+        #if !defined(HALF)
+            ao = imageLoad(ao_out, p).r;
+        #endif
     }
+    #if defined(HALF)
+        if ((pc.info.z & (kAo | kGi)) != 0u) {
+            ivec2 at[4];
+            float weight[4];
+            HalfWeights(p, ivec2(pc.info.xy), cur.g, pc.inv_view_proj, at, weight);
+            float open = 0.0;
+            vec4 sh0 = vec4(0.0), sh1 = vec4(0.0);
+            for (int i = 0; i < 4; ++i) {
+                open += imageLoad(ao_out, at[i]).r * weight[i];
+                sh0 += imageLoad(gi_sh0, at[i]) * weight[i];
+                sh1 += imageLoad(gi_sh1, at[i]) * weight[i];
+            }
+            ao = (pc.info.z & kAo) != 0u ? open : ao;
+            if ((pc.info.z & kGi) != 0u) {
+                imageStore(gi_final0, p, sh0);
+                imageStore(gi_final1, p, sh1);
+            }
+        }
+    #endif
     float light = LightsOf(cur.a);
     if ((pc.info.z & kLights) != 0u) {
         float s = imageLoad(light_shadow, p).y;

@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "terrainobject.h"
 
+#include <Graphics/mirror_pass.h>
 #include <Graphics/pbr_material.h>
 #include <Graphics/camera.h>
 #include <Graphics/graphics.h>
@@ -36,6 +37,7 @@
 #include <btBulletDynamicsCommon.h>
 
 #include <Internal/common.h>
+#include <Internal/config.h>
 #include <Internal/datemodified.h>
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
@@ -50,6 +52,8 @@
 #include <Compat/fileio.h>
 #include <Math/vec3math.h>
 #include <Objects/lightvolume.h>
+#include <Weather/far_meadow.h>
+#include <Game/level.h>
 #include <Wrappers/glm.h>
 #include <Utility/compiler_macros.h>
 
@@ -143,6 +147,19 @@ void TerrainObject::Draw() {
     if (Graphics::Instance()->queued_screenshot && Graphics::Instance()->screenshot_mode == Graphics::kTransparentGameplay) {
         return;
     }
+    // (Overgrowth Online: the grass first: the ground behind it is then never lit)
+    const bool grass_first = !config["grass_last"].toNumber<bool>();
+    auto grass = [this]() {
+        static const mat4 identity;
+        DetailObjectSurface::WriteMotion(true);
+        for (auto& detail_object_surface : terrain_.detail_object_surfaces) {
+            detail_object_surface->Draw(identity, DetailObjectSurface::TERRAIN, vec3(1.0f), scenegraph_->sky->GetSpecularCubeMapTexture(), &scenegraph_->light_probe_collection, scenegraph_);
+        }
+        DetailObjectSurface::WriteMotion(false);
+    };
+    if (grass_first && !terrain_info_.minimal) {
+        grass();
+    }
     DrawTerrain();
     if (scenegraph_->sky->snow.Lies() && !preview_mode && !terrain_info_.minimal) {
         DrawTerrain(1);
@@ -155,13 +172,8 @@ void TerrainObject::Draw() {
         DrawTerrain(4);
     }
 
-    if (!terrain_info_.minimal) {
-        static const mat4 identity;
-        DetailObjectSurface::WriteMotion(true);
-        for (auto& detail_object_surface : terrain_.detail_object_surfaces) {
-            detail_object_surface->Draw(identity, DetailObjectSurface::TERRAIN, vec3(1.0f), scenegraph_->sky->GetSpecularCubeMapTexture(), &scenegraph_->light_probe_collection, scenegraph_);
-        }
-        DetailObjectSurface::WriteMotion(false);
+    if (!grass_first && !terrain_info_.minimal) {
+        grass();
     }
 }
 
@@ -330,7 +342,9 @@ void TerrainObject::GetShaderNames(std::map<std::string, int>& preload_shaders) 
     FormatString(shader_str[0], kShaderStrSize, "envobject #TERRAIN #DETAILMAP4 %s", shader_extra.c_str());
     preload_shaders[shader_str[0]] = SceneGraph::kPreloadTypeAll;
     preload_shaders["envobject #TERRAIN #DEPTH_ONLY"] = 0;
-    if (shader_extra.find("#NATURAL") != std::string::npos) {  // (Overgrowth Online: snow, before it falls)
+    // (Overgrowth Online: snow, before it falls. #NATURAL is the level's, the suffix isn't made yet when it loads)
+    const ScriptParams& level_params = scenegraph_->level->script_params();
+    if (level_params.HasParam("Custom Shader") && level_params.GetStringVal("Custom Shader").find("#NATURAL") != std::string::npos) {
         const std::string land = shader_str[0];
         preload_shaders[land + " #SNOW_SHELL"] = SceneGraph::kPreloadTypeAll;
         preload_shaders[land + " #SNOW_SHELL #SNOW_FAR"] = SceneGraph::kPreloadTypeAll;
@@ -537,20 +551,18 @@ void TerrainObject::DrawTerrain(int layer) {
     // Where is it set? Is it per-object? Is it set once?
     bool use_tesselation = false;  // GLEW_ARB_tessellation_shader;
 
-    FormatString(shader_str[0], kShaderStrSize, "envobject #TERRAIN #DETAILMAP4 %s %s", shader_extra.c_str(), global_shader_suffix);
+    // Overgrowth Online: the snow about the camera, lit as the land is (Weather/snow.h); the sand that is pressed in, and the land without it
+    // (named as GetShaderNames has them, or they are not made before the level is seen)
+    const bool cut = (layer == 0 || layer == 4) && scenegraph_->sky->sand.Lies() && !preview_mode && !terrain_info_.minimal;
+    static const char* const kLayers[7] = {" #SAND_CUT", " #SNOW_SHELL", " #SNOW_SHELL #SNOW_FAR", " #SAND_SHELL", " #ROUGH_SHELL", " #ROUGH_SHELL #SAND_CUT", " #MIRROR_PASS #NO_VELOCITY_BUF"};
+    const char* const layer_def = layer || cut ? kLayers[layer == 5 ? 6 : layer == 4 && cut ? 5 : layer] : "";
+    FormatString(shader_str[0], kShaderStrSize, "envobject #TERRAIN #DETAILMAP4 %s%s %s", shader_extra.c_str(), layer_def, global_shader_suffix);
     if (preview_mode) {
         FormatString(shader_str[1], kShaderStrSize, "%s #HALFTONE_STIPPLE", shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
     if (use_tesselation) {
         FormatString(shader_str[1], kShaderStrSize, "%s #FRACTAL_DISPLACE", shader_str[0]);
-        std::swap(shader_str[0], shader_str[1]);
-    }
-    // Overgrowth Online: the snow about the camera, lit as the land is (Weather/snow.h); the sand that is pressed in, and the land without it
-    const bool cut = (layer == 0 || layer == 4) && scenegraph_->sky->sand.Lies() && !preview_mode && !terrain_info_.minimal;
-    if (layer || cut) {
-        static const char* const kLayers[6] = {"%s #SAND_CUT", "%s #SNOW_SHELL", "%s #SNOW_SHELL #SNOW_FAR", "%s #SAND_SHELL", "%s #ROUGH_SHELL", "%s #ROUGH_SHELL #SAND_CUT"};
-        FormatString(shader_str[1], kShaderStrSize, kLayers[layer == 4 && cut ? 5 : layer], shader_str[0]);
         std::swap(shader_str[0], shader_str[1]);
     }
     int shader = shaders->returnProgram(shader_str[0], use_tesselation ? Shaders::kTesselation : Shaders::kNone);
@@ -564,11 +576,22 @@ void TerrainObject::DrawTerrain(int layer) {
         shaders->SetUniformVec4("pbr_layer_roughness", terrain_.pbr_layer_roughness);
         shaders->SetUniformVec4("pbr_layer_reflectance", terrain_.pbr_layer_reflectance);
         shaders->SetUniformVec4("pbr_layer_maps", maps);
+        shaders->SetUniformVec4("pbr_layer_tiles", terrain_.pbr_layer_tiles);
         if (maps[0] >= 0.0f || maps[1] >= 0.0f || maps[2] >= 0.0f || maps[3] >= 0.0f) {
             textures->bindTexture(terrain_.detail_pbr_texture_ref, TEX_PBR_LAYERS);
         }
     }
 
+    if (strstr(global_shader_suffix, "#NATURAL")) {  // (Overgrowth Online: the land where its grass is no longer drawn)
+        float near_dist = 0.0f, far_dist = 0.0f;
+        for (auto& layer : terrain_.detail_object_surfaces) {
+            if (layer->IsPlant() && !layer->MergedPatch()) {  // (the first of them is the grass)
+                layer->DrawDistances(near_dist, far_dist);
+                break;
+            }
+        }
+        FarMeadow::Set(near_dist, far_dist);
+    }
     textures->bindTexture(terrain_.detail_texture_weights, 5);
     textures->bindTexture(terrain_.color_texture_ref, 0);
     textures->bindTexture(scenegraph_->sky->GetSpecularCubeMapTexture(), 2);
@@ -663,6 +686,10 @@ void TerrainObject::DrawTerrain(int layer) {
         for (bool distant : {false, true}) {
             scenegraph_->sky->rough.DrawShell(cam, distant);
         }
+        return;
+    }
+    if (layer == 5) {
+        MirrorPass::Trace(shader);
         return;
     }
     if (layer) {

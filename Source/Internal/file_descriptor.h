@@ -49,6 +49,8 @@ class DiskFileDescriptor : public FileDescriptor {
     // Open file at filename (UTF8 path) with given mode (e.g. r,w,rb,wb)
     bool Open(const std::string& filename, const std::string& mode);
     bool Close();
+    // Overgrowth Online: what was written is on the disk itself, not on its way there. Returns false on error
+    bool Flush();
     int GetSize();
     DiskFileDescriptor() : file_(NULL) {}
     ~DiskFileDescriptor() override;
@@ -63,11 +65,13 @@ class MemReadFileDescriptor : public FileDescriptor {
     bool ReadBytes(void* dst, int num_bytes) override;
     // Cannot write to this descriptor
     bool WriteBytes(const void* src, int num_bytes) override { return false; }
-    MemReadFileDescriptor(void* ptr = NULL)
-        : ptr_(ptr), index_(0) {}
+    // (Overgrowth Online: reading past `size` bytes fails; it read whatever memory came next)
+    MemReadFileDescriptor(void* ptr, int size)
+        : ptr_(ptr), size_(size), index_(0) {}
 
    private:
     void* ptr_;
+    int size_;
     int index_;
 };
 

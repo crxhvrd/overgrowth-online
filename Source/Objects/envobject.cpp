@@ -219,6 +219,8 @@ bool EnvObject::hide_small = false;
 int EnvObject::water_part = 0;
 float EnvObject::lod_band = 0.0f;
 bool EnvObject::crown_thins = false;
+bool EnvObject::cards = false;
+float EnvObject::card_from = 0.0f;
 vec3 EnvObject::lod_shift(0.0f);
 bool EnvObject::own_centred_models = false;
 
@@ -369,11 +371,19 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     if (water_part == 1) {
         model = Water::Grid();
     }
+    // (a tree far off as one card. Shadow maps have its triangles)
+    const bool shadow = type == Object::kDrawAllShadowCascades || type == Object::kDrawDepthNoAA;
+    const bool card = !g_draw_collision && !shadow && CardAt() >= 0.0f && IsCard();
+    static const std::string card_shader = "envobject #ALPHA #PLANT #NO_DECALS #CARD";
+    const std::string& shader_name = card ? card_shader : ofr->shader_name;
+    if (card) {
+        model = &models->GetModel(card_model_id_);
+    }
     Camera* cam = ActiveCameras::Get();
 
     PROFILER_ENTER(g_profiler_ctx, "GL State");
     GLState gl_state;
-    gl_state.cull_face = !ofr->double_sided;
+    gl_state.cull_face = !ofr->double_sided && !card;
     ;
     gl_state.depth_test = true;
     if (type == Object::kDecal) {
@@ -419,7 +429,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     }
 
     bool shader_changed = true;
-    if (last_ofr_is_valid && ofr->shader_name == last_ofr_shader_name) {
+    if (last_ofr_is_valid && shader_name == last_ofr_shader_name) {
         shader_changed = false;
     }
 
@@ -438,7 +448,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
             strcpy(shader_str[0], name.c_str());
             placeholder_ = true;
         } else {
-            strcpy(shader_str[0], ofr->shader_name.c_str());
+            strcpy(shader_str[0], shader_name.c_str());
         }
         if (type == Object::kDrawDepthOnly || type == Object::kDrawDepthNoAA || type == Object::kDrawAllShadowCascades || type == Object::kWireframe) {
         } else if (type == Object::kDecal) {
@@ -495,11 +505,17 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         PROFILER_LEAVE(g_profiler_ctx);  // Shader
     }
     PROFILER_ENTER(g_profiler_ctx, "Textures");
-    textures->bindTexture(texture_ref_[0], TEX_COLOR);
+    textures->bindTexture(card ? card_color_ : texture_ref_[0], TEX_COLOR);
+    if (card) {
+        textures->bindTexture(card_shape_, TEX_NORMAL);  // (its depth: in every pass)
+        shaders->SetUniformVec4("card_place", ofr->card_place);
+        shaders->SetUniformVec3("card_eye", ActiveCameras::Get()->GetPos());
+        shaders->SetUniformVec4("card_through", vec4(ofr->card_through, Temporal::Enabled() ? 1.0f : 0.0f));
+    }
     if (use_textures) {
-        textures->bindTexture(normal_texture_ref_[0], TEX_NORMAL);
-        if (!translucency_texture_ref_.empty()) {
-            textures->bindTexture(translucency_texture_ref_[0], TEX_TRANSLUCENCY);
+        if (!card) textures->bindTexture(normal_texture_ref_[0], TEX_NORMAL);
+        if (card || !translucency_texture_ref_.empty()) {
+            textures->bindTexture(card ? card_normals_ : translucency_texture_ref_[0], TEX_TRANSLUCENCY);
         }
         if (g_pbr_level || ofr->pbr_always) {
             shaders->SetUniformVec4("pbr_material", pbr_material_);
@@ -549,6 +565,9 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
             if (weight_map_ref_.valid()) {
                 textures->bindTexture(textures->getDetailColorArray(), 6);
                 textures->bindTexture(textures->getDetailNormalArray(), 7);
+            }
+            if (g_natural_level && g_pbr_level && ofr->rock) {
+                BindRockScan();
             }
         }
     }
@@ -614,7 +633,11 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     }
 
     if (hide_small) {  // (Overgrowth Online: DrawLimits, for envobject.vert's LOD_FADE)
-        shaders->SetUniformVec4("lod_range", ofr->crown_clusters > 0 ? vec4(0.0f) : vec4(ofr->draw_near, ofr->draw_far, lod_band, ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f));  // (a crown: it thins out instead, CrownPoint)
+        const float card_at = shadow ? -1.0f : CardAt();
+        if (card || (card_at > 0.0f && (ofr->draw_far <= 0.0f || ofr->draw_far >= card_at || ofr->card_until))) {
+            shaders->SetUniformVec4("lod_range", card ? vec4(card_at, 0.0f, lod_band, 0.0f) : vec4(ofr->crown_clusters > 0 ? 0.0f : ofr->draw_near, card_at, lod_band, 0.0f));
+        } else
+            shaders->SetUniformVec4("lod_range", ofr->crown_clusters > 0 ? vec4(0.0f) : vec4(ofr->draw_near, ofr->draw_far, lod_band, ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f));  // (a crown: it thins out instead, CrownPoint)
         shaders->SetUniformVec3("lod_eye", ActiveCameras::Get()->GetPos() + lod_shift);
         static int lod_frame = 0;
         static float lod_time = -1.0f;
@@ -633,7 +656,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         shaders->SetUniformVec4("wind_foot", WindFoot());
         shaders->SetUniformVec4("winter_leaf", Weather::WinterLeaf(ofr->color_map));
         // (a generated tree's crown: envobject.vert, CrownPoint)
-        const bool crown = hide_small && ofr->crown_clusters > 0 && model->crown_box[3] > 0.0f && crown_thins;
+        const bool crown = !card && hide_small && ofr->crown_clusters > 0 && model->crown_box[3] > 0.0f && crown_thins;
         shaders->SetUniformVec4("crown_lod", crown ? vec4(1.0f / ofr->crown_clusters, ofr->crown_share / 1.3f, ofr->crown_spread[0], ofr->crown_spread[1]) : vec4(0.0f));
         if (crown) {
             shaders->SetUniformVec4("crown_box", model->crown_box);
@@ -901,7 +924,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
 
     last_ofr_is_valid = ofr.valid();
     if (last_ofr_is_valid) {
-        last_ofr_shader_name = ofr->shader_name;
+        last_ofr_shader_name = shader_name;
     }
 }
 
@@ -1291,6 +1314,11 @@ void EnvObject::UpdateBoundingSphere() {
         const vec3 heart = transform_ * vec3(ofr->crown_heart[0], ofr->crown_heart[1], ofr->crown_heart[2]);
         sphere_radius_ += distance(sphere_center_, heart);
         sphere_center_ = heart;
+        if (!ofr->card.empty()) {
+            // (its card has the trunk too)
+            const vec3 middle = transform_ * vec3(ofr->card_place[0], ofr->card_place[1], ofr->card_place[2]);
+            sphere_radius_ = std::max(sphere_radius_, distance(middle, heart) + ofr->card_place[3] * fabsf(GetScale()[1]));
+        }
     }
     if (scenegraph_) scenegraph_->EnvChanged(this);
 }
@@ -1508,6 +1536,11 @@ bool EnvObject::Load(const std::string& type_file) {
                     ret = false;
                 }
             }
+            if (!ofr->card.empty()) {
+                card_color_ = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofr->card + "_c.tga", PX_SRGB, 0x0);
+                card_normals_ = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofr->card + "_n.tga");
+                card_shape_ = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofr->card + "_d.tga");
+            }
             PROFILER_LEAVE(g_profiler_ctx);
 
             if (ofr->shader_name == "cubemap") {
@@ -1605,6 +1638,7 @@ void EnvObject::LoadModel() {
             winding_flip = false;
         }
         gi_model_id_ = ofr->gi_model.empty() || winding_flip ? -1 : Models::Instance()->loadModel(ofr->gi_model, flags);
+        card_model_id_ = ofr->card.empty() || winding_flip ? -1 : Models::Instance()->loadModel(ofr->card + ".obj", _MDL_CENTER);
         if (old_model_id != -1 && old_model_id != model_id_) {
             if (scenegraph_) scenegraph_->EnvChanged(this, true);
             physics_recalc = true;

@@ -82,6 +82,7 @@
 #include <Editors/actors_editor.h>
 
 #include <MapGen/generated_arena.h>
+#include <Internal/mod_guard.h>
 #include <Internal/hardware_specs.h>
 #include <Internal/load_times.h>
 #include <Internal/config.h>
@@ -601,6 +602,7 @@ void Engine::Dispose() {
     DebugDraw::Instance()->Dispose();
     DisposeTextAtlases();
     ScriptFileCache::Instance()->Dispose();
+    ModGuard::Finished();
     sound.Dispose();
     ActiveCameras::Instance()->Dispose();
     Graphics::Instance()->Dispose();
@@ -1799,6 +1801,7 @@ void Engine::Update() {
     }
 #endif
 
+    ModGuard::Frame();
 #if ENABLE_STEAMWORKS
     {
         PROFILER_ZONE(g_profiler_ctx, "Steam update");
@@ -4073,11 +4076,39 @@ float last_shadow_update_time = 0.0f;
 
 static void UpdateShadowCascades(SceneGraph* scenegraph) {
     PROFILER_GPU_ZONE(g_profiler_ctx, "Draw shadow cascades");
-    bool update_all = false;
-    if (last_shadow_update_time > game_timer.game_time - 1.0f) {
-    } else {
-        update_all = true;
-        last_shadow_update_time = game_timer.game_time;
+    // Overgrowth Online: the near one every frame, the three far ones each once a second, and as soon as the sun has gone on so far that
+    // its shadows would be seen to jump (user 12-25: all three once a second, by a quarter of a degree of a short day). One of them a
+    // frame, all of them at once only when there are none yet or the light comes from elsewhere
+    static float drawn_at[NUM_SHADOW_CASCADES] = {};
+    static vec3 drawn_from[NUM_SHADOW_CASCADES];
+    static const float kSunGoes = 0.0004f;  // (radians: at a day of 24 minutes each of them eleven times a second. At 0.0009 the steps were seen, at 0.0002 a wood took 1 ms more)
+    bool redraw[NUM_SHADOW_CASCADES] = {true, false, false, false};
+    {
+        const bool traced = Raytrace::MaskReady();  // (the scene's shadows are rays: only what is in the air reads these)
+        const vec3 from = scenegraph->primary_light.pos;
+        const float now = game_timer.game_time;
+        int next = 0;
+        float most = 1.0f;
+        for (int i = 1; i < NUM_SHADOW_CASCADES; ++i) {
+            const float gone = distance(from, drawn_from[i]), old = now - drawn_at[i];
+            if (last_shadow_update_time <= 0.0f || g_single_pass_shadow_cascade || old < 0.0f || gone > 0.02f) {
+                redraw[i] = true;
+                continue;
+            }
+            const float due = std::max(old, traced ? 0.0f : gone / kSunGoes);
+            if (due >= most) {
+                most = due;
+                next = i;
+            }
+        }
+        redraw[next] = true;
+        for (int i = 1; i < NUM_SHADOW_CASCADES; ++i) {
+            if (redraw[i]) {
+                drawn_at[i] = now;
+                drawn_from[i] = from;
+            }
+        }
+        last_shadow_update_time = 1.0f;  // (Graphics sets it to 0 when the maps are made anew)
     }
     Graphics* graphics = Graphics::Instance();
     Camera* camera = ActiveCameras::Get();
@@ -4189,7 +4220,7 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
 
     ShadowCascadeParams shadow_params;
     for (int i = 0; i < NUM_SHADOW_CASCADES; ++i) {
-        if (i != 0 && !update_all) {
+        if (!redraw[i]) {
             continue;
         }
         PROFILER_GPU_ZONE(g_profiler_ctx, "Get shadow cascade params");
@@ -4284,7 +4315,7 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
             scenegraph->PreDrawCamera(game_timer.GetRenderTime());
         }
         for (int i = 0; i < NUM_SHADOW_CASCADES; ++i) {
-            if (i != 0 && !update_all) {
+            if (!redraw[i]) {
                 continue;
             }
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw shadow cascade");
@@ -5720,6 +5751,7 @@ void Engine::LoadLevelData(const Path& level_path) {
         return;
     }
 
+    Online::Instance()->NoteLevelFile(scenegraph_);  // (Overgrowth Online: the objects as the file has them, before a script moves any)
     AddLoadingText("Preloading assets...");
 
     PreloadAssets(level_path);
@@ -5787,6 +5819,7 @@ void Engine::ClearLoadedLevel() {
 
 void Engine::LoadLevel(Path queued_level) {
     VkFrame::Sync();
+    ModGuard::Loading();  // (Overgrowth Online: see OfferStartWithoutMods)
     GetAssetManager()->SetLoadWarningMode(false, "", "");
     LoadTimes::Get().Begin();
     Shaders::Instance()->level_path = queued_level;
@@ -6241,6 +6274,7 @@ void Engine::Initialize() {
     LoadConfigFile();
     AnimationRetargeter::Instance()->Load("Data/Animations/retarget.xml");
 
+    ModGuard::OfferStartWithoutMods();  // (Overgrowth Online: if the last start with mods didn't finish)
     ModLoading::Instance().Initialize();
     ModLoading::Instance().InitMods();
 
@@ -6335,7 +6369,7 @@ void Engine::Initialize() {
                 FormatString(save, kPathSize, "%ssavefile.sav%d", GetWritePath(CoreGameModID).c_str(), i);
             }
 
-            if (FileExists(save, kAbsPath)) {
+            if (SaveFile::Exists(save)) {
                 if (save_file_.ReadFromFile(save)) {
                     LOGI << "Successfully loaded v" << i << " save file" << std::endl;
                     break;

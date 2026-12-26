@@ -37,6 +37,7 @@
 #include <Graphics/Vulkan/vk_compile.h>
 #include <Graphics/Vulkan/vk_gl.h>
 
+#include <Internal/mod_guard.h>
 #include <Internal/common.h>
 #include <Internal/textfile.h>
 #include <Internal/datemodified.h>
@@ -227,10 +228,12 @@ struct SourceFiles {
     std::map<std::string, std::string> paths;  // ("": not there)
     std::map<std::string, std::shared_ptr<File> > files;
 
-    bool Find(const std::string &rel, std::string *abs) {
+    // (for: the shader's own file; a mod's gets the original's includes, mod_guard.h)
+    bool Find(const std::string &rel, const std::string &shader, std::string *abs) {
+        const std::string key = rel + (ModGuard::FromMod(shader) ? "|mod" : "");
         {
             std::lock_guard<std::mutex> hold(lock);
-            auto it = paths.find(rel);
+            auto it = paths.find(key);
             if (it != paths.end()) {
                 *abs = it->second;
                 return !abs->empty();
@@ -238,11 +241,11 @@ struct SourceFiles {
         }
         char buf[kPathSize];
         abs->clear();
-        if (FindFilePath(rel.c_str(), buf, kPathSize, kDataPaths | kModPaths, false) != -1) {
+        if (ModGuard::FindShaderInclude(rel.c_str(), shader, buf, kPathSize)) {
             *abs = buf;
         }
         std::lock_guard<std::mutex> hold(lock);
-        paths[rel] = *abs;
+        paths[key] = *abs;
         return !abs->empty();
     }
 
@@ -345,7 +348,7 @@ static bool Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
                         FormatString(rel_path, kPathSize, "%s%s", shader_dir_path.c_str(), pd.data.c_str());
                         if (files) {
                             std::string abs;
-                            if (!files->Find(rel_path, &abs)) {
+                            if (!files->Find(rel_path, shader->name, &abs)) {
                                 return false;
                             }
                             includes_rt = includes_rt || pd.data == "rt_reflect.glsl";
@@ -355,7 +358,7 @@ static bool Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
                             shader->include_modified.push_back(file->modified);
                             break;
                         }
-                        if (FindFilePath(rel_path, abs_path, kPathSize, kDataPaths | kModPaths) == -1) {
+                        if (!ModGuard::FindShaderInclude(rel_path, shader->name, abs_path, kPathSize)) {
                             FatalError("Error", "Could not find shader include file: %s", rel_path);
                         }
                         includes_rt = includes_rt || pd.data == "rt_reflect.glsl";
@@ -438,6 +441,10 @@ static bool Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
 
     for (const auto &definition : definitions) {
         AddShaderDefinition(&text, definition);
+        // Overgrowth Online: a far tree's card says its depth is never nearer than itself (tree_card.glsl): GLSL 4.2
+        if (definition == "CARD") {
+            version = version < 420 ? 420 : version;
+        }
     }
     // (Vulkan has both: the text as GL makes it, stage 5.5)
     if (UseVulkan() || GLAD_GL_ARB_sample_shading) {
@@ -550,7 +557,7 @@ static bool PrepareOne(const std::string &name, uint32_t flags, PreparedProgram 
                             ((t == _tess_eval || t == _tess_ctrl) && (flags & Shaders::kTesselation));
         paths[t] = GetShaderPath(short_name, g_prepare.shader_dir, t);
         if (wanted) {
-            files.Find(paths[t], &found[t]);
+            files.Find(paths[t], "", &found[t]);
         }
     }
     if (found[_vertex].empty() || found[_fragment].empty()) {
@@ -1371,6 +1378,7 @@ void Shaders::createProgram(int which_program) {
     program.tex_uniform[41] = glGetUniformLocation(program.gl_program, "tex41");
     program.tex_uniform[42] = glGetUniformLocation(program.gl_program, "tex42");
     program.tex_uniform[43] = glGetUniformLocation(program.gl_program, "tex43");
+    program.tex_uniform[44] = glGetUniformLocation(program.gl_program, "tex44");
     // Overgrowth Online (GL 4.6 stage 2.1): sampler "texN" reads texture unit N,
     // set once here (Textures::bindTexture set it on every bind before)
     program.sampler_units.clear();

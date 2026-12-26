@@ -85,8 +85,16 @@ class ObjectFile : public AssetInfo {
     float crown_by[4];      // how much larger they are across and up, how far in they were pulled across and up (tree_baker.cpp, grown)
     float crown_heart[3];   // the crown's middle in this model
     float crown_spread[2];  // how wide a cluster is to how wide the crown is, squared: across, up
+    // <Card at="280" x="" y="" z="" radius="" r="" g="" b="">Data/Models/Forest/fir_tree_card</Card>: from there on one card is drawn for all of a
+    // tree (MapGen/card_baker.h). Without a name: this is one of the parts it takes over from. Below 0: no card
+    float card_at;
+    bool card_until;       // until="1": this part goes on to there, though its range ends before
+    std::string card;      // <card>.obj, <card>_c.tga, <card>_n.tga, <card>_d.tga
+    vec4 card_place;       // its middle in this model's space, how far it goes
+    vec3 card_through;     // the light the leaves let by, to their own colour
     vec4 wind_foot;  // Overgrowth Online: where the plant it is, or is of, stands and how tall it is (Weather::Foot; w 0: not known yet, or no plant)
     bool sways;      // (the wood of a generated tree: #SWAYS)
+    bool rock;       // (a rock or a cliff: #ROCK, pbr_material.h's IsRock)
     ModID modsource_;
 
     TextureAssetRef color_map_texture;

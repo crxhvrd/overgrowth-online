@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "syncedanimation.h"
 
+#include <XML/xml_helper.h>
 #include <Internal/timer.h>
 #include <Internal/filesystem.h>
 #include <Internal/error.h>
@@ -319,25 +320,25 @@ int SyncedAnimationGroup::Load(const std::string& rel_path, uint32_t load_flags)
     TiXmlHandle hDoc(&doc);
     TiXmlHandle hRoot = hDoc.FirstChildElement();
     TiXmlElement* coord_label_element = hRoot.FirstChild("CoordLabel").Element();
-    coord_label = coord_label_element->GetText();
+    coord_label = coord_label_element ? OrEmpty(coord_label_element->GetText()) : "";
 
     TiXmlElement* overshoot_element = hRoot.FirstChild("Overshoot").Element();
-    if (overshoot_element && !strcmp(overshoot_element->GetText(), "true")) {
+    if (overshoot_element && !strcmp(OrEmpty(overshoot_element->GetText()), "true")) {
         overshoot = true;
     }
     TiXmlElement* in_air_element = hRoot.FirstChild("InAir").Element();
-    if (in_air_element && !strcmp(in_air_element->GetText(), "true")) {
+    if (in_air_element && !strcmp(OrEmpty(in_air_element->GetText()), "true")) {
         in_air = true;
     }
 
     TiXmlElement* animation_element = hRoot.FirstChild("Animations").FirstChild().Element();
     while (animation_element != NULL) {
-        std::string anim_path = animation_element->Attribute("path");
+        std::string anim_path = OrEmpty(animation_element->Attribute("path"));
         float weight_coord = 0.0f;
         animation_element->QueryFloatAttribute("coord", &weight_coord);
         std::string time_coord_label;
         if (animation_element->Attribute("time_coord_label")) {
-            time_coord_label = animation_element->Attribute("time_coord_label");
+            time_coord_label = OrEmpty(animation_element->Attribute("time_coord_label"));
         }
         float ground_speed = 0.0f;
         if (animation_element->QueryFloatAttribute("ground_speed", &ground_speed) == TIXML_NO_ATTRIBUTE) {

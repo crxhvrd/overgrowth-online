@@ -176,9 +176,10 @@ static std::string FriendField(const char *text);  // (below)
 
 // The end of a listed game's row: its mods (oo_modlist), and what stands between
 // this player and them (see OnlineUtility::CompareMods; fields of names joined by '|')
-static std::string ModFields(const char *list, const std::vector<OnlineUtility::LocalMod> &mine) {
+static std::string ModFields(const char *list, const std::vector<OnlineUtility::LocalMod> &mine, const std::string &marks) {
     OnlineUtility::ModDifference difference = OnlineUtility::CompareMods(list, mine);
-    return difference.theirs + "\t" + difference.install + "\t" + difference.enable + "\t" + difference.disable;
+    return difference.theirs + "\t" + difference.install + "\t" + difference.enable + "\t" + difference.disable + "\t" + marks + "\t" +
+           difference.update + "\t" + difference.pages;
 }
 
 bool SteamworksMatchmaking::WantPublic() {
@@ -258,7 +259,7 @@ std::string SteamworksMatchmaking::PublicGames(const std::string &mods) {
         rows += "\n" + std::to_string(id) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_host")) + "\t" +
                 FriendField(mm->GetLobbyData(lobby, "oo_game")) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_players")) + "\t" +
                 FriendField(mm->GetLobbyData(lobby, "oo_version")) + "\t" + (their_mods.empty() ? "" : (their_mods == mods ? "same" : "other")) +
-                "\t" + std::to_string(ping) + "\t" + ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_marks"));
+                "\t" + std::to_string(ping) + "\t" + ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine, FriendField(mm->GetLobbyData(lobby, "oo_marks")));
     }
     return rows;
 }
@@ -327,7 +328,7 @@ std::string SteamworksMatchmaking::FriendGames(const std::string &mods) {
             }
             version = FriendField(mm->GetLobbyData(lobby, "oo_version"));
             if (!version.empty()) {
-                mod_fields = ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine) + "\t" + FriendField(mm->GetLobbyData(lobby, "oo_marks"));
+                mod_fields = ModFields(mm->GetLobbyData(lobby, "oo_modlist"), mine, FriendField(mm->GetLobbyData(lobby, "oo_marks")));
             }
         }
 
@@ -464,6 +465,18 @@ void SteamworksMatchmaking::OnLobbyEnter(LobbyEnter_t *data) {
 
         // Overgrowth Online: connect to the lobby's owner through Steam (P2P);
         // the session is that connection, the lobby is done
+        // (other mods: the host would turn us away; say which, while the lobby is here to ask)
+        const std::string their_mods = SteamMatchmaking()->GetLobbyData(data->m_ulSteamIDLobby, "oo_mods");
+        const std::string their_version = SteamMatchmaking()->GetLobbyData(data->m_ulSteamIDLobby, "oo_version");
+        if (!their_mods.empty() && their_mods != OnlineUtility::GetActiveModsDigest() && their_version == OnlineUtility::GetOvergrowthOnlineVersion()) {
+            const std::string why = OnlineUtility::Explain(OnlineUtility::CompareMods(
+                SteamMatchmaking()->GetLobbyData(data->m_ulSteamIDLobby, "oo_modlist"), OnlineUtility::GetLocalMods()));
+            if (!why.empty()) {
+                LeaveLobby(data->m_ulSteamIDLobby);
+                Engine::Instance()->QueueErrorMessage("Different mods", "Everyone in a game needs the same mods on.\n\n" + why);
+                return;
+            }
+        }
         online->lobby.Access("join", 0, SteamMatchmaking()->GetLobbyData(data->m_ulSteamIDLobby, "oo_invite"));
         CSteamID lobbyHost = SteamMatchmaking()->GetLobbyOwner(data->m_ulSteamIDLobby);
         LOGI << "Steam: joining the session of " << lobbyHost.ConvertToUint64() << std::endl;

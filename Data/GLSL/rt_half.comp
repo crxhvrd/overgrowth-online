@@ -1,0 +1,62 @@
+// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
+// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
+// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+//
+// The inputs of NVIDIA's REBLUR for the soft light at half size (VkNrd's kHalfLight): each small pixel takes the view depth, the normal and
+// the motion of the pixel it stands for (rt_half.glsl) from the shadows' set, and the light and the occlusion traced from there.
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const uint kAo = 2u, kGi = 8u;
+
+layout(set = 0, binding = 0, rgba32f) uniform readonly image2D half_raw;  // r which pixel of its four, g its depth, b the occlusion
+layout(set = 0, binding = 1, r32f) uniform readonly image2D full_view_z;
+layout(set = 0, binding = 2, rgb10_a2) uniform readonly image2D full_normal;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D full_motion;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D gi_raw;  // rt_gi.comp's: radiance, hit distance
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D gi_dir;  // ... the ray's direction
+layout(set = 0, binding = 6, r32f) uniform writeonly image2D out_view_z;
+layout(set = 0, binding = 7, rgb10_a2) uniform writeonly image2D out_normal;
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D out_motion;
+layout(set = 0, binding = 9, r16f) uniform writeonly image2D out_ao;
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D out_sh0;
+layout(set = 0, binding = 11, rgba16f) uniform writeonly image2D out_sh1;
+
+layout(push_constant) uniform Params {
+    uvec4 info;  // the scene's width and height, the signals (kAo, kGi)
+} pc;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.info.xy);
+    if (any(greaterThanEqual(q, (size + 1) / 2))) {
+        return;
+    }
+    vec4 raw = imageLoad(half_raw, q);
+    int which = int(raw.r + 0.5);
+    ivec2 p = min(2 * q + ivec2(which & 1, which >> 1), size - 1);
+    float view_z = imageLoad(full_view_z, p).r;
+    imageStore(out_view_z, q, vec4(view_z));
+    imageStore(out_normal, q, imageLoad(full_normal, p));
+    imageStore(out_motion, q, imageLoad(full_motion, p));
+    if ((pc.info.z & kAo) != 0u) {
+        imageStore(out_ao, q, vec4(raw.g > 0.0 ? raw.b : 1.0));
+    }
+    if ((pc.info.z & kGi) != 0u) {
+        vec4 sh0 = vec4(0.0), sh1 = vec4(0.0);
+        if (raw.g > 0.0) {
+            // (REBLUR_FrontEnd_PackSh, as rt_nrd.comp's PrepareGi)
+            vec4 g = imageLoad(gi_raw, q);
+            vec3 radiance = clamp(g.rgb, vec3(0.0), vec3(65504.0));
+            radiance = any(isnan(radiance)) || any(isinf(radiance)) ? vec3(0.0) : radiance;
+            vec3 dir = clamp(imageLoad(gi_dir, q).xyz, vec3(-1.0), vec3(1.0));
+            dir = any(isnan(dir)) ? vec3(0.0) : dir;
+            sh0 = vec4(dot(radiance, vec3(0.25, 0.5, 0.25)), dot(radiance, vec3(0.5, 0.0, -0.5)), dot(radiance, vec3(-0.25, 0.5, -0.25)),
+                       clamp(g.a / (3.0 + abs(view_z) * 0.1), 0.0, 1.0));
+            sh1 = vec4(dir * sh0.x, 0.0);
+        }
+        imageStore(out_sh0, q, sh0);
+        imageStore(out_sh1, q, sh1);
+    }
+}

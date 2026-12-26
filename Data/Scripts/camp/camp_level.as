@@ -989,6 +989,58 @@ void CommitCard(JSONValue card) {
 TextBox preset_name;
 array<string> build_files;
 array<string> build_titles;
+array<string> mod_files;
+array<string> mod_titles;
+const uint kSourcesShown = 5;
+
+// (some mods name their levels from Data/Levels/ on, the game's campaigns from inside it)
+string LevelFile(ModLevel &in lvl) {
+    string path = lvl.GetPath();
+    return path.findFirst("Data/Levels/") == 0 ? path : "Data/Levels/" + path;
+}
+
+// The levels of the mods that are on (a guest has the same mods), played as co-op: the
+// single ones, and those of campaigns that the picker has no place for or can't run
+void ModFiles() {
+    mod_files.resize(0);
+    mod_titles.resize(0);
+    array<ModID>@ mods = GetActiveModSids();
+    for(uint i = 0; i < mods.length(); ++i) {
+        if(ModIsCore(mods[i])) {
+            continue;
+        }
+        array<ModLevel>@ levels = ModGetSingleLevels(mods[i]);
+        for(uint j = 0; j < levels.length(); ++j) {
+            mod_files.insertLast(LevelFile(levels[j]));
+            mod_titles.insertLast(levels[j].GetTitle());
+        }
+        array<Campaign>@ camps = ModGetCampaigns(mods[i]);
+        array<Campaign>@ sources = Sources();
+        for(uint k = 0; k < camps.length(); ++k) {
+            bool shown = false;
+            for(uint s = 0; s < sources.length() && s < kSourcesShown; ++s) {
+                if(sources[s].GetID() == camps[k].GetID()) shown = true;
+            }
+            array<ModLevel>@ stages = camps[k].GetLevels();
+            for(uint j = 0; j < stages.length() && !shown; ++j) {
+                mod_files.insertLast(LevelFile(stages[j]));
+                mod_titles.insertLast(stages[j].GetTitle());
+            }
+        }
+    }
+}
+
+void ModCard(int index, JSONValue current) {
+    if(mod_files.length() == 0) ModFiles();
+    if(index < 0 || index >= int(mod_files.length())) return;
+    JSONValue card = MapCard(current, "story");
+    card["campaign"] = JSONValue("");
+    card["level_id"] = JSONValue("");
+    card["level"] = JSONValue(mod_files[index]);
+    card["title"] = JSONValue("Mod: " + mod_titles[index]);
+    card["thumb"] = JSONValue("Textures/ui/menus/main/custom_level_thumbnail.jpg");
+    CommitCard(card);
+}
 
 // "Data/Levels/autosave/red_hills_autosave.xml" -> "red_hills_autosave"
 string LevelFileTitle(const string &in path) {
@@ -1012,7 +1064,7 @@ void BuildFiles() {
     for(uint i = 0; i < mods.length(); ++i) {
         array<ModLevel>@ levels = ModGetSingleLevels(mods[i]);
         for(uint j = 0; j < levels.length(); ++j) {
-            build_files.insertLast("Data/Levels/" + levels[j].GetPath());
+            build_files.insertLast(LevelFile(levels[j]));
             build_titles.insertLast(levels[j].GetTitle());
         }
     }
@@ -1020,7 +1072,7 @@ void BuildFiles() {
     for(uint i = 0; i < all.length(); ++i) {
         array<ModLevel>@ levels = all[i].GetLevels();
         for(uint j = 0; j < levels.length(); ++j) {
-            build_files.insertLast("Data/Levels/" + levels[j].GetPath());
+            build_files.insertLast(LevelFile(levels[j]));
             build_titles.insertLast(levels[j].GetTitle());
         }
     }
@@ -1255,15 +1307,15 @@ void ChoiceList(float W, bool presets) {
         root.addFloatingElement(field, "preset_text", at + vec2(450, 30), 6);
         Button("Save preset", "preset_save", at + vec2(1020, 25), 475, Lobby()["card"]["mode"].asString() != "");
     } else {
-        names = build_titles;
-        Text("Build a level", board_head_font, at + vec2(60,35));
+        names = picker == "mod_levels" ? mod_titles : build_titles;
+        Text(picker == "mod_levels" ? "Mods' levels" : "Build a level", board_head_font, at + vec2(60,35));
     }
     int pages = max(1, (int(names.size())+11)/12);
     picker_page = max(0, min(picker_page, pages - 1));
     for(int i = 0; i < 12; ++i) {
         int k = picker_page*12 + i;
         if(k >= int(names.size())) break;
-        Button(CampShort(names[k], 23), (presets ? "preset_load " : "build_file ") + k, at + vec2(55 + (i%2)*775, 150 + (i/2)*110), 700);
+        Button(CampShort(names[k], 23), (presets ? "preset_load " : picker == "mod_levels" ? "mod_level " : "build_file ") + k, at + vec2(55 + (i%2)*775, 150 + (i/2)*110), 700);
     }
     Button("Prev", "pick_page -1", at + vec2(55, 835), 150, picker_page > 0);
     Text((picker_page+1) + " / " + pages, board_text_font, at + vec2(240, 850));
@@ -1528,7 +1580,7 @@ void BuildBoard() {
     }
     if(picker == "rules" && state == "camp") { RulesPanel(W, lobby); return; }
     if(picker == "weapons" && Online_LobbyIsHost() && state == "camp") { WeaponsPanel(W, lobby["card"]); return; }
-    if((picker == "build" || picker == "presets") && state == "camp") { ChoiceList(W, picker == "presets"); return; }
+    if((picker == "build" || picker == "mod_levels" || picker == "presets") && state == "camp") { ChoiceList(W, picker == "presets"); return; }
     if(picker != "" && Online_LobbyIsHost() && state == "camp") {
         BuildPicker(W, H);
         return;
@@ -1668,11 +1720,13 @@ void BuildPicker(float W, float H) {
     Panel(at, size, vec4(0.03f, 0.03f, 0.04f, 0.96f));
     array<Campaign>@ sources = Sources();
     Text("Choose the expedition", board_head_font, at + vec2(50.0f, 30.0f), 7);
-    for(uint i = 0; i < sources.length() && i < 10; ++i) {
+    for(uint i = 0; i < sources.length() && i < kSourcesShown; ++i) {
         string label = sources[i].GetID() == "com-wolfire-arena" ? "Arena (PvP)" : sources[i].GetTitle();
         Button(label, "pick_source " + sources[i].GetID(), at + vec2(40.0f, 120.0f + 95.0f * float(i)), 470.0f);
     }
     Button("Build a level", "build_files", at + vec2(40, size.y - 100), 470);
+    ModFiles();
+    if(mod_files.length() > 0) Button("Mods' levels", "mod_levels", at + vec2(40, size.y - 385), 470);
     Button("Generated arena", "pick_generated", at + vec2(40, size.y - 195), 470);
     Button("Generated landscape", "pick_landscape", at + vec2(40, size.y - 290), 470);
     if(picker != "sources") {
@@ -1828,6 +1882,14 @@ void HandleMessage(IMMessage@ message) {
         picker = "build";
         picker_page = 0;
         ui_dirty = true;
+    } else if(name == "mod_levels") {
+        ModFiles();
+        picker = "mod_levels";
+        picker_page = 0;
+        ui_dirty = true;
+    } else if(name == "mod_level") {
+        ModCard(atoi(parts[1]), card);
+        picker = "";
     } else if(name == "build_file") {
         BuildCard(atoi(parts[1]), card);
         picker = "";

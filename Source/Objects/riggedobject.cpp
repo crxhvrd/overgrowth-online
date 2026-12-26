@@ -75,6 +75,7 @@
 #include <Internal/memwrite.h>
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
+#include <Internal/config.h>
 #include <Internal/common.h>
 #include <Internal/filesystem.h>
 
@@ -117,6 +118,7 @@ extern AnimationConfig animation_config;
 extern bool g_simple_shadows;
 extern bool g_level_shadows;
 extern char* global_shader_suffix;
+extern Config config;
 extern bool g_no_decals;
 extern bool g_no_reflection_capture;
 extern bool g_character_decals_enabled;
@@ -799,6 +801,11 @@ void RiggedObject::ClientBeforeDraw() {
     }
 }
 
+// Overgrowth Online: config `fur`
+static bool FurDrawn() {
+    return !config.HasKey("fur") || config["fur"].toNumber<bool>();
+}
+
 void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawType type) {
     PROFILER_RANGE_IF(rig_sample, "Rig draw CPU", 64, MorphJobsEnabled());
     if (g_debug_runtime_disable_rigged_object_draw) {
@@ -847,6 +854,16 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
 
     int the_shader = shaders->returnProgram(shader_str[0]);
 
+    // Overgrowth Online: how many layers of fur follow
+    float fur_grown = 1.0f;
+    int fur_layers = 0, fur_bones_at = 0;
+    if (type == Object::kFullDraw && fur_coat.Grows() && FurDrawn()) {
+        const float high = (float)(graphics->viewport_dim[3] - graphics->viewport_dim[1]);
+        const float away = std::max(0.2f, distance(GetAvgPosition(), cam->GetPos()));
+        fur_layers = fur_coat.Layers(high / (2.0f * tanf(cam->GetFOV() * 0.5f * (float)M_PI / 180.0f) * away), &fur_grown);
+    }
+    std::function<void()> pose_uniforms = [] {};  // (the fur's programs want them too)
+
     if (the_shader != -1) {
         shaders->setProgram(the_shader);
 
@@ -874,6 +891,17 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             if (type == Object::kFullDraw) {
                 shaders->SetUniformInt("touch_base", (int)((a.offset + bytes) / 16));
             }
+            int prev_at = -1;
+            if (fur_layers > 0) {
+                fur_coat.Swing(bones, game_timer.GetRenderTime());
+                const std::vector<vec4>& swung = fur_coat.Pushed();
+                FrameRing::Allocation f = FrameRing::Allocate(swung.size() * 2 * sizeof(vec4), 16);
+                for (size_t i = 0; i < swung.size(); ++i) {
+                    ((vec4*)f.ptr)[i * 2] = swung[i];
+                    ((vec4*)f.ptr)[i * 2 + 1] = vec4(Weather::Soaked(char_id, i), 0.0f, 0.0f, 0.0f);
+                }
+                fur_bones_at = (int)(f.offset / 16);
+            }
 
             if (temporal_motion) {
                 // Overgrowth Online (TAA): last frame's bones beside them, the ones this
@@ -894,7 +922,21 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
                 shaders->SetUniformInt("prev_bone_base", (int)(p.offset / 16));
                 shaders->SetUniformMat4("taa_view_proj", Temporal::ViewProj());
                 shaders->SetUniformMat4("taa_prev_view_proj", Temporal::PrevViewProj());
+                prev_at = (int)(p.offset / 16);
             }
+            const int bones_at = (int)(a.offset / 16), touched_at = (int)((a.offset + bytes) / 16);
+            pose_uniforms = [=, &proj_view_matrix] {
+                shaders->SetUniformMat4("mvp", proj_view_matrix);
+                shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
+                shaders->SetUniformInt("bone_base", bones_at);
+                shaders->SetUniformInt("touch_base", touched_at);
+                if (prev_at != -1) {
+                    shaders->SetUniformInt("prev_bone_base", prev_at);
+                    shaders->SetUniformMat4("taa_view_proj", Temporal::ViewProj());
+                    shaders->SetUniformMat4("taa_prev_view_proj", Temporal::PrevViewProj());
+                }
+                fur_coat.SetShells(shaders, fur_layers, fur_grown, fur_bones_at);
+            };
         }
 
         CHECK_GL_ERROR();
@@ -908,7 +950,7 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
         Model* model = &Models::Instance()->GetModel(model_id[lod_level]);
         graphics->DebugTracePrint(model->path.c_str());
         textures->bindBlankTexture(7);
-        if (type == RiggedObject::kFullDraw) {
+        auto light_uniforms = [&](int the_shader) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Set up full draw state");
             if (blood_surface.blood_tex_mipmap_dirty) {
                 Textures::Instance()->GenerateMipmap(blood_surface.blood_tex);
@@ -1047,6 +1089,9 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             }
             textures->bindTexture(graphics->screen_color_tex, 17);
             textures->bindTexture(graphics->screen_depth_tex, 18);
+        };
+        if (type == RiggedObject::kFullDraw) {
+            light_uniforms(the_shader);
         }
 
         if (need_vbo_update[lod_level]) {
@@ -1134,6 +1179,32 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
         }
 
         DrawModel(model, lod_level);
+
+        if (fur_layers > 0 && fur_bones_at != 0 && fur_coat.Corners(lod_level) > 0) {
+            PROFILER_GPU_ZONE(g_profiler_ctx, "Fur");
+            // (its depth: what the hairs cut out of the layers; then its colour, once a pixel)
+            const std::string body = ofc->shader_name + " #GPU_SKINNING #FUR_SHELL ";
+            const int depth_shader = shaders->returnProgram(body + "#DEPTH_ONLY");
+            const int fur_shader = shaders->returnProgram(body + (temporal_motion ? Temporal::MotionSuffix(global_shader_suffix) : std::string(global_shader_suffix)));
+            if (depth_shader != -1 && fur_shader != -1) {
+                shaders->setProgram(depth_shader);
+                pose_uniforms();
+                textures->bindTexture(fur_coat.Outlines(), 7);
+                graphics->setColorMask(false, false, false, false);
+                DrawModel(model, lod_level, fur_layers);
+                graphics->setColorMask(true, true, true, true);
+                graphics->setDepthFunc(GL_EQUAL);
+                graphics->setDepthWrite(false);
+                shaders->setProgram(fur_shader);
+                pose_uniforms();
+                light_uniforms(fur_shader);
+                textures->bindTexture(fur_coat.Outlines(), 7);
+                DrawModel(model, lod_level, fur_layers);
+                graphics->setDepthFunc(GL_LEQUAL);
+                graphics->setDepthWrite(true);
+                textures->bindBlankTexture(7);
+            }
+        }
     }
 
     if (_draw_animation_bones_xray) {
@@ -2103,6 +2174,12 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
         fur_model_id = mi->loadModel(fur_path.c_str(), use_tangent ? _MDL_USE_TANGENT : 0);
         CreateFurModel(model_id[0], fur_model_id);
     }
+    fur_coat.Find(ofc->model_name, ofc->color_map, ofc->palette_map_path, ofc->palette_label);
+    for (int i = 0; i < std::min((int)kLodLevels, (int)FurCoat::kLods); ++i) {
+        if (model_id[i] != -1) {
+            fur_coat.Comb(Models::Instance()->GetModel(model_id[i]), i, skeleton_);
+        }
+    }
 
     Textures::Instance()->setWrap(GL_REPEAT, GL_CLAMP_TO_EDGE);
     fur_tex = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>("Data/Textures/fur_fin.tga");
@@ -2531,8 +2608,8 @@ enum {
     kRABoneIds,
     kRABoneWeights,
     kRAMorphOffsets,
-    kRAMatA,
-    kRAMatB,
+    kRAFurUp,   // (the fur's layers alone: FurCoat)
+    kRAFurLie,
     kRAMatC,
     kRAMorphTexOffset,
     kRAFurTexCoord,
@@ -2545,7 +2622,7 @@ static VertexLayout& RiggedLayout() {
     static VertexLayout layout;
     if (layout.Count() == 0) {
         const char* names[kRACount] = {"vertex_attrib", "tangent_attrib", "bitangent_attrib", "normal_attrib", "tex_coord_attrib",
-                                       "bone_ids", "bone_weights", "morph_offsets", "transform_mat_column_a", "transform_mat_column_b",
+                                       "bone_ids", "bone_weights", "morph_offsets", "fur_up_attrib", "fur_lie_attrib",
                                        "transform_mat_column_c", "morph_tex_offset_attrib", "fur_tex_coord_attrib", "vel_attrib"};
         for (int i = 0; i < kRACount; ++i) {
             layout.Add(names[i], i, kRASizes[i]);
@@ -2554,7 +2631,7 @@ static VertexLayout& RiggedLayout() {
     return layout;
 }
 
-void RiggedObject::DrawModel(Model* model, int lod_level) {
+void RiggedObject::DrawModel(Model* model, int lod_level, int fur_layers) {
     PROFILER_ZONE(g_profiler_ctx, "RiggedObject::DrawModel()");
     Graphics* graphics = Graphics::Instance();
     Shaders* shaders = Shaders::Instance();
@@ -2605,6 +2682,15 @@ void RiggedObject::DrawModel(Model* model, int lod_level) {
     use_ring(kRAMorphTexOffset, *tex_transform_vbo[lod_level]);
     use_vbo(kRAFurTexCoord, model->VBO_tex_coords);
     use_ring(kRAVel, vel_vbo);
+    if (fur_layers > 0) {
+        use_vbo(kRAFurUp, fur_coat.Up(lod_level));
+        use_vbo(kRAFurLie, fur_coat.Lie(lod_level));
+        graphics->BeginVertexLayout(RiggedLayout(), shader, enabled, buffers, offsets, strides, fur_coat.Faces(lod_level).id());
+        graphics->DrawElementsInstanced(GL_TRIANGLES, fur_coat.Corners(lod_level), GL_UNSIGNED_INT, 0, fur_layers);
+        graphics->EndVertexLayout();
+        graphics->ResetVertexAttribArrays();
+        return;
+    }
 
     graphics->BeginVertexLayout(RiggedLayout(), shader, enabled, buffers, offsets, strides, model->VBO_faces.id());
     GL_PERF_START();
@@ -2615,7 +2701,7 @@ void RiggedObject::DrawModel(Model* model, int lod_level) {
     graphics->EndVertexLayout();
     CHECK_GL_ERROR();
 
-    if (lod_level == 0 && !fur_model.faces.empty() && !graphics->drawing_shadow) {
+    if (lod_level == 0 && !fur_model.faces.empty() && !graphics->drawing_shadow && !(fur_coat.Grows() && FurDrawn())) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw fur");
         CHECK_GL_ERROR();
         Textures::Instance()->bindTexture(fur_tex, 7);
@@ -5028,6 +5114,9 @@ void RiggedObject::GetShaderNames(std::map<std::string, int>& shaders) {
     char* shader_str[2] = {buf[0], buf[1]};
     FormatString(shader_str[0], kShaderStrSize, "%s #GPU_SKINNING", ofc->shader_name.c_str());
     shaders[shader_str[0]] = SceneGraph::kPreloadTypeAll;
+    if (fur_coat.Grows()) {
+        shaders[ofc->shader_name + " #GPU_SKINNING #FUR_SHELL"] = SceneGraph::kFullDraw;
+    }
     shaders[water_cube] = 0;
     shaders[water_cube_expand] = 0;
 

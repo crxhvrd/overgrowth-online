@@ -412,6 +412,12 @@ class Graphics {
     TextureRef screen_rr_albedo_tex, screen_rr_specular_tex, screen_rr_normal_tex;
     bool rr_guides = false;
     bool old_rr_guides = false;
+    // Overgrowth Online (RT): the thin G-buffer (mirror_pass.h), the scene target's fourth and fifth: a normal and roughness,
+    // how much of a reflection is seen (its root) and how open it is around
+    TextureRef screen_mirror_normal_tex, screen_mirror_share_tex;
+    bool mirror_guides = false;
+    bool old_mirror_guides = false;
+    int opaque_draw_count = 1;  // (what SceneGraph::Draw has the solid things write: the guides too, or the colour alone)
     // Overgrowth Online (DLSS): an upscaler draws the scene at scene_dims (its targets
     // above) and brings it up to render_dims into post_color_tex, where the post effects
     // start; without one they're the same and the post effects start from screen_color_tex

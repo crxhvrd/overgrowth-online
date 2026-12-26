@@ -43,13 +43,38 @@ void DeleteGeneratedArenas() {
     }
 }
 
+// The far trees' pictures (card_baker.h): once the game has its own compressed copy of one, whole, the picture itself (8 MB each, 27 of them)
+// goes. False: one is there in neither form
+static bool SlimCards(const std::string& folder) {
+    std::error_code e;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(std::filesystem::u8path(folder), e)) {
+        const std::string name = entry.path().filename().u8string();
+        if (name.size() < 9 || name.compare(name.size() - 9, 9, "_card.obj") != 0) {
+            continue;
+        }
+        for (const char* kind : {"_c.tga", "_n.tga", "_d.tga"}) {
+            const std::string picture = folder + "/" + name.substr(0, name.size() - 4) + kind;
+            std::error_code no_picture, no_copy;
+            const uintmax_t size = std::filesystem::file_size(std::filesystem::u8path(picture), no_picture);
+            const uintmax_t copy = std::filesystem::file_size(std::filesystem::u8path(picture + "_converted.dds"), no_copy);
+            if (no_picture && no_copy) {
+                return false;
+            }
+            if (!no_picture && !no_copy && copy * 3 >= size) {  // (DXT5 with its smaller levels: a third)
+                std::filesystem::remove(std::filesystem::u8path(picture), no_picture);
+            }
+        }
+    }
+    return !e;
+}
+
 std::string EnsureForestTrees() {
-    static const char* kVersion = "11";  // (change it with tree_baker.cpp or plant_baker.cpp: players' trees are then made again)
+    static const char* kVersion = "13";  // (change it with tree_baker.cpp or plant_baker.cpp: players' trees are then made again)
     const std::string write = GetWritePath(CoreGameModID), list = write + "Data/Objects/Forest/trees.json", stamp = write + "Data/Objects/Forest/version.txt";
     std::string have;
     std::ifstream(std::filesystem::u8path(stamp)) >> have;
     std::error_code e;
-    if (have == kVersion && std::filesystem::exists(std::filesystem::u8path(list), e)) {
+    if (have == kVersion && std::filesystem::exists(std::filesystem::u8path(list), e) && SlimCards(write + "Data/Models/Forest")) {
         return list;
     }
     const std::string one = "Data/Objects/Plants/Trees/prefabs/elm_small.xml";
@@ -84,7 +109,7 @@ std::string EnsureForestTrees() {
             std::filesystem::copy_file(std::filesystem::u8path(flower), std::filesystem::u8path(write + "Data/Objects/Forest/flower_" + colour + ".xml"), std::filesystem::copy_options::overwrite_existing, e);
         }
     }
-    if (trees.empty() || !mapgen::bake_plants(game, write, &problem) || !mapgen::write_tree_list(trees, list)) {
+    if (trees.empty() || !mapgen::bake_plants(game, write, &problem) || !mapgen::bake_logs(game, write, &problem) || !mapgen::write_tree_list(trees, list)) {
         LOGE << "Forest trees: " << (problem.empty() ? "could not write them" : problem) << std::endl;
         return "";
     }

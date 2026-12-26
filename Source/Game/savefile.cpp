@@ -33,6 +33,7 @@
 #include <Utility/assert.h>
 #include <Logging/logdata.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -78,12 +79,16 @@ bool WriteString(FileDescriptor *fd, const std::string *val) {
 // Load file 'path' into head at pointer 'mem'
 // Allocates memory, mem must be freed by caller if successful
 // Returns true on success, false on error
-bool LoadFileIntoRAM(void *&mem, const std::string &abs_path) {
+bool LoadFileIntoRAM(void *&mem, int *size, const std::string &abs_path) {
     DiskFileDescriptor file;
     if (!file.Open(abs_path, "rb")) {
         return false;
     }
     int file_size = file.GetSize();
+    if (file_size <= 0) {
+        return false;
+    }
+    *size = file_size;
 
     mem = OG_MALLOC(file_size);
     if (!mem) {
@@ -98,6 +103,9 @@ bool LoadFileIntoRAM(void *&mem, const std::string &abs_path) {
 }
 std::string GetTemporaryPath(const std::string &filepath_) {
     return filepath_ + "_temp";
+}
+std::string GetBackupPath(const std::string &filepath_) {
+    return filepath_ + "_backup";
 }
 }  // namespace
 
@@ -161,9 +169,9 @@ void SaveFile::Clear() {
     loaded_version = 0;
 }
 
-bool SaveFile::LoadFromRAM(void *mem) {
+bool SaveFile::LoadFromRAM(void *mem, int size) {
     Clear();
-    MemReadFileDescriptor file(mem);
+    MemReadFileDescriptor file(mem, size);
     {
         std::string marker;
         marker.resize(strlen(kOvergrowthSaveMarker));
@@ -329,18 +337,38 @@ bool SaveFile::SerializeToRAM(std::vector<uint8_t> *mem_ptr) {
 
 bool SaveFile::ReadFromFile(const std::string &abs_path) {
     filepath_ = abs_path;
-    void *file_mem;
-    if (!LoadFileIntoRAM(file_mem, abs_path)) {
-        if (!LoadFileIntoRAM(file_mem, GetTemporaryPath(abs_path))) {
-            return false;
+    const std::string backup = GetBackupPath(abs_path);
+    for (const std::string &path : {abs_path, GetTemporaryPath(abs_path), backup}) {
+        if (fileexists(path.c_str()) != 0) {
+            continue;
         }
+        void *file_mem;
+        int size = 0;
+        bool loaded = false;
+        if (LoadFileIntoRAM(file_mem, &size, path)) {
+            loaded = LoadFromRAM(file_mem, size);
+            OG_FREE(file_mem);
+        }
+        if (loaded) {
+            if (path != abs_path) {
+                LOGW << "The save " << abs_path << " is gone or damaged: " << path << " is used instead" << std::endl;
+            }
+            if (path != backup && copyfile(path, backup) != 0) {
+                LOGW << "The save's backup couldn't be made: " << backup << std::endl;
+            }
+            return true;
+        }
+        LOGE << "The save " << path << " can't be read" << std::endl;
+        if (path == abs_path && loaded_version != 1 && loaded_version != 2) {  // (those are only too old)
+            copyfile(path, abs_path + "_damaged");
+        }
+        Clear();  // (nothing of a half-read one)
     }
-    if (!LoadFromRAM(file_mem)) {
-        OG_FREE(file_mem);
-        return false;
-    }
-    OG_FREE(file_mem);
-    return true;
+    return false;
+}
+
+bool SaveFile::Exists(const std::string &abs_path) {
+    return fileexists(abs_path.c_str()) == 0 || fileexists(GetTemporaryPath(abs_path).c_str()) == 0 || fileexists(GetBackupPath(abs_path).c_str()) == 0;
 }
 
 void SaveFile::SetWriteFile(const std::string &filepath) {
@@ -353,23 +381,25 @@ bool SaveFile::WriteToFile(const std::string &filepath) {
         return false;
     }
     DiskFileDescriptor file;
-    file.Open(filepath, "wb");
-    file.WriteBytes(&mem[0], mem.size());
-    file.Close();
-    return true;
+    if (!file.Open(filepath, "wb")) {
+        return false;
+    }
+    const bool written = file.WriteBytes(&mem[0], (int)mem.size()) && file.Flush();
+    return file.Close() && written;
 }
 
 bool SaveFile::WriteInPlace() {
     LOGI << "Saving data file to: " << filepath_ << std::endl;
     std::string temp_path = GetTemporaryPath(filepath_);
+    // (Overgrowth Online: only a whole new one takes the old one's place; a full disk left half a save there)
     if (!WriteToFile(temp_path)) {
+        LOGE << "The save couldn't be written (is the disk full?), the last one stays: " << filepath_ << std::endl;
+        deletefile(temp_path.c_str());
         return false;
     }
     if (movefile(temp_path.c_str(), filepath_.c_str())) {
-        deletefile(filepath_.c_str());
-        if (movefile(temp_path.c_str(), filepath_.c_str())) {
-            return false;
-        }
+        LOGE << "The new save couldn't take the old one's place: " << filepath_ << std::endl;
+        return false;
     }
     return true;
 }
@@ -380,8 +410,17 @@ void SaveFile::QueueWriteInPlace() {
 
 void SaveFile::ExecuteQueuedWrite() {
     if (queue_write_in_place_) {
-        WriteInPlace();
-        queue_write_in_place_ = false;
+        // (one that failed is tried again, not every frame)
+        static std::chrono::steady_clock::time_point next;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next) {
+            return;
+        }
+        if (WriteInPlace()) {
+            queue_write_in_place_ = false;
+        } else {
+            next = now + std::chrono::seconds(10);
+        }
     }
 }
 

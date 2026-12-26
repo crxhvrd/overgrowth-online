@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "skeletonasset.h"
 
+#include <XML/xml_helper.h>
 #include <Compat/fileio.h>
 #include <Compat/filepath.h>
 
@@ -99,10 +100,10 @@ int SkeletonAsset::Load(const std::string &rel_path, uint32_t load_flags) {
     TiXmlElement *rig = h_doc.FirstChildElement().ToElement();
 
     if (rig) {
-        std::string bone_path = rig->Attribute("bone_path");
+        std::string bone_path = OrEmpty(rig->Attribute("bone_path"));
         FindFilePath(bone_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths);
         checksum_ += Checksum(abs_path);
-        std::string model_path = rig->Attribute("model_path");
+        std::string model_path = OrEmpty(rig->Attribute("model_path"));
         FindFilePath(model_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths);
         checksum_ += Checksum(abs_path);
         const char *mass_path_cstr = rig->Attribute("mass_path");

@@ -71,6 +71,15 @@ std::string Proof(const std::string& password, const std::string& nonce) {
     return HexBytes(hash, sizeof(hash));
 }
 
+// Text from another machine: nested too deep, the reader throws
+bool ReadObject(const std::string& json, Json::Value* out) {
+    try {
+        return Json::Reader().parse(json, *out) && out->isObject();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool Normalize(Json::Value& card) {
     if (!card.isObject()) return false;
     for (auto key : {"mode", "level", "campaign", "level_id", "title", "thumb"}) {
@@ -200,9 +209,8 @@ void Lobby::Open(const std::string& camp_path, const std::string& card_json) {
     state_ = State::kCamp;
     camp_path_ = camp_path;
     card_ = Json::Value(Json::objectValue);
-    Json::Reader reader;
     Json::Value card;
-    if (!card_json.empty() && reader.parse(card_json, card) && Normalize(card)) {
+    if (!card_json.empty() && ReadObject(card_json, &card) && Normalize(card)) {
         card_ = card;
     }
     site_ = Json::Value(Json::objectValue);
@@ -838,11 +846,13 @@ void Lobby::Receive(const std::string& json, double now_ms) {
             return;
         }
     }
-    Json::Reader reader;
     Json::Value s;
-    if (json.size() > 65536 || !reader.parse(json, s) || !s.isObject() || s.get("v", 0).asInt() != kSnapshotVersion) {
+    if (json.size() > 65536 || !ReadObject(json, &s) || !s["v"].isInt() || s["v"].asInt() != kSnapshotVersion) {
         return;
     }
+    // (of the kinds they must be: asString() of a list throws)
+    for (auto key : {"state", "camp"}) if (!s[key].isString()) s[key] = "";
+    if (!s["countdown_ms"].isNumeric()) s["countdown_ms"] = 0.0;
     std::lock_guard<std::mutex> guard(lock_);
     if (host_) {
         return;
@@ -891,7 +901,12 @@ std::string Lobby::TransferSettings() const {
 
 void Lobby::ApplyTransfer(const std::string& settings, const std::string& token) {
     Json::Value s;
-    bool parsed = settings.size() <= 16384 && Json::Reader().parse(settings, s) && s.isObject();
+    bool parsed = settings.size() <= 16384 && ReadObject(settings, &s);
+    if (parsed) {  // (the last host's word)
+        for (auto key : {"password", "visibility"}) if (!s[key].isString()) s.removeMember(key);
+        if (!s["ask"].isBool()) s.removeMember("ask");
+        for (auto key : {"limit", "spectator_limit"}) if (!s[key].isInt()) s.removeMember(key);
+    }
     std::lock_guard<std::mutex> guard(lock_);
     if (!host_) return;
     auto& a = access_;

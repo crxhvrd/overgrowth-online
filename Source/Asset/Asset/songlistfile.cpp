@@ -48,10 +48,10 @@ int SongListFile::Load(const std::string& _path, uint32_t load_flags) {
         } else {
             TiXmlHandle h_doc(&doc);
             TiXmlHandle h_root = h_doc.FirstChildElement();
-            TiXmlElement* field = h_root.ToElement()->FirstChildElement();
+            TiXmlElement* field = h_root.FirstChildElement().ToElement();
             for (; field; field = field->NextSiblingElement()) {
                 std::string field_str(field->Value());
-                song_paths[field_str] = field->Attribute("path");
+                song_paths[field_str] = OrEmpty(field->Attribute("path"));
                 LOGI << "Loaded song " << field_str << " -> " << song_paths[field_str] << std::endl;
             }
             return kLoadOk;

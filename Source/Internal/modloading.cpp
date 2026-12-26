@@ -24,6 +24,7 @@
 
 #include <Compat/fileio.h>
 
+#include <Internal/mod_guard.h>
 #include <Internal/filesystem.h>
 #include <Internal/config.h>
 #include <Internal/common.h>
@@ -1080,7 +1081,10 @@ void ModInstance::Reload() {
                         needs_restart = true;
                     }
 
+                    pElem = hRoot.FirstChild("OvergrowthOnline").Element();
+                    made_for_this = pElem && pElem->GetText() && saysTrue(pElem->GetText()) == 1;
                     pElem = hRoot.FirstChild("SupportsOnline").Element();
+                    says_not_online = pElem && pElem->GetText() && saysTrue(pElem->GetText()) == 0;
                     if (pElem) {
                         if (pElem->GetText()) {
                             int v = saysTrue(pElem->GetText());
@@ -1353,7 +1357,9 @@ void ModInstance::Reload() {
             LOGW << "FAILED ACTIVATING CORE MOD \"" << id << "\"" << std::endl;
         }
     } else if (CanActivate()) {
-        if (ModLoading::Instance().acp.HasModInstance(id, modsource)) {
+        if (ModGuard::StartsOff(id.str() + (modsource == ModSourceSteamworks ? "/steam" : ""))) {  // (Overgrowth Online: "Start without mods")
+            Activate(false);
+        } else if (ModLoading::Instance().acp.HasModInstance(id, modsource)) {
             ActiveModsParser::ModInstance mi = ModLoading::Instance().acp.GetModInstance(id, modsource);
             Activate(mi.activated);
         } else {  // Fall backon checking the config file and purging the value if found.
@@ -1430,6 +1436,9 @@ bool ModInstance::Activate(bool value) {
         if (AddModPath(path.c_str(), GetSid())) {
             LOGI << "Added mod path to filesystem" << std::endl;
             active = true;
+            if (!is_core) {
+                ModGuard::Loading();
+            }
             ret_value = false;
         } else {
             LOGE << "Can't activate mod, can't add path to filesystem" << std::endl;
@@ -1474,7 +1483,18 @@ bool ModInstance::NeedsRestart() const {
 }
 
 bool ModInstance::SupportsOnline() const {
-    return supports_online;
+    // Overgrowth Online: levels, characters, weapons and the like need no word of their author's; scripts for the original game never fit
+    return !says_not_online && ModGuard::FitsOnline(*this) && (!made_for_this || supports_online);
+}
+
+std::string ModInstance::WorkshopID() {
+#if ENABLE_STEAMWORKS
+    SteamworksUGCItem* item = modsource == ModSourceSteamworks ? GetUGCItem() : NULL;
+    if (item) {
+        return std::to_string((unsigned long long)item->steamworks_id);
+    }
+#endif
+    return "";
 }
 
 bool ModInstance::ExplicitVersionSupport() const {

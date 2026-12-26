@@ -69,6 +69,7 @@ class TerrainObject : public Object {
     const Model* GetModel() const;
     // (1 the snow near by, 2 far off, 3 the sand where it is pressed in)
     void DrawTerrain(int layer = 0);
+    void DrawMirrorPass() { DrawTerrain(5); }  // (Overgrowth Online: Graphics/mirror_pass.h)
     // Overgrowth Online: how much lower than the land one sees each of its corners is for what stands on it (SandGround::Sink)
     void SinkGround(const std::vector<float>& down);
     bool HasItemGround() const { return item_ground_ != NULL; }

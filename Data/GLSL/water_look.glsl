@@ -11,6 +11,7 @@
 #include "screen_mirror.glsl"
 
 #include "water_ice_snow.glsl"
+#include "light_through.glsl"
 uniform float water_ice_since;  // metres of ice come or gone since its map was made (four times a second)
 uniform vec4 water_ice;        // how cold it is, how many holes there are in the ice, how much snow lies, how much falls
 uniform vec4 water_holes[16];  // where, how wide, how open still
@@ -153,11 +154,23 @@ float WaterFoam(float much, float pattern, vec2 at, WaterHere w) {
 }
 
 // Ice over what is under it, lit. Clear and dark where it is new; whiter with its bubbles and cracks, and with the snow on it
-vec3 WaterIce(vec3 under, vec2 at, WaterHere w, vec3 light) {
-    float white = clamp(w.thick * 3.0, 0.0, 0.62) * (0.45 + 0.75 * WaterNoise(at * 0.55));
-    vec2 bent = at + 0.8 * vec2(noise(at * 0.7), noise(at * 0.7 + 9.0));
+// `look`: from the eye to it; `sun`: toward the sun, `lit` of which reaches it
+vec3 WaterIce(vec3 under, vec2 at, WaterHere w, vec3 light, vec3 look, vec3 sun, float lit) {
+    // (bent as it goes in: steeper down than the look. What is in the ice lies deeper than its face, and moves against it)
+    float down = sqrt(1.0 - (1.0 - look.y * look.y) / 1.72), sun_down = sqrt(1.0 - (1.0 - sun.y * sun.y) / 1.72);
+    vec2 in_it = at + look.xz / 1.31 / down * min(w.thick, 0.5) * 0.45;
+    float white = clamp(w.thick * 3.0, 0.0, 0.62) * (0.45 + 0.75 * WaterNoise(in_it * 0.55));
+    vec2 bent = in_it + 0.8 * vec2(noise(in_it * 0.7), noise(in_it * 0.7 + 9.0));
     float cracks = smoothstep(0.035, 0.0, abs(noise(bent * 0.33))) * 0.55 + smoothstep(0.03, 0.0, abs(noise(bent * 0.9 + 4.0))) * 0.30 + smoothstep(0.03, 0.0, abs(noise(at * 3.0))) * 0.10;
-    vec3 ice = mix(under * vec3(0.72, 0.86, 0.90), light * vec3(0.21, 0.26, 0.285), clamp(white + cracks * smoothstep(0.02, 0.09, w.thick), 0.0, 0.92));
+    // (what is under it is seen through all of it, lit through all of it; the bubbles in it through half. A crack is white, and catches the sun)
+    float way = 1.0 / down + 1.0 / max(0.35, sun_down);
+    cracks *= smoothstep(0.02, 0.09, w.thick);
+    float on = max(0.0, dot(look, sun));
+    vec3 from_it = light * vec3(0.25, 0.275, 0.285) * IceLeaves(0.5 * w.thick * way);
+    vec3 from_crack = light * 0.29 * IceLeaves(0.2 * w.thick * way) + GetDirectColor(lit) * primary_light_color.a * (0.11 * on * on * on * on);
+    vec3 ice = under * 0.94 * IceLeaves(w.thick * way);
+    ice = mix(ice, from_it, clamp(white, 0.0, 0.92));
+    ice = mix(ice, from_crack, min(cracks, 0.92));
     // (as deep as the layer of it is there, snow.cpp's kDeepest and what it gives ice: where that has ended the ice is bare)
     float snow = IceSnowWhite(0.17 * 0.55 * water_ice.z * smoothstep(0.03, 0.12, w.thick) - IceSnowThins(at));
     return mix(ice, light * vec3(0.32, 0.345, 0.38), snow);  // (weather_snow.glsl's kSnow: nearer to real snow's it was a glaring white sheet beside the land's)

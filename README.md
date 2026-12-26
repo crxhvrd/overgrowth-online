@@ -54,7 +54,9 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 **Fighting.** A fourth difficulty, *Insane*, with an AI of its own. It judges timing and distance, looks after its health, uses weapons and works in groups. It doesn't read your inputs.
 
-**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game uses Vulkan where the graphics card supports it, and OpenGL otherwise. You can choose in **Settings > Screen > Renderer**.
+**Characters.** Real fur that moves with the wind and with every step, and gets wet, snowy, muddy and bloody. Each race has its own kind: sleek cats, scruffy rats, wolves with a mane.
+
+**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Generated maps and the camp have ground, rock and bark from photo scans, woods and meadows that reach far into the distance, and light that shines through leaves, snow and ice. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game uses Vulkan where the graphics card supports it, and OpenGL otherwise. You can choose in **Settings > Screen > Renderer**.
 
 **Controllers.** Xbox and PlayStation controllers work in the game and in every menu, with their own button icons and vibration. The DualSense's adaptive triggers and light bar are used too.
 
@@ -64,14 +66,16 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 ## Mods
 
-- To play online, every enabled mod must declare online support, and everyone needs the same mods. Most Workshop mods don't declare it, so disable them first.
-- Mods that only add characters, weapons, maps or textures are the most likely to work. Mods that replace the character scripts break online play.
+Mods made for the original game work here, from the Steam Workshop or from a folder. [More about mods](Docs/Mods.md), with a list of tested ones.
+
+- Maps, characters, weapons and items also work online, when everyone has the same ones on.
+- Mods with their own fighting scripts bring back the original fighting while they are on, and only work alone.
 - The Overhaul mod is part of the game now and no longer needed.
 
 <details>
 <summary><b>For mod authors</b></summary>
 
-- Declare online support with `<SupportsOnline>true</SupportsOnline>` in `mod.xml`. Nothing checks the claim, so test it.
+- Mods for the original game need no changes. For one written for this version, see [Mods](Docs/Mods.md#for-authors).
 - The network code relies on hooks in `aschar.as` and `enemycontrol.as`.
 - Mods can send their own data online: see the [script API](Docs/Markdown/Overgrowth%20Online%20Script%20API.md).
 - **Physically based materials:** put `<colour map>_pbr.png` beside a colour map (red occlusion, green roughness, blue metalness, alpha height) and add `#PBR` to a level's Custom Shader.
@@ -94,7 +98,7 @@ install.bat "D:\SteamLibrary\steamapps\common\Overgrowth"
 <details>
 <summary><b>I can't join my friend, or Multiplayer won't open</b></summary>
 
-You both need the same version of Overgrowth Online, the same mods, and Steam running. If the Multiplayer menu won't open, disable your mods. To join by IP address, the host needs UDP port 25744 open.
+You both need the same version of Overgrowth Online, the same mods, and Steam running. If the Multiplayer menu names mods to turn off, those change the game's scripts and only work alone. To join by IP address, the host needs UDP port 25744 open.
 </details>
 
 <details>
@@ -131,4 +135,4 @@ Only code and the project's own files are in this repository. The game's art, le
 > [!IMPORTANT]
 > **Not everything here is open source.** The engine is under [Apache 2.0](LICENSE). Newer parts made entirely for Overgrowth Online are under PolyForm Strict: you can play with them and read them, but please don't copy, port or rewrite them for another project, in any programming language, without asking first. Those files say so at the top, and [this page](LICENSES/README.md) lists them.
 
-Based on [Overgrowth's source code](https://github.com/WolfireGames/overgrowth), released by Wolfire Games. Third-party libraries keep their own licenses, listed in [THIRD_PARTY.txt](Tools/package/THIRD_PARTY.txt). The night sky is made from [NASA's Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851).
+Based on [Overgrowth's source code](https://github.com/WolfireGames/overgrowth), released by Wolfire Games. Third-party libraries keep their own licenses, listed in [THIRD_PARTY.txt](Tools/package/THIRD_PARTY.txt). The night sky is made from [NASA's Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851), and the scanned ground, rock and bark from [Poly Haven](https://polyhaven.com)'s free library.
