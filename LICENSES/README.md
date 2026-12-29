@@ -28,7 +28,8 @@ They all have the header below; this list is only an overview. Files that can't 
 - Sand that keeps footprints: `Source/Weather/sand.h`, `Source/Weather/sand.cpp`, `Data/GLSL/weather_sand.glsl`
 - Far trees as pictures: `Source/MapGen/card_baker.h`, `Source/MapGen/card_baker.cpp`, `Data/GLSL/tree_card.glsl`
 - Reflections in a pass of their own: `Source/Graphics/mirror_pass.h`, `Source/Graphics/mirror_pass.cpp`, `Data/GLSL/mirror_pass.glsl`, `Data/GLSL/mirror_spread.vert`, `Data/GLSL/mirror_spread.frag`
-- Ray traced soft light at half size: `Data/GLSL/rt_half.glsl`, `Data/GLSL/rt_half.comp`
+- Ray traced soft light at half size: `Data/GLSL/rt_grid.glsl`, `Data/GLSL/rt_half.glsl`, `Data/GLSL/rt_half.comp`
+- Bounced light without ray tracing: `Source/Graphics/distance_shape.h`, `Source/Graphics/distance_shape.cpp`, `Source/Graphics/light_field.h`, `Source/Graphics/light_field.cpp`, `Source/Graphics/Vulkan/vk_field.h`, `Source/Graphics/Vulkan/vk_field.cpp`, `Data/GLSL/gi_field_build.comp`, `Data/GLSL/gi_field.comp`
 - Far meadows: `Source/Weather/far_meadow.h`, `Source/Weather/far_meadow.cpp`, `Data/GLSL/far_meadow.glsl`
 - Rocks laid with a scan: `Data/GLSL/rock_scan.glsl`
 - Light through snow, ice, leaves, moss and waves: `Data/GLSL/light_through.glsl`

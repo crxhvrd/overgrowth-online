@@ -56,7 +56,7 @@ Hold <kbd>Shift</kbd> while it starts to play the normal game instead. `uninstal
 
 **Characters.** Real fur that moves with the wind and with every step, and gets wet, snowy, muddy and bloody. Each race has its own kind: sleek cats, scruffy rats, wolves with a mane.
 
-**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Generated maps and the camp have ground, rock and bark from photo scans, woods and meadows that reach far into the distance, and light that shines through leaves, snow and ice. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, NVIDIA DLSS and AMD FSR. The game uses Vulkan where the graphics card supports it, and OpenGL otherwise. You can choose in **Settings > Screen > Renderer**.
+**Graphics.** A renderer on OpenGL 4.6 and Vulkan 1.3 that uses all processor cores. Generated maps and the camp have ground, rock and bark from photo scans, woods and meadows that reach far into the distance, and light that shines through leaves, snow and ice. Vulkan adds volumetric clouds, changing weather, seasons, ray tracing, bounced sunlight that needs no ray tracing hardware, NVIDIA DLSS and AMD FSR. The game uses Vulkan where the graphics card supports it, and OpenGL otherwise. You can choose in **Settings > Screen > Renderer**.
 
 **Controllers.** Xbox and PlayStation controllers work in the game and in every menu, with their own button icons and vibration. The DualSense's adaptive triggers and light bar are used too.
 

@@ -244,8 +244,8 @@ void main() {
     }
     if ((pc.info.z & kGi) != 0u) {
         #if !defined(HALF)
-            imageStore(gi_final0, p, imageLoad(gi_sh0, p));
-            imageStore(gi_final1, p, imageLoad(gi_sh1, p));
+            imageStore(gi_final0, p, vec4(imageLoad(gi_sh0, p).xyz, 0.0));  // (the fourth channels: the light grid's)
+            imageStore(gi_final1, p, vec4(imageLoad(gi_sh1, p).xyz, 0.0));
         #endif
     }
     float sun = cur.r, world_sun = WorldSunOf(cur.a);
@@ -274,8 +274,8 @@ void main() {
             }
             ao = (pc.info.z & kAo) != 0u ? open : ao;
             if ((pc.info.z & kGi) != 0u) {
-                imageStore(gi_final0, p, sh0);
-                imageStore(gi_final1, p, sh1);
+                imageStore(gi_final0, p, vec4(sh0.xyz, 0.0));
+                imageStore(gi_final1, p, vec4(sh1.xyz, 0.0));
             }
         }
     #endif

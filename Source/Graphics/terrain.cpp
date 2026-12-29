@@ -249,6 +249,23 @@ int Terrain::lineCheck(const vec3 &start, const vec3 &end, vec3 *point, vec3 *no
 
 const int _down_sample = 1;
 
+void Terrain::ReadHeights(std::vector<float>* heights, int* across, float* wide) const {
+    const int n = heightmap_.width();
+    heights->clear();
+    *across = 0;
+    *wide = 512.0f * kUniformScale;
+    if (n < 2 || heightmap_.depth() != n) {
+        return;
+    }
+    heights->resize((size_t)n * n);
+    for (int z = 0; z < n; ++z) {
+        for (int x = 0; x < n; ++x) {
+            (*heights)[(size_t)z * n + x] = heightmap_.GetHeight(x, z) * kVerticalScale * kUniformScale - kHeightMapHeight;
+        }
+    }
+    *across = n;
+}
+
 void Terrain::CalculateHighResVertices(Model &terrain_high_detail_model) {
     float res_scale = 512.0f / heightmap_.width();
     int size = heightmap_.width();

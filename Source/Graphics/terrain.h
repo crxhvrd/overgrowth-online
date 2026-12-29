@@ -62,6 +62,8 @@ class Terrain {
     bool LoadCachedSimplifiedTerrain();
 
    public:
+    void ReadHeights(std::vector<float>* heights, int* across, float* wide) const;  // (light_field.cpp: metres, x first; how many a side; how wide)
+    uint32_t HeightsMark() const { return heightmap_.checksum() * 65536u + (uint32_t)heightmap_.width(); }
     float Wide() const { return (float)heightmap_.width(); }  // Overgrowth Online: as its texture coordinates have it
     std::list<Model> terrain_patches;
     std::list<Model> edge_terrain_patches;

@@ -28,6 +28,7 @@
 #include <Graphics/flares.h>
 #include <Graphics/graphics.h>
 #include <Graphics/raytrace.h>
+#include <Graphics/light_field.h>
 #include <Graphics/last_frame.h>
 #include <Graphics/temporal.h>
 #include <Graphics/mirror_pass.h>
@@ -434,6 +435,7 @@ void SceneGraph::QueueOnlineEnv(EnvObject* obj) {
 
 void SceneGraph::EnvLoaded(EnvObject* obj) {
     transparent_dirty_ = true;
+    LightField::Changed(obj);
     if (obj->NeedsOnlineUpdate()) QueueOnlineEnv(obj);
 }
 
@@ -702,6 +704,7 @@ void SceneVisibility::Refresh(EnvObject* obj) {
 }
 
 void SceneGraph::EnvChanged(EnvObject* obj, bool batch_changed) {
+    LightField::Changed(obj);
     if (batch_changed) {
         visible_objects_need_sort = camera_list_dirty_ = true;
         visibility_->indexed = false;
@@ -1825,6 +1828,7 @@ void SceneGraph::UnlinkObject(Object* o) {
     RemoveObjFromList(o, &camera_objects_);
     if (o->GetType() == _env_object) {
         static_cast<EnvObject*>(o)->scene_order = 0;
+        LightField::Removed(static_cast<EnvObject*>(o));
         RemoveDerivedObjFromList(_env_object, o, &online_env_);
         RemoveDerivedObjFromList(_env_object, o, &transparent_env_);
         visibility_->indexed = visibility_->pending = false;

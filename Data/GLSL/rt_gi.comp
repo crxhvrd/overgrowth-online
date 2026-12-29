@@ -207,6 +207,7 @@ struct Hit {
     vec2 bary;
     uint flags;
     float emission;
+    bool front;    // (met from outside: false within the ground or a wall)
     int instance;  // (its instance in the TLAS: a second ray from a grass blade passes that blade)
 };
 
@@ -269,11 +270,17 @@ bool NearGrass(vec3 pos, float dist) {
 }
 
 // (`own` passed; `own_solid`: it is a stand-in, solid, which no ray query would ask about)
+#if defined(GRID)
+const uint kMet = 0x27u;  // (rt_grid.glsl: not the characters, who come and go faster than the grid follows)
+#else
+const uint kMet = 0x2Fu;
+#endif
+
 Hit TraceClosest(vec3 origin, vec3 dir, float t_max, int own, bool own_solid) {
     Hit h;
     h.hit = false;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, own_solid ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT, 0x2Fu, origin, 0.0, dir, t_max);  // (not grass: it casts the sun's shadow, nothing more; its alpha-tested cards were most of GI's cost in a field)
+    rayQueryInitializeEXT(q, scene, own_solid ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT, kMet, origin, 0.0, dir, t_max);  // (not grass: it casts the sun's shadow, nothing more; its alpha-tested cards were most of GI's cost in a field)
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
             rayQueryGetIntersectionInstanceIdEXT(q, false) != own && AlphaSolid(q)) {
@@ -296,6 +303,7 @@ Hit TraceClosest(vec3 origin, vec3 dir, float t_max, int own, bool own_solid) {
     h.normal = dot(n, dir) > 0.0 ? -n : n;
     h.material = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
     h.instance = rayQueryGetIntersectionInstanceIdEXT(q, true);
+    h.front = rayQueryGetIntersectionFrontFaceEXT(q, true);
     h.primitive = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
     h.bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
     h.flags = materials[h.material].flags;
@@ -630,6 +638,7 @@ vec3 OutOfSand(vec3 pos) {
     return pos;
 }
 
+#if !defined(GRID)  // (rt_grid.glsl's own, after this file)
 void main() {
     // (q: where the result goes; p: the pixel traced. A checkerboard (NRD's BLACK mode): the
     // pixel (2x + ((y + phase) & 1), y) into (x, y), REBLUR filling in the others)
@@ -745,3 +754,4 @@ void main() {
     }
     Store(q, radiance, h.t, dir);
 }
+#endif

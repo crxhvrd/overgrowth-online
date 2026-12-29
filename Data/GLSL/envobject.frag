@@ -46,9 +46,10 @@ uniform sampler2D tex21;
 uniform sampler2D tex22;
 uniform sampler2D tex23;
 
-vec3 RtGiResolve(vec4 sh0, vec3 sh1, vec3 n) {
-    float y = max(sh0.x * (1.0 / 3.0) + dot(sh1, n), 0.0);
-    vec2 co_cg = sh0.yz * ((y + 1e-6) / (max(sh0.x, 0.0) + 1e-6));
+// (the fourth channels: the light grid's change of colour from below to above, rt_grid.glsl; else none)
+vec3 RtGiResolve(vec4 sh0, vec4 sh1, vec3 n) {
+    float y = max(sh0.x * (1.0 / 3.0) + dot(sh1.xyz, n), 0.0);
+    vec2 co_cg = sh0.yz * ((y + 1e-6) / (max(sh0.x, 0.0) + 1e-6)) + vec2(sh0.w, sh1.w) * (y * n.y);
     float t = y - co_cg.y;
     return max(vec3(t + co_cg.x, y + co_cg.y, t - co_cg.x), vec3(0.0));
 }
@@ -1600,11 +1601,11 @@ vec4 RtGrassGround(vec4 clip, vec2 ndc, float rows, float within, out ivec2 px) 
 
 // The light traced about where the sun's ray through a plant's pixel meets the ground, and toward its foot, the mean of what is seen there, each
 // the more the nearer it is to its place: x the sun without the plants (rt_shadow.comp's PackLights), y the AO, z how much was seen; the GI's two
-vec3 RtGrassAbout(vec4 foot, vec4 sun, vec2 ndc, float rows, out vec4 sh0, out vec3 sh1) {
+vec3 RtGrassAbout(vec4 foot, vec4 sun, vec2 ndc, float rows, out vec4 sh0, out vec4 sh1) {
     vec2 size = vec2(textureSize(tex21, 0));
     vec3 sum = vec3(0.0);
     sh0 = vec4(0.0);
-    sh1 = vec3(0.0);
+    sh1 = vec4(0.0);
     float sh_sum = 0.0;
     // (24 with all three pictures each were 1.5 to 2 ms at 1440p with a fern before the camera: 12, the GI of every other)
     for (int i = 0; i < 12; ++i) {
@@ -1630,7 +1631,7 @@ vec3 RtGrassAbout(vec4 foot, vec4 sun, vec2 ndc, float rows, out vec4 sh0, out v
         #if defined(RT_GI)
             if ((i & 1) == 0 || sh_sum == 0.0) {
                 sh0 += texelFetch(tex22, px, 0) * w;
-                sh1 += texelFetch(tex23, px, 0).xyz * w;
+                sh1 += texelFetch(tex23, px, 0) * w;
                 sh_sum += w;
             }
         #endif
@@ -2419,7 +2420,7 @@ void main() {
                     bool rt_grass_here = rt_grass_own;
                     float rt_mean = 0.0, rt_mean_ao = 1.0;  // (how much of a broad plant's light is the mean of the ground about it)
                     vec4 rt_mean_sh0 = vec4(0.0);
-                    vec3 rt_mean_sh1 = vec3(0.0);
+                    vec4 rt_mean_sh1 = vec4(0.0);
                     float rt_grass_up = clamp(grass_tip < 0.0 ? -1.0 - grass_tip : grass_tip, 0.0, 1.0);
                     if (rt_grass_own) {
                         if (rt_grass.r >= 0.0) {
@@ -2460,7 +2461,8 @@ void main() {
                             // blade by blade another place's, or none of the traced light at all, user 12-24. The mean of the ground about
                             // there and on the way from the foot, the sun without the plants. What lies on the ground has the ground's own)
                             vec4 sh0;
-                            vec3 sh1, rt_soft = RtGrassAbout(grass_foot, grass_sun, grass_ndc, grass_y, sh0, sh1);
+                            vec4 sh1;
+                            vec3 rt_soft = RtGrassAbout(grass_foot, grass_sun, grass_ndc, grass_y, sh0, sh1);
                             if (rt_soft.z > 0.0) {
                                 rt_mean = smoothstep(0.02, 0.10, grass_over) * rt_looks;
                                 rt_mean_ao = rt_soft.y;
@@ -2521,7 +2523,7 @@ void main() {
                     #else
                         vec3 rt_toward = rt_grass_own ? ws_normal : vec3(0.0, 1.0, 0.0);
                     #endif
-                    diffuse_color += RtGiResolve(mix(texelFetch(tex22, rt_grass_px, 0), rt_mean_sh0, rt_mean), mix(texelFetch(tex23, rt_grass_px, 0).xyz, rt_mean_sh1, rt_mean),
+                    diffuse_color += RtGiResolve(mix(texelFetch(tex22, rt_grass_px, 0), rt_mean_sh0, rt_mean), mix(texelFetch(tex23, rt_grass_px, 0), rt_mean_sh1, rt_mean),
                                                  rt_toward) * GetAmbientContrib(1.0) * natural_shade * rt_grass_ao;
                 } else
                 #endif
@@ -2649,7 +2651,7 @@ void main() {
                         vec3 back = PbrSurroundings(pbr_f0, rough, nv), around, way = reflect(-view, n);
                         #if defined(RT_LIGHTING) && defined(RT_GI)
                         if (rt_grass_here) {
-                            around = RtGiResolve(mix(texelFetch(tex22, rt_grass_px, 0), rt_mean_sh0, rt_mean), mix(texelFetch(tex23, rt_grass_px, 0).xyz, rt_mean_sh1, rt_mean), way);
+                            around = RtGiResolve(mix(texelFetch(tex22, rt_grass_px, 0), rt_mean_sh0, rt_mean), mix(texelFetch(tex23, rt_grass_px, 0), rt_mean_sh1, rt_mean), way);
                         } else
                         #endif
                         {
@@ -4444,7 +4446,7 @@ void main() {
                 vec3 shadow_tex = vec3(1.0);
                 float rt_ao = 1.0;  // (Overgrowth Online RT: the ambient light left after occlusion)
                 vec4 rt_gi_sh0 = vec4(0.0);  // (... and the light traced in its place: GI's SH)
-                vec3 rt_gi_sh1 = vec3(0.0);
+                vec4 rt_gi_sh1 = vec4(0.0);
                 bool rt_gi_here = false;
 
                 #if defined(SIMPLE_SHADOW)
@@ -4563,7 +4565,7 @@ void main() {
                         // see (rt_ao) still darken it, or RTAO did nothing with GI on)
                         if (rt_here) {
                             rt_gi_sh0 = texelFetch(tex22, rt_texel, 0);
-                            rt_gi_sh1 = texelFetch(tex23, rt_texel, 0).xyz;
+                            rt_gi_sh1 = texelFetch(tex23, rt_texel, 0);
                             rt_gi_here = true;
                         }
                     #endif

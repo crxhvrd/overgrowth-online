@@ -853,6 +853,7 @@ bool CreateDevice() {
     // a format
     want.shaderStorageImageReadWithoutFormat = have.shaderStorageImageReadWithoutFormat;
     want.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
+    want.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;  // (Overgrowth Online: vk_field.cpp's distances)
 
     VkPhysicalDeviceVulkan11Features have11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceVulkan12Features have12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};

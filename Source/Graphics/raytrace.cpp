@@ -10,12 +10,14 @@
 #include <Graphics/camera.h>
 #include <Graphics/detailobjectsurface.h>
 #include <Graphics/graphics.h>
+#include <Graphics/light_field.h>
 #include <Graphics/models.h>
 #include <Graphics/textures.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/sky.h>
 #include <Graphics/temporal.h>
 #include <Graphics/Vulkan/vk_backend.h>
+#include <Graphics/Vulkan/vk_field.h>
 #include <Graphics/Vulkan/vk_gl.h>
 #include <Graphics/Vulkan/vk_rt.h>
 #include <Editors/entity_type.h>
@@ -80,6 +82,7 @@ struct State {
     TextureRef half_raw;      // (AO's raw result where it and GI are traced at half size)
     bool gi_half = false;     // (gi_raw and gi_dir are half size)
     bool gi_ready = false;
+    bool light_only = false;  // (this scene's mask has no shadows in it: the light field's, without ray tracing)
     bool gi_wanted = false;  // (rt_gi: the crowns' stand-ins are gathered)
     bool reflections_wanted = false;  // (rt_reflections: what they shade things by is gathered)
     bool gi_rr = false;  // (this scene's GI is raw, for DLSS Ray Reconstruction: gi_raw and gi_dir)
@@ -1667,15 +1670,133 @@ bool Wanted() {
            VkRt::Available();
 }
 
+bool FieldWanted() {
+    return UseVulkan() && config["gi_field"].toNumber<bool>() && !(config["rt_gi"].toNumber<bool>() && VkRt::Available()) && VkField::Available();
+}
+
+namespace {
+
+// What GI's passes take besides the targets: the sky, the clouds' shade, the sun's light, how strong it all is
+void LightAround(SceneGraph* scenegraph, const TextureRef& sky, VkRt::LightingPass& p) {
+    Textures* textures = Textures::Instance();
+    p.sky = textures->returnTexture(sky);
+    p.snow = scenegraph->sky->snow.Now()[1];
+    const LiveSky::Shade& shade = LiveSky::Shadows();
+    const TextureRef& map = scenegraph->sky->ShadeMap();
+    p.cloud_map = textures->returnTexture(map.valid() ? map : textures->GetBlankTextureRef());
+    memcpy(p.cloud_shade, shade.shade, sizeof(p.cloud_shade));
+    memcpy(p.cloud_shade_at, shade.at, sizeof(p.cloud_shade_at));
+    if (!map.valid()) {
+        p.cloud_shade[3] = 0.0f;
+    }
+    const vec3 sun_color = scenegraph->primary_light.color * scenegraph->primary_light.intensity;
+    for (int i = 0; i < 3; ++i) {
+        p.sun_color[i] = sun_color[i];
+    }
+    p.gi_emission = std::max(0.0f, std::min(100.0f, config["rt_gi_emission"].toNumber<float>()));
+    p.gi_sky_lod = std::max(0.0f, std::min(8.0f, config["rt_gi_sky_lod"].toNumber<float>()));
+    p.gi_sky_scale = std::max(0.0f, std::min(10.0f, config["rt_gi_sky"].toNumber<float>()));
+    p.gi_lights = std::max(0.0f, std::min(1.0f, config["rt_gi_lights"].toNumber<float>()));
+    p.gi_strength = std::max(0.0f, std::min(8.0f, config["rt_gi_strength"].toNumber<float>()));
+    p.gi_bounce = std::max(0.0f, std::min(8.0f, config["rt_gi_bounce"].toNumber<float>()));
+    p.ambient_contrib = std::max(0.0f, 1.5f - scenegraph->primary_light.intensity * 0.5f);
+}
+
+float GridStep() {
+    return std::max(0.25f, std::min(4.0f, config["rt_gi_grid_step"].toNumber<float>()));
+}
+
+void BindLight(const TextureRef& sh0, const TextureRef& sh1) {
+    Textures* textures = Textures::Instance();
+    textures->bindTexture(sh0, TEX_RT_GI);
+    textures->bindTexture(sh1, TEX_RT_GI_SH1);
+    textures->PinUnit(TEX_RT_GI, true);
+    textures->PinUnit(TEX_RT_GI_SH1, true);
+}
+
+// The light field's light for this scene (with_mask: no ray tracing made the mask)
+void LightByField(SceneGraph* scenegraph, Camera* camera, const mat4& proj_view, int width, int height, bool with_mask) {
+    if (scenegraph->sky == NULL) {
+        return;
+    }
+    const TextureRef sky = scenegraph->sky->GetSpecularCubeMapTexture();
+    if (!sky.valid()) {
+        return;
+    }
+    PROFILER_GPU_ZONE(g_profiler_ctx, "Light field");
+    Textures* textures = Textures::Instance();
+    static int made_width = 0, made_height = 0;
+    if (!s.mask.valid() || !s.gi_sh0.valid() || (with_mask && (made_width != width || made_height != height))) {
+        if (with_mask) {
+            s.mask = MakeTarget(width, height, GL_RGBA32F, GL_RGBA, "RT::Lighting");
+            s.raw[0] = TextureRef();  // (ray tracing makes all of its own again)
+        }
+        s.gi_sh0 = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiSh0");
+        s.gi_sh1 = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiSh1");
+        made_width = width;
+        made_height = height;
+    }
+    const vec3 eye = camera->GetPos();
+    VkRt::LightingPass p;
+    Graphics* graphics = Graphics::Instance();
+    p.depth = textures->returnTexture(graphics->multisample_framebuffer_exists ? graphics->multisample_depth_tex : graphics->screen_depth_tex);
+    p.mask = textures->returnTexture(s.mask);
+    p.gi_sh0 = textures->returnTexture(s.gi_sh0);
+    p.gi_sh1 = textures->returnTexture(s.gi_sh1);
+    p.width = (uint32_t)width;
+    p.height = (uint32_t)height;
+    const mat4 inv = invert(proj_view);
+    memcpy(p.inv_view_proj, inv.entries, sizeof(p.inv_view_proj));
+    const vec3 sun = normalize(scenegraph->primary_light.pos);
+    for (int i = 0; i < 3; ++i) {
+        p.camera[i] = eye[i];
+        p.sun[i] = sun[i];
+    }
+    static uint32_t frame = 0;
+    p.frame = frame++;
+    p.time = game_timer.GetRenderTime();
+    p.gi = true;
+    p.gi_grid = GridStep();
+    LightAround(scenegraph, sky, p);
+    GatherLights(scenegraph, proj_view, eye);
+    p.lights = s.lights.data();
+    p.light_count = (uint32_t)(s.lights.size() / 8);
+    const VkField::Work* work = LightField::Update(scenegraph, eye, p.gi_grid);
+    const bool lit = work != nullptr && VkField::Light(p, *work, with_mask);
+    LightField::Done(lit);
+    if (!lit) {
+        return;
+    }
+    if (with_mask) {
+        s.ready = true;
+        s.light_only = true;
+        textures->bindTexture(s.mask, TEX_RT_LIGHTING);
+        textures->PinUnit(TEX_RT_LIGHTING, true);
+    }
+    s.gi_ready = true;
+    s.gi_rr = false;
+    BindLight(s.gi_sh0, s.gi_sh1);
+}
+
+}  // namespace
+
 void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, const mat4& view, int width, int height) {
     s.ready = false;
     s.gi_ready = false;
+    s.light_only = false;
+    const bool field = FieldWanted() && width > 0 && height > 0;
+    if (!field) {
+        LightField::Off();
+    }
     if (!Wanted() || width <= 0 || height <= 0) {
         s.have_prev = false;
+        if (field) {
+            LightByField(scenegraph, camera, proj * view, width, height, true);
+        }
         return;
     }
     Textures* textures = Textures::Instance();
-    if (!s.mask.valid() || s.width != width || s.height != height) {
+    if (!s.mask.valid() || !s.raw[0].valid() || s.width != width || s.height != height) {
         for (int i = 0; i < 2; ++i) {
             s.raw[i] = MakeTarget(width, height, GL_RGBA32F, GL_RGBA, "RT::Raw");
             s.history[i] = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::History");
@@ -1781,11 +1902,13 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
     // that meet nothing, the sun's light as the colour pass has it
     // (or DLSS Ray Reconstruction denoises it, in the frame)
     p.gi_rr = Temporal::RayReconstruction();
-    const bool gi_wanted = (p.nrd || p.gi_rr) && config["rt_gi"].toNumber<bool>() && scenegraph->sky != NULL;
+    // (or none: a grid of light round the camera has no noise, rt_grid.glsl)
+    const bool gi_grid = config["rt_gi_grid"].toNumber<bool>();
+    const bool gi_wanted = (p.nrd || p.gi_rr || gi_grid) && config["rt_gi"].toNumber<bool>() && scenegraph->sky != NULL;
     // The soft light (AO, GI) at half the size each way, scaled up along the surfaces: a quarter of the pixels
-    const bool half = p.nrd && !p.gi_rr && (p.ao_rays > 0 || gi_wanted) &&
+    const bool half = p.nrd && !p.gi_rr && (p.ao_rays > 0 || (gi_wanted && !gi_grid)) &&
                       (!config.HasKey("rt_half_light") || config["rt_half_light"].toNumber<bool>()) && 
-                      VkRt::HalfLightAvailable(gi_wanted, graphics->multisample_framebuffer_exists);
+                      VkRt::HalfLightAvailable(gi_wanted && !gi_grid, graphics->multisample_framebuffer_exists);
     if (!half) {
         s.half_raw = TextureRef();
     } else if (!s.half_raw.valid()) {
@@ -1806,37 +1929,17 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
                 s.gi_sh1 = MakeTarget(width, height, GL_RGBA16F, GL_RGBA, "RT::GiSh1");
             }
             p.gi = true;
+            p.gi_grid = gi_grid ? GridStep() : 0.0f;
             p.gi_raw = textures->returnTexture(s.gi_raw);
             p.gi_dir = textures->returnTexture(s.gi_dir);
             p.gi_sh0 = textures->returnTexture(s.gi_sh0);
             p.gi_sh1 = textures->returnTexture(s.gi_sh1);
             p.gi_debug = (uint32_t)std::max(0, std::min(5, config["rt_gi_debug"].toNumber<int>()));
-            p.sky = textures->returnTexture(sky);
-            p.snow = scenegraph->sky->snow.Now()[1];
-            {
-                const LiveSky::Shade& shade = LiveSky::Shadows();
-                const TextureRef& map = scenegraph->sky->ShadeMap();
-                p.cloud_map = textures->returnTexture(map.valid() ? map : textures->GetBlankTextureRef());
-                memcpy(p.cloud_shade, shade.shade, sizeof(p.cloud_shade));
-                memcpy(p.cloud_shade_at, shade.at, sizeof(p.cloud_shade_at));
-                if (!map.valid()) {
-                    p.cloud_shade[3] = 0.0f;
-                }
-            }
-            const vec3 sun_color = scenegraph->primary_light.color * scenegraph->primary_light.intensity;
-            p.sun_color[0] = sun_color[0];
-            p.sun_color[1] = sun_color[1];
-            p.sun_color[2] = sun_color[2];
+            LightAround(scenegraph, sky, p);
             const std::string level = scenegraph->level_path_.GetFullPathStr();
             p.gi_cache_reset = level != s.gi_level;
             s.gi_level = level;
             p.gi_voxel = std::max(0.05f, std::min(4.0f, config["rt_gi_voxel"].toNumber<float>()));
-            p.gi_emission = std::max(0.0f, std::min(100.0f, config["rt_gi_emission"].toNumber<float>()));
-            p.gi_sky_lod = std::max(0.0f, std::min(8.0f, config["rt_gi_sky_lod"].toNumber<float>()));
-            p.gi_sky_scale = std::max(0.0f, std::min(10.0f, config["rt_gi_sky"].toNumber<float>()));
-            p.gi_lights = std::max(0.0f, std::min(1.0f, config["rt_gi_lights"].toNumber<float>()));
-            p.gi_strength = std::max(0.0f, std::min(8.0f, config["rt_gi_strength"].toNumber<float>()));
-            p.gi_bounce = std::max(0.0f, std::min(8.0f, config["rt_gi_bounce"].toNumber<float>()));
             p.gi_raster_ambient = std::max(0.0f, std::min(1.0f, config["rt_gi_raster_ambient"].toNumber<float>()));
             // (the hits lit as the colour pass lights them: the probes' ambient there, by
             // GetAmbientContrib(1) for this sun)
@@ -1844,7 +1947,6 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
             p.probe_grid = s.ambient.data();
             p.probe_grid_words = s.ambient.size();
             p.probe_grid_version = s.ambient_version;
-            p.ambient_contrib = std::max(0.0f, 1.5f - scenegraph->primary_light.intensity * 0.5f);
         }
     }
     // (the point lights: their shadows traced, or what GI's hits are lit by)
@@ -1884,10 +1986,9 @@ void TraceLighting(SceneGraph* scenegraph, Camera* camera, const mat4& proj, con
         s.gi_ready = p.gi && VkRt::GiTraced();
         s.gi_rr = p.gi_rr;
         if (s.gi_ready) {
-            textures->bindTexture(p.gi_rr ? s.gi_raw : s.gi_sh0, TEX_RT_GI);
-            textures->bindTexture(p.gi_rr ? s.gi_dir : s.gi_sh1, TEX_RT_GI_SH1);
-            textures->PinUnit(TEX_RT_GI, true);
-            textures->PinUnit(TEX_RT_GI_SH1, true);
+            BindLight(p.gi_rr ? s.gi_raw : s.gi_sh0, p.gi_rr ? s.gi_dir : s.gi_sh1);
+        } else if (field && !p.gi) {  // (shadows, reflections or AO traced, the light not)
+            LightByField(scenegraph, camera, proj_view, width, height, false);
         }
     } else if (!p.gi) {
         s.gi_level.clear();  // (not traced: the cache may go stale meanwhile)
@@ -1898,24 +1999,28 @@ bool MaskReady() {
     return s.ready;
 }
 
+bool ShadowsTraced() {
+    return s.ready && !s.light_only;
+}
+
 bool GiReady() {
     return s.ready && s.gi_ready;
 }
 
 bool RaysReady() {
     VkRt::DrawScene scene;
-    return s.ready && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
+    return ShadowsTraced() && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
 }
 
 bool ReflectionsReady() {
     VkRt::DrawScene scene;
-    return s.ready && config["rt_reflections"].toNumber<bool>() && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
+    return ShadowsTraced() && config["rt_reflections"].toNumber<bool>() && VkRt::DrawsCanTrace() && VkRt::SceneForDraws(&scene);
 }
 
 void EndScene() {
     Graphics* graphics = Graphics::Instance();
     static const bool plant_shade = !config.HasKey("rt_plant_shade") || config["rt_plant_shade"].toNumber<bool>();
-    if (s.ready && plant_shade && !graphics->multisample_framebuffer_exists) {
+    if (ShadowsTraced() && plant_shade && !graphics->multisample_framebuffer_exists) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "RT keep the depth");
         Textures* textures = Textures::Instance();
         if (!s.full_depth.valid()) {
@@ -1938,6 +2043,7 @@ void EndScene() {
     }
     s.ready = false;
     s.gi_ready = false;
+    s.light_only = false;
     VkRt::EndScene();
 }
 

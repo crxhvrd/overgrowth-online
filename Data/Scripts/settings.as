@@ -409,6 +409,14 @@ void AddGraphicsScreen(){
 
     AddSlider("Motion Blur", settings_content, "motion_blur_amount", 1.0f);
 
+    // Overgrowth Online: light that comes back from land, rocks and trees, without ray tracing (where the Ray Tracing tab's
+    // global illumination is on, that has it)
+    if((RayTracingSupport() & 1) != 0) {
+        array<int> bounce_values = { 0, 1 };
+        array<string> bounce_options = { "Off", "On (no ray tracing needed)" };
+        AddDropDown("Bounced light", settings_content, DropdownConfiguration(bounce_values, bounce_options, "gi_field"));
+    }
+
     // (the old Advanced tab's, two columns: the shorter names left, the longer right, a
     // toggle and its refinement side by side; wider columns ran past the panel)
     DualColumns dual_columns("checkboxes_column", 860);
@@ -504,6 +512,8 @@ void AddRayTracingScreen(){
         AddDropDown("AO radius", settings_content, DropdownConfiguration(range_values, range_options, "rt_ao_range"));
     }
     if(gi) {
+        array<string> gi_options = { "Ray traced per pixel", "Light grid" };
+        AddDropDown("GI method", settings_content, DropdownConfiguration(on_off_values, gi_options, "rt_gi_grid"));
         AddSlider("GI strength", settings_content, "rt_gi_strength", 2.0f, 200.0f);
         AddSlider("Bounce light", settings_content, "rt_gi_bounce", 3.0f, 300.0f);
     }
@@ -519,7 +529,7 @@ void AddRayTracingScreen(){
         AddNote("Set the renderer to Vulkan (Screen tab) for ray tracing", settings_content);
     }
     const bool rr = GetConfigValueBool("rt_rr");
-    if(gi && !rr && !GetConfigValueBool("rt_nrd")) {
+    if(gi && !rr && !GetConfigValueBool("rt_nrd") && !GetConfigValueBool("rt_gi_grid")) {
         AddNote("Global illumination needs NVIDIA NRD or Ray Reconstruction as the denoiser", settings_content);
     }
     if(rr && GetConfigValueInt("upscaler") != 1) {

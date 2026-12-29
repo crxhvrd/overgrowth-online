@@ -39,6 +39,12 @@ bool ReflectionsReady();
 bool RaysReady();
 // ... and takes its ambient light from the traced GI (rt_gi: #RT_GI, TEX_RT_GI)
 bool GiReady();
+// Global illumination without ray tracing hardware asked for (gi_field: the light grid's rays through distances, light_field.h) and able to run
+// here. Where rt_gi is on, that has the light. With no ray traced lighting at all it goes by the same mask and textures (MaskReady, GiReady),
+// but no shadow is traced:
+bool FieldWanted();
+// ... the mask has the sun's shadow and the ambient occlusion in it
+bool ShadowsTraced();
 // The scene drawn: the next one traces again
 void EndScene();
 

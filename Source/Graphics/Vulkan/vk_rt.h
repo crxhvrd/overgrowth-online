@@ -165,6 +165,9 @@ struct LightingPass {
     uint32_t gi_debug = 0;
     float sun_color[3] = {};
     bool gi_cache_reset = false;
+    // Not a ray for every pixel but a grid of light round the camera, its points this far apart in the first box
+    // (rt_grid.glsl; 0: a ray a pixel). It needs no denoiser: written into what the colour pass reads
+    float gi_grid = 0.0f;
     float gi_voxel = 0.25f;     // the cache's smallest voxel (world units)
     float gi_emission = 1.0f;   // the glowing surfaces' light, by their draws'
     float gi_sky_lod = 3.0f;    // (the sky's cube map, how blurred: rays that meet nothing)

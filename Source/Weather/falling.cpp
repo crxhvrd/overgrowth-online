@@ -111,7 +111,7 @@ void SetShadows(Shaders* shaders, SceneGraph* scenegraph, Camera* camera) {
     if (map.valid()) {
         Textures::Instance()->bindTexture(map, TEX_CLOUD_SHADE);
     }
-    if (!Raytrace::MaskReady()) {  // (else the shadow maps, as the fog: fogbank.cpp)
+    if (!Raytrace::ShadowsTraced()) {  // (else the shadow maps, as the fog: fogbank.cpp)
         std::vector<mat4> maps(4);
         for (int i = 0; i < 4; ++i) {
             maps[i] = camera->biasMatrix * graphics->cascade_shadow_mat[i];
@@ -1280,7 +1280,7 @@ void Falling::DrawLeaves(SceneGraph* scenegraph, Camera* camera) {
     }
     graphics->setGLState(State(false));
     // (with the sun's traced shadows: the ones on the ground have the ground's)
-    const bool traced = Raytrace::MaskReady();
+    const bool traced = Raytrace::ShadowsTraced();
     std::string name = motion ? "falling #LEAF #MOTION" : "falling #LEAF";
     if (traced) {
         name += Raytrace::GiReady() ? " #RT_LIGHTING #RT_GI" : " #RT_LIGHTING";
@@ -1416,7 +1416,7 @@ void Falling::DrawSnow(SceneGraph* scenegraph, Camera* camera, float pixel) {
     }
     Shaders* shaders = Shaders::Instance();
     std::string name = "falling #FLAKE";
-    if (Raytrace::MaskReady()) {
+    if (Raytrace::ShadowsTraced()) {
         name += Raytrace::GiReady() ? " #RT_LIGHTING #RT_GI" : " #RT_LIGHTING";
     }
     const int shader = shaders->returnProgram(name);

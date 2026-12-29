@@ -53,6 +53,9 @@ rt_light_shadows_fill:  0
 rt_nrd:                 1
 rt_reflections:         0
 rt_gi:                  0
+rt_gi_grid:             0
+rt_gi_grid_step:        1
+gi_field:               0
 rt_gi_voxel:            0.25
 rt_gi_emission:         1
 rt_gi_sky_lod:          3

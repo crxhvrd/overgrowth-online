@@ -501,7 +501,7 @@ vec3 RtReflect(vec3 pos, vec3 normal, vec3 dir, float roughness, vec3 miss) {
         if (seen > 0.0) {
             float lit = mod(texelFetch(tex21, px, 0).b, 256.0) * (1.0 / 255.0);
             vec4 sh0 = texelFetch(tex22, px, 0);
-            vec3 sh1 = texelFetch(tex23, px, 0).xyz;
+            vec4 sh1 = texelFetch(tex23, px, 0);
             ambient = mix(ambient, RtGiResolve(sh0, sh1, up_n) * lit, seen);
             around = mix(around, leaves || grass ? ambient : RtGiResolve(sh0, sh1, back_way) * lit, seen);
         }

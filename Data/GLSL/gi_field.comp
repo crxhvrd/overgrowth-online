@@ -1,0 +1,295 @@
+// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
+// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
+// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+//
+// The light grid's rays without ray tracing hardware: through the distances round the camera (gi_field_build.comp). vk_field.cpp puts
+// rt_grid.glsl after this file, as vk_rt.cpp puts it after rt_gi.comp: what that has of the rays and of the light at what they meet, this
+// has too, by the same names and with the same parameters
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#if defined(MSAA_DEPTH)
+layout(set = 0, binding = 1) uniform sampler2DMS depth_tex;  // (its first sample)
+#else
+layout(set = 0, binding = 1) uniform sampler2D depth_tex;
+#endif
+struct Light {
+    vec4 pos_radius;  // xyz, w how far its light reaches
+    vec4 color;       // rgb, a its luminance
+};
+layout(set = 0, binding = 3, std430) readonly buffer Lights {
+    Light lights[];
+};
+layout(set = 0, binding = 4) uniform samplerCube sky;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D gi_out;
+layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D gi_dir;
+layout(set = 0, binding = 11) uniform sampler2D cloud_map;
+layout(set = 0, binding = 14) uniform sampler3D away0;
+layout(set = 0, binding = 15) uniform sampler3D away1;
+layout(set = 0, binding = 16) uniform sampler3D away2;
+layout(set = 0, binding = 17) uniform sampler3D away3;
+layout(set = 0, binding = 18) uniform sampler3D color0;
+layout(set = 0, binding = 19) uniform sampler3D color1;
+layout(set = 0, binding = 20) uniform sampler3D color2;
+layout(set = 0, binding = 21) uniform sampler3D color3;
+layout(set = 0, binding = 22, std430) readonly buffer Boxes {
+    vec4 box_low[4];   // where each reaches from (a point in from its edge); w its points' distance, 0: not there yet
+    vec4 box_high[4];
+};
+layout(set = 0, binding = 23, rgba32f) uniform writeonly image2D mask_out;  // (what rt_shadow.comp writes where the shadows are traced)
+
+// (rt_gi.comp's)
+layout(push_constant) uniform Params {
+    mat4 inv_view_proj;
+    vec4 camera;
+    vec4 sun;
+    vec4 sun_color;
+    uvec4 info;
+    vec4 params;
+    uvec4 debug;  // y >> 8 the grid's step in cm; z 4: every point at once, 8: the mask too; w >> 8 how much of the land has snow, 0 .. 255
+    vec4 look;
+    vec4 shade;
+    vec4 shade_at;
+} pc;
+
+const uint kAlphaTested = 1u, kEmitter = 2u, kWaterfall = 4u, kGrassMaterial = 8u;
+const uint kStandIn = 32u;
+const float kFar = 4.0;     // (gi_field_build.comp's)
+const float kThick = 2.0;
+const vec3 kAcross = vec3(128.0, 64.0, 128.0);
+
+float Depth(ivec2 p) {
+    return texelFetch(depth_tex, p, 0).r;
+}
+
+vec3 WorldPos(ivec2 p, float depth) {
+    vec2 ndc = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
+    vec4 w = pc.inv_view_proj * vec4(ndc, depth, 1.0);
+    return w.xyz / w.w;
+}
+
+// (the step to the neighbour on the side whose depth is closer)
+vec3 Step(ivec2 p, float depth, vec3 pos, ivec2 dir) {
+    ivec2 size = ivec2(pc.info.xy);
+    ivec2 a = p + dir, b = p - dir;
+    bool a_in = all(greaterThanEqual(a, ivec2(0))) && all(lessThan(a, size));
+    bool b_in = all(greaterThanEqual(b, ivec2(0))) && all(lessThan(b, size));
+    float da = a_in ? Depth(a) : -1.0;
+    float db = b_in ? Depth(b) : -1.0;
+    if (a_in && da > 0.0 && (!b_in || db <= 0.0 || abs(da - depth) <= abs(db - depth))) {
+        return WorldPos(a, da) - pos;
+    }
+    return b_in && db > 0.0 ? pos - WorldPos(b, db) : vec3(0.0);
+}
+
+// PCG (Jarzynski and Olano)
+uint Hash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float Random(inout uint seed) {
+    seed = Hash(seed);
+    return float(seed) * (1.0 / 4294967296.0);
+}
+
+struct Hit {
+    bool hit;
+    float t;
+    vec3 pos;
+    vec3 normal;
+    uint flags;
+    float emission;
+    bool front;
+    vec3 color;
+};
+
+// ---- the distances
+
+bool InBox(int box, vec3 p) {
+    return box_low[box].w > 0.0 && all(greaterThan(p, box_low[box].xyz)) && all(lessThan(p, box_high[box].xyz));
+}
+
+vec2 AwayAt(int box, vec3 p) {
+    vec3 at = (p / box_low[box].w + 0.5) / kAcross;  // (each stays in place in it while the box moves with the camera: it repeats)
+    vec2 a = box == 0 ? textureLod(away0, at, 0.0).rg : box == 1 ? textureLod(away1, at, 0.0).rg : box == 2 ? textureLod(away2, at, 0.0).rg : textureLod(away3, at, 0.0).rg;
+    return a * (kFar * box_low[box].w);
+}
+
+vec4 ColorAt(int box, vec3 p) {
+    ivec3 at = ivec3(floor(p / box_low[box].w + 0.5)) & (ivec3(kAcross) - 1);
+    return box == 0 ? texelFetch(color0, at, 0) : box == 1 ? texelFetch(color1, at, 0) : box == 2 ? texelFetch(color2, at, 0) : texelFetch(color3, at, 0);
+}
+
+vec3 SlopeAt(int box, vec3 p) {
+    float e = box_low[box].w * 0.7;
+    const vec2 k = vec2(1.0, -1.0);
+    vec3 n = k.xyy * AwayAt(box, p + k.xyy * e).x + k.yyx * AwayAt(box, p + k.yyx * e).x + k.yxy * AwayAt(box, p + k.yxy * e).x + k.xxx * AwayAt(box, p + k.xxx * e).x;
+    float len = length(n);
+    return len > 1e-6 ? n / len : vec3(0.0, 1.0, 0.0);
+}
+
+// Along a ray until something solid, or until leaves have taken `most` of it (their thickness times the way through them, added up).
+// 0: out of the boxes; 1: solid; 2: leaves; 3: it began within something
+int March(vec3 origin, vec3 dir, float t_max, float most, out float t, out int box, out float through) {
+    t = 0.0;
+    box = 0;
+    through = 0.0;
+    for (int i = 0; i < 112; ++i) {
+        if (t >= t_max) {
+            return 0;
+        }
+        vec3 p = origin + dir * t;
+        while (box < 4 && !InBox(box, p)) {
+            ++box;
+        }
+        if (box == 4) {
+            return 0;
+        }
+        float cell = box_low[box].w;
+        vec2 away = AwayAt(box, p);
+        if (t == 0.0 && away.x < 0.0) {
+            return 3;
+        }
+        // (off a surface it starts beside: that isn't met again at once)
+        if (away.x < min(0.25 * cell, 0.2 * t)) {
+            return 1;
+        }
+        float go = max(away.x, 0.35 * cell);
+        if (away.y < 0.0) {
+            go = min(go, cell);
+            through += ColorAt(box, p).a * kThick * go;
+            if (through >= most) {
+                return 2;
+            }
+        } else {
+            go = min(go, away.y + 0.5 * cell);
+        }
+        t += go;
+    }
+    return 0;
+}
+
+// (what rt_grid.glsl calls: `own` and `own_solid` are for a pixel's own rays)
+Hit TraceClosest(vec3 origin, vec3 dir, float t_max, int own, bool own_solid) {
+    uint seed = Hash(floatBitsToUint(dir.x) ^ Hash(floatBitsToUint(dir.z) ^ Hash(pc.info.z)));
+    Hit h;
+    h.hit = false;
+    h.t = t_max;
+    h.flags = 0u;
+    h.emission = 0.0;
+    h.front = true;
+    h.normal = vec3(0.0, 1.0, 0.0);
+    h.color = vec3(0.0);
+    int box;
+    float through;
+    int met = March(origin, dir, t_max, -log(1.0 - Random(seed) * 0.9999), h.t, box, through);
+    h.pos = origin + dir * h.t;
+    if (met == 0) {
+        return h;
+    }
+    h.hit = true;
+    if (met == 3) {
+        h.front = false;
+        return h;
+    }
+    vec4 c = ColorAt(box, h.pos);
+    h.color = c.rgb * c.rgb;
+    if (met == 2) {
+        h.flags = kAlphaTested;
+        h.normal = normalize(vec3(0.0, 0.7, 0.0) - dir);  // (leaves: every which way)
+        return h;
+    }
+    h.normal = SlopeAt(box, h.pos);
+    return h;
+}
+
+vec3 Albedo(Hit h) {
+    float snow = float(pc.debug.w >> 8u) / 255.0;
+    return snow > 0.0 ? mix(h.color, vec3(0.60, 0.63, 0.67), snow * smoothstep(0.45, 0.75, h.normal.y)) : h.color;
+}
+
+vec3 Reflectance(vec3 albedo) {
+    return min(albedo * pc.look.z, vec3(0.9));
+}
+
+vec3 Sky(vec3 dir) {
+    return textureLod(sky, dir, pc.params.z).xyz * pc.params.w;
+}
+
+// How much of the light from there comes through (0: something solid is between)
+float Clear(vec3 origin, vec3 dir, float t_max) {
+    float t, through;
+    int box;
+    int met = March(origin, dir, t_max, 6.0, t, box, through);
+    return met == 0 ? exp(-through) : 0.0;
+}
+
+// (rt_gi.comp's LightColor, LightShare, CloudShadow)
+vec3 LightColor(uint i, vec3 p, vec3 n) {
+    vec3 to_light = lights[i].pos_radius.xyz - p;
+    float len = length(to_light);
+    float dist = max(0.8, len);
+    float falloff = min(1.0, max(0.0, (1.0 / dist / dist) * (1.0 - dist / lights[i].pos_radius.w)));
+    if (falloff <= 0.0) {
+        return vec3(0.0);
+    }
+    float bias = max(0.0, (0.8 - len) / 0.8 * 2.0);
+    return falloff * max(0.0, dot(to_light / max(len, 1e-6), n) + bias) / (1.0 + bias) * lights[i].color.rgb;
+}
+
+float LightShare(uint i, vec3 p, vec3 n) {
+    return dot(LightColor(i, p, n), vec3(0.2126, 0.7152, 0.0722));
+}
+
+float CloudShadow(vec3 pos) {
+    if (pc.shade.w <= 0.0) {
+        return 1.0;
+    }
+    vec2 at = pos.xz - pc.shade_at.xy * pos.y;
+    vec2 off = abs(at - pc.shade.xy - pc.shade_at.zw) * pc.shade.z;
+    float left = mix(textureLod(cloud_map, fract((at - pc.shade.xy) * pc.shade.z), 0.0).r, 0.6, smoothstep(0.36, 0.47, max(off.x, off.y)));
+    return 1.0 - (1.0 - left) * pc.shade.w;
+}
+
+// The sun and one of the point lights, picked by its share of their light, at what a ray met
+vec3 Direct(Hit h, vec3 lit_normal, inout uint seed) {
+    vec3 l = normalize(pc.sun.xyz);
+    bool leaves = (h.flags & kAlphaTested) != 0u;
+    float lambert = leaves ? 0.5 : max(0.0, dot(lit_normal, l));
+    // (off the surface by what the distances there are good for)
+    int box = 0;
+    while (box < 3 && !InBox(box, h.pos)) {
+        ++box;
+    }
+    vec3 from = h.pos + (leaves ? vec3(0.0) : h.normal * (box_low[box].w * 0.6));
+    vec3 light = vec3(0.0);
+    if (lambert > 0.0 && dot(pc.sun_color.rgb, vec3(1.0)) > 0.0) {
+        light = pc.sun_color.rgb * (lambert * CloudShadow(h.pos) * Clear(from, l, 10000.0));
+    }
+    uint count = pc.sun.w <= 0.0 ? 0u : pc.info.w;
+    float total = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        total += LightShare(i, h.pos, lit_normal);
+    }
+    if (total > 0.0) {
+        float pick = Random(seed) * total;
+        for (uint i = 0u; i < count; ++i) {
+            float share = LightShare(i, h.pos, lit_normal);
+            if (share <= 0.0) {
+                continue;
+            }
+            pick -= share;
+            if (pick <= 0.0 || i == count - 1u) {
+                vec3 to_light = lights[i].pos_radius.xyz - from;
+                float len = length(to_light);
+                float left = len - 0.25 - box_low[box].w;
+                light += LightColor(i, h.pos, lit_normal) * ((total / share) * pc.sun.w * (left <= 0.0 ? 1.0 : Clear(from, to_light / max(len, 1e-6), left)));
+                break;
+            }
+        }
+    }
+    return light;
+}

@@ -234,6 +234,12 @@ struct State {
     bool gi_tried = false;
     VkDescriptorSetLayout gi_set_layout = VK_NULL_HANDLE, cache_set_layout = VK_NULL_HANDLE;
     VkPipelineLayout gi_layout = VK_NULL_HANDLE, cache_layout = VK_NULL_HANDLE;
+    // (rt_grid.glsl: the grid's rays; the picture from it, by the depth's samples; its points, what they see)
+    VkPipeline grid[3] = {};
+    bool grid_tried = false;
+    Buffer grid_points, grid_sight;
+    uint32_t grid_all = 0;     // (scenes whose rays go out from every point at once: a new level's, or the grid was off)
+    uint64_t grid_scene = 0;   // (the last scene it was traced in)
     VkPipeline gi[4] = {};  // the depth single-sampled, multisampled; at half size, the same two
     VkPipeline cache = VK_NULL_HANDLE;
     VkSampler sky_sampler = VK_NULL_HANDLE;
@@ -497,7 +503,7 @@ void Shutdown() {
         }
     }
     s.nrd_tried = s.half_tried[0] = s.half_tried[1] = s.half_gi_tried[0] = s.half_gi_tried[1] = false;
-    for (VkPipeline* pl : {&s.gi[0], &s.gi[1], &s.gi[2], &s.gi[3], &s.cache}) {
+    for (VkPipeline* pl : {&s.gi[0], &s.gi[1], &s.gi[2], &s.gi[3], &s.cache, &s.grid[0], &s.grid[1], &s.grid[2]}) {
         if (*pl != VK_NULL_HANDLE) {
             vkDestroyPipeline(dev, *pl, NULL);
             *pl = VK_NULL_HANDLE;
@@ -523,6 +529,9 @@ void Shutdown() {
     FreeBuffer(&s.cache_accum, true);
     FreeBuffer(&s.cache_values, true);
     FreeBuffer(&s.cache_ages, true);
+    FreeBuffer(&s.grid_points, true);
+    FreeBuffer(&s.grid_sight, true);
+    s.grid_tried = false;
     FreeBuffer(&s.probes, true);
     FreeBuffer(&s.probes_staging, true);
     s.probes_version = ~0ull;
@@ -1784,6 +1793,13 @@ bool StaticMeshCurrent(size_t index, const Model& model, const Surface& surface)
     return two_sided == (surface.alpha_tested || surface.double_sided) && memcmp(&m, &s.materials[index], sizeof(m)) == 0;
 }
 
+// (Overgrowth Online: a mirrored object draws a copy of its model with the triangles turned round (envobject.cpp's NeedsWindingFlip).
+// Ray tracing tells a front from a back before the transform mirrors them: there the copy's front was its back)
+VkGeometryInstanceFlagsKHR FacingOf(const float t[16]) {
+    const float det = t[0] * (t[5] * t[10] - t[6] * t[9]) - t[4] * (t[1] * t[10] - t[2] * t[9]) + t[8] * (t[1] * t[6] - t[2] * t[5]);
+    return det < 0.0f ? VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR : 0;
+}
+
 void AddMesh(const Model& model, const float t[16], const Surface& surface) {
     if (!s.available) {
         return;
@@ -1812,7 +1828,7 @@ void AddMesh(const Model& model, const float t[16], const Surface& surface) {
     inst.instanceShaderBindingTableRecordOffset = 0;
     // (a single-sided opaque mesh's faces can be culled: the point lights' rays pass the
     // faces turned away from the light; the rest stop every ray from either side)
-    inst.flags = (alpha_tested || double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
+    inst.flags = (alpha_tested || double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) | FacingOf(t) |
                  (alpha_tested && !surface.gi_only ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
     inst.accelerationStructureReference = b.address;
     s.instances.push_back(inst);
@@ -1858,6 +1874,7 @@ void Put(size_t row, const Prepared& kind, const float t[16], const float* tint,
             inst.transform.matrix[r][c] = t[c * 4 + r];
         }
     }
+    inst.flags |= FacingOf(t);
     const size_t at = row + s.reserved_materials;
     inst.instanceCustomIndex = (uint32_t)at;
     s.instances[row] = inst;
@@ -2194,14 +2211,16 @@ bool GiPasses() {
     // texture slots (set 1)
     // (and the light probes' grid)
     // (and the clouds' shadows)
-    const VkDescriptorType gi_types[12] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    // (and rt_grid.glsl's points and what they see: bound for its shaders alone)
+    const VkDescriptorType gi_types[14] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-    VkDescriptorSetLayoutBinding gb[12] = {};
-    for (uint32_t i = 0; i < 12; ++i) {
+                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    VkDescriptorSetLayoutBinding gb[14] = {};
+    for (uint32_t i = 0; i < 14; ++i) {
         gb[i].binding = i;
         gb[i].descriptorType = gi_types[i];
         gb[i].descriptorCount = 1;
@@ -2209,7 +2228,7 @@ bool GiPasses() {
     }
     VkDescriptorSetLayoutCreateInfo gli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     gli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    gli.bindingCount = 12;
+    gli.bindingCount = 14;
     gli.pBindings = gb;
     VkPushConstantRange gi_range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GiPush)};
     // rt_cache.comp: the cache's keys, sums, averages, ages
@@ -2345,9 +2364,47 @@ bool HalfPasses(bool gi, bool msaa) {
     return ready() && (!gi || s.gi[2 + m] != VK_NULL_HANDLE);
 }
 
+// The grid's passes and its points (rt_grid.glsl after rt_gi.comp), made the first time (false: not there, a ray a pixel then)
+const uint32_t kGridPoints = 4u * 32u * 16u * 32u;
+
+bool GridPasses() {
+    if (s.grid_tried) {
+        return s.grid[0] != VK_NULL_HANDLE && s.grid[1] != VK_NULL_HANDLE && s.grid[2] != VK_NULL_HANDLE && s.grid_sight.buffer != VK_NULL_HANDLE;
+    }
+    if (!GiPasses()) {
+        return false;
+    }
+    s.grid_tried = true;
+    std::string text[2];
+    const char* files[2] = {"Data/GLSL/rt_gi.comp", "Data/GLSL/rt_grid.glsl"};
+    for (int i = 0; i < 2; ++i) {
+        const int kPathSize = 1024;
+        char path[kPathSize];
+        if (FindFilePath(files[i], path, kPathSize, kDataPaths | kModPaths, false) != -1) {
+            textFileRead(path, &text[i]);
+        }
+        if (text[i].empty()) {
+            LOGE << "Ray tracing: no " << files[i] << ": no light grid" << std::endl;
+            return false;
+        }
+    }
+    const std::string whole = text[0] + "\n" + text[1];
+    s.grid[0] = MakeComputePipeline(whole, "#define GRID 1\n#define GRID_TRACE 1\n", "rt_grid.glsl #GRID_TRACE", s.gi_layout);
+    s.grid[1] = MakeComputePipeline(whole, "#define GRID 1\n#define GRID_RESOLVE 1\n", "rt_grid.glsl #GRID_RESOLVE", s.gi_layout);
+    s.grid[2] = MakeComputePipeline(whole, "#define GRID 1\n#define GRID_RESOLVE 1\n#define MSAA_DEPTH 1\n", "rt_grid.glsl #GRID_RESOLVE #MSAA_DEPTH", s.gi_layout);
+    if (!MakeBuffer(kGridPoints * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &s.grid_points) ||
+        !MakeBuffer(kGridPoints * 64 * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false, &s.grid_sight)) {
+        LOGE << "Ray tracing: couldn't make the light grid" << std::endl;
+        return false;
+    }
+    s.grid_scene = 0;
+    LOGI << "Ray tracing: the light grid on (" << kGridPoints << " points)" << std::endl;
+    return s.grid[0] != VK_NULL_HANDLE && s.grid[1] != VK_NULL_HANDLE && s.grid[2] != VK_NULL_HANDLE;
+}
+
 // GI traced into its raw result (and the cache fed and averaged): false: not traced
 bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::ImageInfo& depth, const vkgl::ImageInfo& gi_raw,
-             const vkgl::ImageInfo& gi_dir, uint32_t light_count, bool half) {
+             const vkgl::ImageInfo& gi_dir, uint32_t light_count, bool half, bool grid) {
     vkgl::ImageInfo sky, clouds;
     if (!p.gi || p.sky == 0 || !GiPasses() || !vkgl::Image(p.sky, &sky) || sky.layers != 6 || !vkgl::Image(p.cloud_map, &clouds) || clouds.layers != 1 ||
         clouds.samples != 1) {
@@ -2379,12 +2436,19 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
             return false;
         }
     }
-    if (s.cache_fresh || p.gi_cache_reset || probes_new) {
+    if (grid) {
+        // (the cache isn't kept up meanwhile: empty when it's asked for again)
+        s.cache_fresh = true;
+        if (p.gi_cache_reset || s.grid_scene == 0 || s.scene - s.grid_scene > 60) {
+            s.grid_all = 3;  // (each time a bounce more)
+        }
+        s.grid_scene = s.scene;
+    } else if (s.cache_fresh || p.gi_cache_reset || probes_new) {
         DispatchCache(cmd, true);
         ComputeBarrier(cmd);
         s.cache_fresh = false;
     }
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi[(half ? 2 : 0) + (depth.samples > 1 ? 1 : 0)]);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, grid ? s.grid[0] : s.gi[(half ? 2 : 0) + (depth.samples > 1 ? 1 : 0)]);
     VkWriteDescriptorSetAccelerationStructureKHR as_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     as_write.accelerationStructureCount = 1;
     as_write.pAccelerationStructures = &t->as;
@@ -2399,8 +2463,10 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     VkDescriptorImageInfo dir_info = {VK_NULL_HANDLE, gi_dir.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo probes_info = {s.probes.buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo clouds_info = {s.sky_sampler, clouds.view, clouds.layout};
-    VkWriteDescriptorSet w[12] = {};
-    for (int i = 0; i < 12; ++i) {
+    VkDescriptorBufferInfo points_info = {s.grid_points.buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo sight_info = {s.grid_sight.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[14] = {};
+    for (int i = 0; i < 14; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstBinding = (uint32_t)i;
         w[i].descriptorCount = 1;
@@ -2429,7 +2495,10 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     w[10].pBufferInfo = &probes_info;
     w[11].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w[11].pImageInfo = &clouds_info;
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 0, 12, w);
+    w[12].descriptorType = w[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w[12].pBufferInfo = &points_info;
+    w[13].pBufferInfo = &sight_info;
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 0, grid ? 14 : 12, w);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.gi_layout, 1, 1, &s.textures_set, 0, NULL);
     GiPush push = {};
     memcpy(push.inv_view_proj, p.inv_view_proj, sizeof(push.inv_view_proj));
@@ -2463,6 +2532,25 @@ bool TraceGi(VkCommandBuffer cmd, const LightingPass& p, Tlas* t, const vkgl::Im
     push.look[3] = std::max(0.0f, std::min(1.0f, p.gi_raster_ambient));
     memcpy(push.shade, p.cloud_shade, sizeof(push.shade));
     memcpy(push.shade_at, p.cloud_shade_at, sizeof(push.shade_at));
+    if (grid) {
+        push.debug[1] = (uint32_t)(p.gi_grid * 100.0f + 0.5f) << 8;
+        push.debug[2] = s.grid_all > 0 ? 4u : 0u;
+        vkCmdPushConstants(cmd, s.gi_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        // (a box's points: an 8th, a 16th, a 32nd, a 64th of them a frame)
+        const uint32_t a_box = kGridPoints / 4;
+        const uint32_t groups = s.grid_all > 0 ? kGridPoints : a_box / 8 + a_box / 16 + a_box / 32 + a_box / 64;
+        s.grid_all -= s.grid_all > 0 ? 1 : 0;
+        {
+            VkBackend::GpuPart time("RT GI grid");
+            ComputeBarrier(cmd);
+            vkCmdDispatch(cmd, 256, groups / 256, 1);
+            ComputeBarrier(cmd);
+        }
+        VkBackend::GpuPart time("RT GI from the grid");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.grid[depth.samples > 1 ? 2 : 1]);
+        vkCmdDispatch(cmd, (p.width + 7) / 8, (p.height + 7) / 8, 1);
+        return true;
+    }
     vkCmdPushConstants(cmd, s.gi_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, ((p.gi_rr ? p.width : (p.width + 1) / 2) + 7) / 8, ((half ? (p.height + 1) / 2 : p.height) + 7) / 8, 1);  // (NRD's: half the pixels, a checkerboard)
     // (the cache's sums into its averages, after the samples are in)
@@ -2660,7 +2748,7 @@ bool TraceLighting(const LightingPass& p) {
     // (AO's raw result at half size, where it and GI are traced so)
     vkgl::ImageInfo half_raw;
     const bool half = p.half_raw != 0 && vkgl::BeginExternal(p.half_raw, VK_IMAGE_LAYOUT_GENERAL, &half_raw);
-    bool gi_traced = false;
+    bool gi_traced = false, gi_grid = false;
     VkCommandBuffer cmd = VkBackend::TransferCommands();
     // (the last scene's traces and refits done before this one's skinning and refits
     // write what they read)
@@ -2830,16 +2918,18 @@ bool TraceLighting(const LightingPass& p) {
         }
         // GI, where it's asked for (NRD denoises it: no NRD, no GI)
         VkBackend::GpuPart time("RT GI");
-        gi_traced = gi_begun && (p.gi_rr || (p.nrd && p.denoise && VkNrd::Available())) &&
-                    TraceGi(cmd, p, t, depth, gi_images[0], gi_images[1], light_count, half);
+        gi_grid = gi_begun && p.gi_grid > 0.0f && GridPasses();
+        const int gi_to = gi_grid && !p.gi_rr ? 2 : 0;  // (the grid's light is finished: straight to what the colour pass reads)
+        gi_traced = gi_begun && (gi_grid || p.gi_rr || (p.nrd && p.denoise && VkNrd::Available())) &&
+                    TraceGi(cmd, p, t, depth, gi_images[gi_to], gi_images[gi_to + 1], light_count, half, gi_grid);
     }
     // NRD's denoisers where they're there (and asked for), else ours
     VkBackend::GpuPart time("RT denoise");
     s.gi_drawn = false;
-    if (ok && DenoiseNrd(cmd, p, images, ring, gi_traced && !p.gi_rr ? gi_images : NULL, half ? &half_raw : NULL)) {
+    if (ok && DenoiseNrd(cmd, p, images, ring, gi_traced && !p.gi_rr && !gi_grid ? gi_images : NULL, half ? &half_raw : NULL)) {
         s.gi_drawn = gi_traced;
     } else if (ok) {
-        s.gi_drawn = gi_traced && p.gi_rr;  // (Ray Reconstruction's: raw)
+        s.gi_drawn = gi_traced && (p.gi_rr || gi_grid);  // (Ray Reconstruction's: raw)
         // The denoiser: over time into the history, then across the penumbra into the mask
         DenoisePush dp = {};
         memcpy(dp.reprojection, p.reprojection, sizeof(dp.reprojection));

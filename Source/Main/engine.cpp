@@ -4084,7 +4084,7 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
     static const float kSunGoes = 0.0004f;  // (radians: at a day of 24 minutes each of them eleven times a second. At 0.0009 the steps were seen, at 0.0002 a wood took 1 ms more)
     bool redraw[NUM_SHADOW_CASCADES] = {true, false, false, false};
     {
-        const bool traced = Raytrace::MaskReady();  // (the scene's shadows are rays: only what is in the air reads these)
+        const bool traced = Raytrace::ShadowsTraced();  // (the scene's shadows are rays: only what is in the air reads these)
         const vec3 from = scenegraph->primary_light.pos;
         const float now = game_timer.game_time;
         int next = 0;

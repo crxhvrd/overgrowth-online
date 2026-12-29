@@ -1,0 +1,169 @@
+// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
+// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
+// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+//
+// The distances round the camera (vk_field.cpp), put together from the land's heights and the things' own distances (distance_shape.h):
+//   BUILD    a group a brick of 8 x 8 x 8 points of one box: how far each is from what is solid, how far from a crown of leaves, and the
+//            colour of what is nearest, with how thick a crown's leaves are
+//   AVERAGE  a colour texture's one colour (a group a texture)
+#version 460
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+layout(push_constant) uniform Params {
+    vec4 land;      // x 1 / how wide the land is, y how many heights a side, z 1: there is land, w how many metres one height is wide
+    float cell;     // this box's points are so far apart
+    uint first;     // AVERAGE: the slot it goes to
+    uint pad0, pad1;
+} pc;
+
+layout(set = 0, binding = 6, std430) buffer Averages {
+    vec4 averages[];  // a colour texture's: rgb, a how much of it isn't cut out
+};
+
+#if defined(AVERAGE)
+
+layout(set = 0, binding = 7) uniform sampler2D picture;
+
+void main() {
+    if (gl_LocalInvocationIndex != 0u) {
+        return;
+    }
+    // (a mip of about 16 a side, by its alpha: what is cut out of a leaf's card has any colour)
+    ivec2 size = textureSize(picture, 0);
+    float lod = max(0.0, log2(float(max(size.x, size.y))) - 4.0);
+    vec4 sum = vec4(0.0);
+    vec3 plain = vec3(0.0);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            vec4 c = textureLod(picture, (vec2(x, y) + 0.5) / 16.0, lod);
+            sum += vec4(c.rgb * c.a, c.a);
+            plain += c.rgb;
+        }
+    }
+    averages[pc.first] = vec4(sum.a > 1.0 ? sum.rgb / sum.a : plain / 256.0, sum.a / 256.0);
+}
+
+#else
+
+struct Brick {
+    ivec4 at;     // which one in the world, counted in bricks
+    uvec4 things; // the first of its things in `list`, how many
+};
+struct Kind {
+    vec4 low;     // xyz the first point's place in the model's space, w from one to the next
+    ivec4 size;   // points along x, y, z; w where they start in `shapes`, in bytes
+    vec4 more;    // x how deep inside it one can be, y a crown: how much light a unit of length takes, 0 solid
+};
+struct Thing {
+    vec4 to_model[3];  // (rows: the world to its model's space)
+    uint kind;
+    uint picture;      // its colour texture's slot in `averages`; ~0: none
+    uint mask;         // ... and of the one whose alpha says how much of the tint it takes; ~0: all
+    uint tint;         // rgb, 255 = twice as bright; a: how many of its leaves are there
+};
+layout(set = 0, binding = 0, std430) readonly buffer Bricks { Brick bricks[]; };
+layout(set = 0, binding = 1, std430) readonly buffer List { uint list[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Things { Thing things[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Kinds { Kind kinds[]; };
+layout(set = 0, binding = 4, std430) readonly buffer Shapes { uint shapes[]; };
+layout(set = 0, binding = 5, std430) readonly buffer Heights { float heights[]; };
+layout(set = 0, binding = 7) uniform sampler2D land_color;
+layout(set = 0, binding = 8, rg8_snorm) uniform writeonly image3D away_out;    // how far: 1 = kFar points
+layout(set = 0, binding = 9, rgba8) uniform writeonly image3D color_out;  // the square root of a colour; a: a crown's leaves, 1 = kThick
+
+const float kFar = 4.0;
+const float kThick = 2.0;
+const ivec3 kPoints = ivec3(128, 64, 128);
+
+float Height(vec2 at) {
+    vec2 g = clamp((at * pc.land.x + 0.5) * pc.land.y, vec2(0.0), vec2(pc.land.y - 1.001));
+    ivec2 i = ivec2(g);
+    vec2 f = g - vec2(i);
+    int n = int(pc.land.y);
+    int k = i.x + i.y * n;
+    return mix(mix(heights[k], heights[k + 1], f.x), mix(heights[k + n], heights[k + n + 1], f.x), f.y);
+}
+
+float Point(Kind k, ivec3 p) {
+    uint at = uint(k.size.w) + uint((p.z * k.size.y + p.y) * k.size.x + p.x);
+    return (float((shapes[at >> 2u] >> ((at & 3u) * 8u)) & 255u) - 128.0) * (8.0 / 127.0);
+}
+
+float Shape(Kind k, vec3 g) {
+    ivec3 i = clamp(ivec3(floor(g)), ivec3(0), k.size.xyz - 2);
+    vec3 f = clamp(g - vec3(i), 0.0, 1.0);
+    vec4 a = vec4(Point(k, i), Point(k, i + ivec3(0, 1, 0)), Point(k, i + ivec3(0, 0, 1)), Point(k, i + ivec3(0, 1, 1)));
+    vec4 b = vec4(Point(k, i + ivec3(1, 0, 0)), Point(k, i + ivec3(1, 1, 0)), Point(k, i + ivec3(1, 0, 1)), Point(k, i + ivec3(1, 1, 1)));
+    vec4 c = mix(a, b, f.x);
+    vec2 d = mix(c.xz, c.yw, f.y);
+    return mix(d.x, d.y, f.z);
+}
+
+// How far p is from a thing, in the world's units. Outside of its lattice at least as far as this (its box, and from there on)
+float Away(Thing t, Kind k, vec3 p, out float scale) {
+    vec3 m = vec3(dot(t.to_model[0], vec4(p, 1.0)), dot(t.to_model[1], vec4(p, 1.0)), dot(t.to_model[2], vec4(p, 1.0)));
+    vec3 big = 1.0 / vec3(length(t.to_model[0].xyz), length(t.to_model[1].xyz), length(t.to_model[2].xyz));  // (its scale along its axes)
+    vec3 g = (m - k.low.xyz) / k.low.w;
+    vec3 in_it = clamp(g, vec3(0.0), vec3(k.size.xyz - 1));
+    float d = Shape(k, in_it);
+    // (stretched one way more than the others: as much farther as the way to its surface goes along that)
+    vec3 slope = vec3(Shape(k, in_it + vec3(0.7, 0.0, 0.0)) - Shape(k, in_it - vec3(0.7, 0.0, 0.0)),
+                      Shape(k, in_it + vec3(0.0, 0.7, 0.0)) - Shape(k, in_it - vec3(0.0, 0.7, 0.0)),
+                      Shape(k, in_it + vec3(0.0, 0.0, 0.7)) - Shape(k, in_it - vec3(0.0, 0.0, 0.7)));
+    float steep = length(slope);
+    float least = min(big.x, min(big.y, big.z));
+    scale = steep > 0.2 ? steep / max(length(slope / big), 1e-6) : least;
+    d *= k.low.w * scale;
+    float beside = length((g - in_it) * k.low.w * big);
+    return beside > 0.0 ? sqrt(beside * beside + max(d, 0.0) * max(d, 0.0)) : d;
+}
+
+vec3 Paint(Thing t) {
+    vec4 own = t.picture == 0xFFFFFFFFu ? vec4(0.35, 0.35, 0.35, 1.0) : averages[t.picture];
+    float share = t.mask == 0xFFFFFFFFu ? 1.0 : averages[t.mask].a;
+    return own.rgb * mix(vec3(1.0), unpackUnorm4x8(t.tint).rgb * 2.0, share);
+}
+
+void main() {
+    Brick b = bricks[gl_WorkGroupID.x];
+    ivec3 at = b.at.xyz * 8 + ivec3(gl_LocalInvocationID);
+    vec3 p = vec3(at) * pc.cell;
+    float solid = kFar * pc.cell, crown = kFar * pc.cell;
+    vec3 solid_color = vec3(0.2), crown_color = vec3(0.1);
+    float leaves = 0.0;
+    if (pc.land.z > 0.0) {
+        // (over the land: as far as its plane there is, by the steepest of the slopes about. Its picture has its rows the other way round)
+        float h = Height(p.xz), r = max(pc.cell, pc.land.w);
+        vec4 round_it = vec4(Height(p.xz + vec2(r, 0.0)), Height(p.xz - vec2(r, 0.0)), Height(p.xz + vec2(0.0, r)), Height(p.xz - vec2(0.0, r)));
+        vec2 slope = max(abs(round_it.xz - h), abs(round_it.yw - h)) / r;
+        solid = (p.y - h) / sqrt(1.0 + dot(slope, slope));
+        solid_color = textureLod(land_color, vec2(p.x, -p.z) * pc.land.x + 0.5, max(0.0, log2(pc.cell * pc.land.x * float(textureSize(land_color, 0).x)))).rgb;
+    }
+    for (uint i = 0u; i < b.things.y; ++i) {
+        Thing t = things[list[b.things.x + i]];
+        Kind k = kinds[t.kind];
+        float scale;
+        float d = Away(t, k, p, scale);
+        if (k.more.y > 0.0) {
+            if (d < crown) {
+                crown = d;
+                leaves = k.more.y / scale * float(t.tint >> 24u) * (1.0 / 255.0);
+                crown_color = Paint(t);
+            }
+        } else {
+            // (what is thinner than these points are apart would slip between them: thicker)
+            d -= max(0.0, 0.6 * pc.cell - k.more.x * scale);
+            if (d < solid) {
+                solid = d;
+                solid_color = Paint(t);
+            }
+        }
+    }
+    ivec3 texel = at & (kPoints - 1);
+    imageStore(away_out, texel, vec4(clamp(vec2(solid, crown) / (kFar * pc.cell), -1.0, 1.0), 0.0, 0.0));
+    vec3 color = solid < 1.2 * pc.cell || crown > 0.7 * pc.cell ? solid_color : crown_color;
+    imageStore(color_out, texel, vec4(sqrt(clamp(color, 0.0, 1.0)), crown < 0.7 * pc.cell ? clamp(leaves / kThick, 0.0, 1.0) : 0.0));
+}
+
+#endif
