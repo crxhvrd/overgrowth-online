@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // What the light grid's rays meet where no ray tracing hardware is used (config gi_field): the land, rocks, trunks, buildings and crowns round
 // the camera as distances, in four boxes one in another. This half knows the level: each model's distances made once (distance_shape.h, on a

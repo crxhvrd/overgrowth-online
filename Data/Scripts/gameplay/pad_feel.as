@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 
 // What a fight feels like in the hands: included by aschar.as, run once an update for the player's own character.
 // Blows shake the controller (hard and low when you take them, short and sharp when you land them), the triggers

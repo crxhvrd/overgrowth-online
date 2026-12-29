@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: the snow on a lake's ice. The layer of snow (envobject.vert, SNOW_SHELL) and the ice under it (water_look.glsl) both ask
 // here how much of it is gone, so that one ends where the other begins

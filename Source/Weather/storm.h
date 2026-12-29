@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: what is between the ground and the clouds: lightning and its thunder, the fog of the low ground, a rainbow. Where and
 // when it strikes comes from the map's seed and the forecast's clock: the same for every player. Shaders have the air from ClusterInfo

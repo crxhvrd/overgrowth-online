@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: the time of year on the generated maps, and all that follows from it: new leaves and blossom, dry grass, leaves that
 // turn and fall, dead turf. gameplay/seasons.as says when it is (Weather::Fall's last word); here it only ever goes forward, a season in half a

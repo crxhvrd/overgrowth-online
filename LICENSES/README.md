@@ -3,15 +3,19 @@
 | Part | License |
 |---|---|
 | Everything not marked otherwise | [Apache-2.0](../LICENSE) |
-| Files that say so in their header, or are listed below | [PolyForm Strict 1.0.0](PolyForm-Strict-1.0.0.md) with [additional permissions](Additional-Permissions.md) |
+| Files that say so in their header, or are listed below | [GNU GPL, version 3](../LICENSE-GPL.txt), with [additional permissions](GPL-additional-permissions.md) |
 | Ground and bark pictures in `Data/Textures/OvergrowthOnline/ground/` and `.../bark/` | Made from scans by [Poly Haven](https://polyhaven.com), CC0: free for any use |
 | Third-party libraries | Their own, see [THIRD_PARTY.txt](../Tools/package/THIRD_PARTY.txt) |
 
-PolyForm Strict is not an open source license. You may read those files and play the game with them, but not copy them into another project, port or rewrite them for one (in any programming language), change them or pass them on, except as the additional permissions say.
+The GPL parts are open source. You may use, change and pass them on, also for money. If you pass on the game or another project with them in it, changed or not, it has to come with its source code under the GPL as well, and the copyright notices have to stay. The Apache-2.0 parts can still be used on their own under Apache-2.0.
 
-What was published under Apache-2.0, up to and including 0.53.0, stays under it.
+Versions up to and including 0.53.0 were published under Apache-2.0 only. From 0.60.0 to 0.62.0, the files below were under PolyForm Strict 1.0.0. The GPL applies to them in versions after 0.62.0.
 
-## Files under PolyForm Strict
+## Contributing
+
+What you offer to Overgrowth Online, for example as a pull request, comes under the license of the file it changes. New files say which one they are under. You keep your copyright. For the GPL parts, you confirm that the change is yours to give, and you also let crxhvrd publish and license it under other terms, for good and free of charge.
+
+## Files under the GPL
 
 They all have the header below; this list is only an overview. Files that can't have a header, such as textures, are named here.
 
@@ -51,8 +55,7 @@ They all have the header below; this list is only an overview. Files that can't 
 Only for new files made entirely for Overgrowth Online. Never for Wolfire's files, or for files with code from them or from another project.
 
 ```cpp
-// Copyright (c) <year> crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) <year> <author>
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 ```

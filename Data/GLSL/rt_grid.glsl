@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Global illumination from a grid of light round the camera (config rt_gi_grid), in place of rt_gi.comp's ray for every pixel. vk_rt.cpp puts
 // this file at the end of rt_gi.comp (GRID: its main() left out, its rays and its light at what they meet kept), vk_field.cpp at the end of

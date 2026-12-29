@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: the water about the camera, places of 8 centimetres. Whatever moves in it pushes it aside; from there it goes on by itself
 // as shallow water does (rings, wakes, what comes back from a bank or a rock). Squares of it where nothing moves are asleep. Only for the eye:

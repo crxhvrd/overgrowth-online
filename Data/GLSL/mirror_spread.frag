@@ -1,9 +1,8 @@
 #version 150
 #extension GL_ARB_shading_language_420pack : enable
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: the reflections traced for a pixel in four (mirror_pass.glsl) put on all of them, from those about that face the same way
 // and lie on the same surface; added to the picture by how much of a reflection each pixel shows

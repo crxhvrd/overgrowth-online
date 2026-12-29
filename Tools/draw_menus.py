@@ -1,7 +1,6 @@
-# Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-# SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-# Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-# Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+# Copyright (c) 2026 crxhvrd
+# SPDX-License-Identifier: GPL-3.0-only
+# GNU GPL version 3 with additional permissions: see LICENSES/README.md
 """Menus as pictures without running the game: the game's own scripts and layout, no window, no GPU.
 
     python Tools/draw_menus.py <jobs.txt> [name ...] [--under picture.jpg] [--check a.as,b.as]

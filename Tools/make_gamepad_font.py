@@ -1,7 +1,6 @@
-# Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-# SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-# Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-# Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+# Copyright (c) 2026 crxhvrd
+# SPDX-License-Identifier: GPL-3.0-only
+# GNU GPL version 3 with additional permissions: see LICENSES/README.md
 """Draws the controllers' buttons and writes them as a font, Data/Fonts/gamepad.ttf (U+E000 and on: Gamepad::Icon in
 Source/UserInput/gamepad.cpp has the same list). All drawn here, from circles, bars and lines.
 
@@ -338,7 +337,7 @@ def write_font(path):
         struct.pack(">%dH" % sc, *starts) + struct.pack(">%dH" % sc, *deltas) + b"\0\0" * sc
     cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + struct.pack(">HHH", 4, len(sub) + 6, 0) + sub
     names = {0: "Copyright (c) 2026 crxhvrd", 1: "Overgrowth Online Gamepad", 2: "Regular", 3: "Overgrowth Online Gamepad", 4: "Overgrowth Online Gamepad",
-             5: "Version 1.0", 6: "OvergrowthOnlineGamepad", 13: "LicenseRef-PolyForm-Strict-1.0.0"}
+             5: "Version 1.0", 6: "OvergrowthOnlineGamepad", 13: "GPL-3.0-only"}
     recs, strs = b"", b""
     for i, t in sorted(names.items()):
         t = t.encode("utf-16-be")

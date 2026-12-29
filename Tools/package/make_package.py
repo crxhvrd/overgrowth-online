@@ -81,8 +81,9 @@ shutil.copy2(seed, f"{online}/Data/VulkanShaders/pipelines.txt")
 # Licences: the engine (Apache-2.0), the libraries shipped as DLLs and the ones compiled in
 os.makedirs(online + "/licenses")
 shutil.copy2(ROOT + "/LICENSE", online + "/LICENSE.txt")
-for f in ["PolyForm-Strict-1.0.0.md", "Additional-Permissions.md"]:  # (the parts of ours that aren't Apache-2.0: LICENSES/README.md)
-    shutil.copy2(f"{ROOT}/LICENSES/{f}", online + "/licenses")
+# (the parts of ours that aren't Apache-2.0: LICENSES/README.md)
+shutil.copy2(ROOT + "/LICENSE-GPL.txt", online + "/LICENSE-GPL.txt")
+shutil.copy2(ROOT + "/LICENSES/GPL-additional-permissions.md", online + "/licenses")
 for lib, src in [("SDL2", "SDL2-2.0.20/COPYING.txt"), ("SDL2_net", "SDL2_net-2.0.1/COPYING.txt"),
                  ("OpenAL-soft", "openal-soft-1.18.2-bin/COPYING"), ("libogg", "libogg-1.3.3/COPYING"),
                  ("libvorbis", "libvorbis-1.3.6/COPYING"), ("openvr", "openvr-master/LICENSE"),

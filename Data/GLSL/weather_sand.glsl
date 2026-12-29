@@ -1,7 +1,6 @@
-// Copyright (c) 2026 crxhvrd. All rights reserved except as licensed.
-// SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
-// Not open source. PolyForm Strict 1.0.0 with additional permissions: see LICENSES/README.md
-// Do not copy, port or rewrite this file, in any programming language, for another project without permission.
+// Copyright (c) 2026 crxhvrd
+// SPDX-License-Identifier: GPL-3.0-only
+// GNU GPL version 3 with additional permissions: see LICENSES/README.md
 //
 // Overgrowth Online: the sand of beaches and banks (envobject.frag, #PBR #TERRAIN). ClusterInfo's sand_map: the middle of the map of what is
 // pressed into it (Source/Weather/sand.h: metres, below 0 pushed up; the mesh itself goes down there, envobject.vert #SAND_SHELL), 1 / its size, how far it goes (0: this land has no sand). Needs noise(),

@@ -7,7 +7,7 @@ built on its open-source Phoenix Engine.
 
 [![Latest release](https://img.shields.io/github/v/release/crxhvrd/overgrowth-online?label=download&style=for-the-badge&color=2ea44f)](https://github.com/crxhvrd/overgrowth-online/releases/latest)
 ![Windows 64-bit](https://img.shields.io/badge/Windows-64--bit-0078d4?style=for-the-badge)
-[![License](https://img.shields.io/badge/license-mixed-lightgrey?style=for-the-badge)](LICENSES/README.md)
+[![License](https://img.shields.io/badge/license-Apache_2.0_%2B_GPL_3.0-blue?style=for-the-badge)](LICENSES/README.md)
 
 [Install](#install) •
 [What's in it](#whats-in-it) •
@@ -132,7 +132,6 @@ Only code and the project's own files are in this repository. The game's art, le
 
 ## License and thanks
 
-> [!IMPORTANT]
-> **Not everything here is open source.** The engine is under [Apache 2.0](LICENSE). Newer parts made entirely for Overgrowth Online are under PolyForm Strict: you can play with them and read them, but please don't copy, port or rewrite them for another project, in any programming language, without asking first. Those files say so at the top, and [this page](LICENSES/README.md) lists them.
+The engine is under [Apache 2.0](LICENSE). Newer parts made entirely for Overgrowth Online are under the [GNU GPL, version 3](LICENSE-GPL.txt): use, change and share them freely, but what you share has to come with its source code under the GPL too. Those files say so at the top, and [this page](LICENSES/README.md) lists them.
 
 Based on [Overgrowth's source code](https://github.com/WolfireGames/overgrowth), released by Wolfire Games. Third-party libraries keep their own licenses, listed in [THIRD_PARTY.txt](Tools/package/THIRD_PARTY.txt). The night sky is made from [NASA's Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851), and the scanned ground, rock and bark from [Poly Haven](https://polyhaven.com)'s free library.
